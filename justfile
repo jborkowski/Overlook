@@ -2,9 +2,9 @@
 
 team_id := "ATQ45662TX"
 
-# Store Apple notarization credentials in the macOS login Keychain (one-time setup).
-setup-notary apple_id profile="overlook-notary":
-    xcrun notarytool store-credentials "{{profile}}" --apple-id "{{apple_id}}" --team-id "{{team_id}}"
+# Store App Store Connect API key for Apple notarization in the macOS login Keychain (one-time setup).
+setup-notary key key_id issuer profile="overlook-notary":
+    xcrun notarytool store-credentials "{{profile}}" --key "{{key}}" --key-id "{{key_id}}" --issuer "{{issuer}}"
 
 # Build, thin to arm64, sign with Developer ID, notarize, staple, package DMG/ZIP, and upload GitHub Release.
 release-arm64 version="1.5.0" identity="" notary_profile="overlook-notary":
@@ -22,7 +22,7 @@ release-arm64 version="1.5.0" identity="" notary_profile="overlook-notary":
     fi
     if ! xcrun notarytool history --keychain-profile "{{notary_profile}}" >/dev/null 2>&1; then
         echo "Error: notarization keychain profile '{{notary_profile}}' is not configured." >&2
-        echo "Run: just setup-notary <your-apple-id>" >&2
+        echo "Run: just setup-notary <path-to-AuthKey.p8> <key-id> <issuer-id>" >&2
         exit 1
     fi
 

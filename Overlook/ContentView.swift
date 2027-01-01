@@ -324,10 +324,6 @@ struct ContentView: View {
                 isConnected = false
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .overlookManualConnect)) { note in
-            guard windowRef?.isKeyWindow == true, !isConnecting, !showingSettings else { return }
-            presentDeviceForm(savingOnly: note.object as? Bool == true)
-        }
         .onReceive(NotificationCenter.default.publisher(for: .overlookOpenSettings)) { _ in
             guard windowRef?.isKeyWindow == true else { return }
             openSettings()

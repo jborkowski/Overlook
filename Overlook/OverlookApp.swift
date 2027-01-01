@@ -36,7 +36,6 @@ struct OverlookApp: App {
 }
 
 extension Notification.Name {
-    static let overlookManualConnect = Notification.Name("overlook.manualConnect")
     static let overlookOpenSettings = Notification.Name("overlook.openSettings")
 }
 
@@ -104,8 +103,6 @@ struct InputModeCommands: Commands {
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
-    var menuBarAgent: MenuBarAgent?
-
     let webRTCManager = WebRTCManager()
     let inputManager = InputManager()
     let ocrManager = OCRManager()
@@ -113,33 +110,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let sessionRecovery = SessionRecovery()
     
     func applicationDidFinishLaunching(_ notification: Notification) {
-        menuBarAgent = MenuBarAgent(
-            kvmDeviceManager: kvmDeviceManager,
-            webRTCManager: webRTCManager,
-            inputManager: inputManager,
-            sessionRecovery: sessionRecovery,
-            showMainWindow: { [weak self] in
-                self?.showMainWindow()
-            }
-        )
-        menuBarAgent?.setup()
-        
         // Configure app for KVM control
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
-
-    private func showMainWindow() {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-
-        let windows = NSApp.windows
-        let candidate = windows.first(where: { $0.canBecomeKey && $0.isVisible }) ?? windows.first(where: { $0.canBecomeKey })
-        candidate?.makeKeyAndOrderFront(nil)
-    }
     
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        menuBarAgent?.cleanup()
         return .terminateNow
     }
 }

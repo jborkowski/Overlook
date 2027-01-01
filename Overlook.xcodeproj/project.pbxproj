@@ -15,7 +15,6 @@
 		01000007 /* InputManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000007 /* InputManager.swift */; };
 		01000008 /* OCRManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000008 /* OCRManager.swift */; };
 		01000009 /* KVMDeviceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000009 /* KVMDeviceManager.swift */; };
-		01000010 /* MenuBarAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000010 /* MenuBarAgent.swift */; };
 		01000011 /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000011 /* JSONValue.swift */; };
 		01000015 /* GLKVMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000015 /* GLKVMClient.swift */; };
 		01000016 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 14000001 /* WebRTC */; };
@@ -51,7 +50,6 @@
 		02000007 /* InputManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputManager.swift; sourceTree = "<group>"; };
 		02000008 /* OCRManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRManager.swift; sourceTree = "<group>"; };
 		02000009 /* KVMDeviceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KVMDeviceManager.swift; sourceTree = "<group>"; };
-		02000010 /* MenuBarAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarAgent.swift; sourceTree = "<group>"; };
 		02000011 /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONValue.swift; sourceTree = "<group>"; };
 		02000015 /* GLKVMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GLKVMClient.swift; sourceTree = "<group>"; };
 		02000016 /* WebUISettingsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsPanel.swift; sourceTree = "<group>"; };
@@ -132,7 +130,6 @@
 				02000039 /* ConnectionNameEditor.swift */,
 				02000008 /* OCRManager.swift */,
 				02000009 /* KVMDeviceManager.swift */,
-				02000010 /* MenuBarAgent.swift */,
 				02000011 /* JSONValue.swift */,
 				02000003 /* Assets.xcassets */,
 				02000005 /* Overlook.entitlements */,
@@ -252,7 +249,6 @@
 				01000039 /* ConnectionNameEditor.swift in Sources */,
 				01000008 /* OCRManager.swift in Sources */,
 				01000009 /* KVMDeviceManager.swift in Sources */,
-				01000010 /* MenuBarAgent.swift in Sources */,
 				01000011 /* JSONValue.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

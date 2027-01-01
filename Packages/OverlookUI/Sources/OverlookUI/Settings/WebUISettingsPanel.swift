@@ -54,9 +54,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .shortcuts: "copy clipboard paste record hotkey command insert delete keyboard actions"
         case .mouse:
             #if os(macOS)
-            "control pointer mode absolute relative polling sensitivity natural scrolling rate direction jiggle"
+            "control pointer mode absolute relative polling sensitivity natural scrolling rate direction jiggle gestures trackpad momentum zoom pan middle drag secondary click speed"
             #else
-            "control pointer mode absolute relative polling sensitivity scroll rate direction jiggle"
+            "control pointer mode absolute relative polling sensitivity scrolling rate direction jiggle gestures touch trackpad momentum zoom pan middle drag secondary click speed hold"
             #endif
         case .video:
             #if os(visionOS)

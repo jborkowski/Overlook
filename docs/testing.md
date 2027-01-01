@@ -39,7 +39,7 @@ swift test --package-path Packages/OverlookUI
 | `OverlookDevice` | 9 | App Intents / `overlook://` URL routing, ATX state and requests, device selection, hardware and system config saves, 2FA sign-in, TLS pinning, virtual-drive transfers |
 | `OverlookInput` | 7 | 6 on macOS (exclusive keyboard capture and clipboard routing, keyboard/paste mapping, `MouseMoveRateTests`, natural scrolling overrides, `PadTouchPointerModelTests`, remote login password typing) + `SoftwareKeyboardInputTests` on iOS/visionOS |
 | `OverlookStreaming` | 2 | WebRTC-linked session safety (including pause, resume, OCR capture and disconnect) and GPU `MetalVideoView` shader compilation, color conversion, crop, rotation, frame reuse and in-flight texture lifetimes |
-| `OverlookUI` | 1 | Vision Pro window fitting during manual resizing, video changes, preset selection and rejected geometry requests |
+| `OverlookUI` | 3 | Vision Pro window fitting, pinch targeting, wheel accumulation, momentum and zoomed input alignment |
 
 Device tests use isolated preferences and a fake credential store. The session suite exercises the real settings getter and connection path with an invalid signaling URL so no socket opens and no microphone or KVM is needed. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
 
@@ -71,6 +71,12 @@ swift run --package-path Packages/OverlookStreaming -c release MetalVideoBenchma
 ```
 
 This reports median process CPU microseconds per frame over five 120-frame batches after warm-up, rendering 1920 × 1080 frames offscreen. NV12 redraw reuses the same decoded frame. The fallback cases use buffers without IOSurfaces; both should report zero I420 uploads. The benchmark waits for each command buffer and excludes WebRTC decode, network traffic and window presentation. Use it to compare renderer paths, not to predict Activity Monitor percentages.
+
+## Check viewer gestures
+
+1. With a touch screen and a paired trackpad, scroll a remote document horizontally and vertically. Compare a slow slide with a flick. Check **Settings → Mouse → Momentum scrolling** on and off, interrupt a flick with a tap, and switch between two KVMs to verify the preference follows the connection. A physical mouse wheel should stop immediately.
+2. Pinch around an off-center target and pan the enlarged view. Verify the document stays still, the cursor hits that target, and no black space appears beyond the video edges. Turn off **Pan when zoomed**, zoom in again, and verify two-finger scrolling reaches the document. Pinch back to fit and check OCR selection alignment.
+3. Test the fast and slow hold delays. On iPad compare a three-finger tap with a three-finger hold and drag. On Vision Pro assign the two-hand hold to middle drag. On Mac enable three-finger middle drag where system gestures allow it. Repeat with secondary click mapped to middle on a paired trackpad. Check button release after lifting, cancelling, or leaving the app mid-drag.
 
 ## Check the viewer and energy use on an iPad
 

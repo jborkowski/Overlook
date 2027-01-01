@@ -26,6 +26,20 @@ public final class InputManager {
 
     private static let naturalScrollingPreferenceKey = "overlook.naturalScrolling"
     @ObservationIgnored private let scrollingDefaults: UserDefaults
+    private var momentumOverride: Bool?
+    private var momentumKey: String? {
+        shortcutConnection.map { "overlook.momentumScrolling.\($0)" }
+    }
+
+    public var usesMomentumScrolling: Bool {
+        get { momentumOverride ?? true }
+        set {
+            guard let momentumKey else { return }
+            scrollingDefaults.set(newValue, forKey: momentumKey)
+            momentumOverride = newValue
+        }
+    }
+
     public var naturalScrollingOverride: Bool? {
         didSet {
             if let naturalScrollingOverride {
@@ -297,6 +311,7 @@ public final class InputManager {
         let address = device?.connectionString.lowercased()
         if shortcutConnection != address {
             shortcutConnection = address
+            momentumOverride = momentumKey.flatMap { scrollingDefaults.object(forKey: $0) as? Bool }
             remoteKeyboardShortcuts = RemoteKeyboardShortcuts.load(for: address)
         }
     }

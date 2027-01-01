@@ -136,8 +136,8 @@ extension WebUISettingsPanel {
     }
 
     @ViewBuilder var mousePage: some View {
-        #if os(macOS)
         @Bindable var inputManager = inputManager
+        #if os(macOS)
         Section {
             Toggle("Natural scrolling", isOn: $inputManager.usesNaturalScrolling)
             if inputManager.naturalScrollingOverride != nil {
@@ -151,6 +151,16 @@ extension WebUISettingsPanel {
         #elseif os(iOS) || os(visionOS)
         PadTouchModeSettingsSection()
         #endif
+        ViewerGestureSettings()
+        if let device = kvmDeviceManager.connectedDevice {
+            Section {
+                Toggle("Momentum scrolling", isOn: $inputManager.usesMomentumScrolling)
+            } header: {
+                Text("Advanced · \(device.displayName)")
+            } footer: {
+                sectionFooter("Let scrolling slow to a stop after a flick. This setting is saved for this connection.")
+            }
+        }
         remoteControls { deviceMouseSettings }
     }
 
@@ -417,6 +427,60 @@ struct RemoteKeyboardShortcutRow: View {
     private func saveRecording(_ shortcut: RemoteKeyboardShortcut) {
         stopRecording()
         message = inputManager.setRemoteKeyboardShortcut(shortcut, for: action, connection: connection)
+    }
+}
+
+private struct ViewerGestureSettings: View {
+    private var gestures = ViewerGesturePreferences()
+
+    var body: some View {
+        Section {
+            Picker("Scroll speed", selection: gestures.$scrollSpeed) {
+                ForEach([0.5, 0.75, 1, 1.5, 2], id: \.self) { speed in
+                    Text("\(speed.formatted())×").tag(speed)
+                }
+            }
+            Toggle("Pan when zoomed", isOn: gestures.$panWhenZoomed)
+            #if os(macOS)
+            Toggle("Three-finger middle drag", isOn: gestures.$threeFingerDrag)
+            #endif
+            Toggle("Use secondary click as middle button", isOn: gestures.$middleSecondary)
+        } header: {
+            Text("Gestures")
+        } footer: {
+            Text("Pinch to zoom. Turn on Pan when zoomed to move the enlarged view with two fingers instead of scrolling the remote computer.")
+            #if os(macOS)
+            Text("If macOS uses three fingers for system gestures, use secondary click for middle drag instead.")
+            #else
+            Text("Remap secondary click to drag with the middle button on a paired trackpad or mouse.")
+            #endif
+        }
+        #if os(iOS) || os(visionOS)
+        Section {
+            Picker("Pointer speed", selection: gestures.$trackpadSpeed) {
+                ForEach([0.5, 0.75, 1, 1.5, 2], id: \.self) { speed in
+                    Text("\(speed.formatted())×").tag(speed)
+                }
+            }
+            Picker("Hold to drag", selection: gestures.$dragDelay) {
+                Text("Fast (0.15 s)").tag(0.15)
+                Text("Standard (0.25 s)").tag(0.25)
+                Text("Slow (0.4 s)").tag(0.4)
+            }
+            #if os(visionOS)
+            Picker("Two-hand hold", selection: gestures.$middleHold) {
+                Text("Right drag").tag(false)
+                Text("Middle drag").tag(true)
+            }
+            #else
+            Toggle("Three-finger middle drag", isOn: gestures.$threeFingerDrag)
+            #endif
+        } header: {
+            Text("Touch gestures")
+        } footer: {
+            Text("Pointer speed applies to Trackpad mode. Hold until the ring appears, then move to drag.")
+        }
+        #endif
     }
 }
 

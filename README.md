@@ -25,6 +25,19 @@ Use **Virtual Media** to import and export through Files. Choose audio output wi
 3. **Trackpad** is the default. Pinch and move your hand to move the remote cursor, then pinch to click at the cursor. To click where you look instead, select **Direct Touch** from the toolbar or **Settings → Mouse → Touch Input**. Use **Next Pinch Right-Click** for a single right-click, or hold a two-hand pinch for a **right-drag** (red ring). A paired hardware keyboard and trackpad or mouse also work.
 4. Use **Keyboard** in the floating glass `.ornament` toolbar to show the `SpatialVirtualKeyBar` (onscreen modifiers, function keys, and Ctrl-Alt-Delete). **View Only** stops remote input while keeping OCR text selection available. Under Low Power Mode or thermal pressure, mouse move updates drop to `30 Hz`. Returning from a brief `.inactive` pause within `5 s` keeps the stream alive before suspending.
 
+## Scroll, zoom and drag
+
+Slide two fingers on the screen or trackpad to scroll the remote computer. Pinch to zoom the local view up to 4×. While zoomed, slide two fingers to pan, or turn off **Settings → Mouse → Pan when zoomed** to keep scrolling remotely. Pinch back to fit.
+
+In **Settings → Mouse**, adjust scroll speed and, on iPad and Vision Pro, pointer speed and hold time. **Momentum scrolling** is saved separately for each connected KVM. Turn it off if a flick scrolls too far on a particular computer.
+
+For middle-button dragging:
+
+- **iPad:** Hold three fingers until the purple ring appears, then drag. A quick three-finger tap still middle-clicks.
+- **Vision Pro:** Set **Two-hand hold** to **Middle drag**, then pinch and hold with both hands.
+- **Mac:** Enable **Three-finger middle drag** and slide three fingers on the trackpad. macOS may reserve this gesture.
+- **Paired trackpad or mouse:** Enable **Use secondary click as middle button**, then secondary-click and drag. Turn it off to restore normal right-clicks.
+
 ## How exclusive keyboard capture works on Mac
 
 While the colored frame is visible, the remote computer receives your key presses, releases and modifiers. That includes shortcuts macOS usually handles, such as **⌘Space**, **⌘Tab** and **⌘Q**, as well as plain **Escape** when no paste is running. The remote operating system decides what those keys do. The same setup works with your MacBook keyboard or an external keyboard.

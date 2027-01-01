@@ -1,10 +1,33 @@
 #if os(macOS)
 import Foundation
+import OverlookDevice
 import OverlookFoundation
 import OverlookInput
 import Testing
 
 struct NaturalScrollingTests {
+    @MainActor
+    @Test func momentumPreferenceFollowsTheKVMEndpointAcrossReconnects() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func device(port: Int) -> KVMDevice {
+            KVMDevice(id: UUID().uuidString, name: "KVM", host: "test.invalid", port: port,
+                      type: .glinetComet, authToken: "", capabilities: [])
+        }
+        let input = InputManager(scrollingDefaults: defaults)
+        input.setKeyboardDevice(device(port: 443))
+        input.usesMomentumScrolling = false
+        input.setKeyboardDevice(device(port: 8443))
+        #expect(input.usesMomentumScrolling)
+        let reconnected = InputManager(scrollingDefaults: defaults)
+        reconnected.setKeyboardDevice(device(port: 443))
+        #expect(!reconnected.usesMomentumScrolling)
+        reconnected.usesMomentumScrolling = true
+        input.setKeyboardDevice(device(port: 443))
+        #expect(input.usesMomentumScrolling)
+    }
+
     @MainActor
     @Test func systemDefaultOverridesResetPersistenceAndCaptureGate() throws {
         let suite = "Overlook.NaturalScrollingTests.\(UUID().uuidString)"

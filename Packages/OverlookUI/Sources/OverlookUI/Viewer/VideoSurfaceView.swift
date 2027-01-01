@@ -125,6 +125,8 @@ struct VideoSurfaceView: View {
 #elseif os(macOS)
                     VideoViewRepresentable(
                         videoView: videoView,
+                        videoSize: currentVideoSize(),
+                        momentumEnabled: inputManager.usesMomentumScrolling,
                         // OCR selection takes precedence over moving the window.
                         isWindowDragEnabled: isViewOnly && !isOCRModeEnabled,
                         isMouseMoveEnabled: !isOCRModeEnabled && !isViewOnly,
@@ -154,10 +156,10 @@ struct VideoSurfaceView: View {
                                 videoSize: currentVideoSize()
                             )
                         },
-                        onScrollWheel: { event in
+                        onScrollWheel: { delta, inverted in
                             guard !isOCRModeEnabled, !isViewOnly else { return }
-                            inputManager.handleMacMouseScroll(deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
-                                                              isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice)
+                            inputManager.handleMacMouseScroll(deltaX: delta.x, deltaY: delta.y,
+                                                              isDirectionInvertedFromDevice: inverted)
                         }
                     )
                         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -498,22 +500,18 @@ struct VideoSurfaceView: View {
 
 #if os(macOS)
 struct VideoViewRepresentable: NSViewRepresentable {
+    var gestures = ViewerGesturePreferences()
     let videoView: WebRTCManager.VideoRendererView
+    let videoSize: CGSize?
+    let momentumEnabled: Bool
     let isWindowDragEnabled: Bool
     let isMouseMoveEnabled: Bool
     let onMouseMove: (CGPoint, CGSize) -> Void
     let onMouseButton: (MouseButton, Bool, CGPoint) -> Void
-    let onScrollWheel: (NSEvent) -> Void
+    let onScrollWheel: (CGPoint, Bool) -> Void
 
     func makeNSView(context: Context) -> TrackingContainerView {
-        let container = TrackingContainerView()
-        container.isWindowDragEnabled = isWindowDragEnabled
-        container.isMouseMoveEnabled = isMouseMoveEnabled
-        container.onMouseMove = onMouseMove
-        container.onMouseButton = onMouseButton
-        container.onScrollWheel = onScrollWheel
-        container.embedVideoViewIfNeeded(videoView)
-        return container
+        TrackingContainerView()
     }
 
     func updateNSView(_ nsView: TrackingContainerView, context: Context) {
@@ -522,6 +520,12 @@ struct VideoViewRepresentable: NSViewRepresentable {
         nsView.onMouseMove = onMouseMove
         nsView.onMouseButton = onMouseButton
         nsView.onScrollWheel = onScrollWheel
+        nsView.videoSize = videoSize
+        nsView.scrollSpeed = gestures.scrollSpeed
+        nsView.panWhenZoomed = gestures.panWhenZoomed
+        nsView.middleSecondary = gestures.middleSecondary
+        nsView.threeFingerDrag = gestures.threeFingerDrag
+        nsView.momentumEnabled = momentumEnabled
         nsView.embedVideoViewIfNeeded(videoView)
     }
 }
@@ -531,21 +535,43 @@ final class TrackingContainerView: NSView {
     var isMouseMoveEnabled = true {
         didSet {
             guard isMouseMoveEnabled != oldValue else { return }
+            if !isMouseMoveEnabled { resetZoom() }
             updateTrackingAreas()
         }
     }
     var onMouseMove: ((CGPoint, CGSize) -> Void)?
     var onMouseButton: ((MouseButton, Bool, CGPoint) -> Void)?
-    var onScrollWheel: ((NSEvent) -> Void)?
+    var onScrollWheel: ((CGPoint, Bool) -> Void)?
+    var scrollSpeed = 1.0
+    var momentumEnabled = true
+    var panWhenZoomed = true
+    var middleSecondary = false
+    var threeFingerDrag = false {
+        didSet {
+            guard oldValue != threeFingerDrag else { return }
+            endMiddleDrag()
+            allowedTouchTypes = threeFingerDrag ? [.indirect] : []
+        }
+    }
+    var videoSize: CGSize? {
+        didSet { if videoSize != oldValue { resetZoom() } }
+    }
+    private var secondaryButton = MouseButton.right
+    private var lastTouchCenter: CGPoint?
+    private var middleDragPoint: CGPoint?
+    private var wheel = GestureWheel()
+    private var viewport = ViewerViewport()
+    private let canvas = NSView()
 
     private var trackingAreaRef: NSTrackingArea?
 
     private weak var embeddedVideoView: WebRTCManager.VideoRendererView?
-    private var embeddedConstraints: [NSLayoutConstraint] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        clipsToBounds = true
+        addSubview(canvas)
     }
 
     required init?(coder: NSCoder) {
@@ -585,37 +611,58 @@ final class TrackingContainerView: NSView {
 
     func embedVideoViewIfNeeded(_ videoView: WebRTCManager.VideoRendererView) {
         guard embeddedVideoView !== videoView else { return }
-
-        if !embeddedConstraints.isEmpty {
-            NSLayoutConstraint.deactivate(embeddedConstraints)
-            embeddedConstraints.removeAll()
-        }
-
         embeddedVideoView?.removeFromSuperview()
         embeddedVideoView = videoView
 
         videoView.removeFromSuperview()
         videoView.wantsLayer = true
-        addSubview(videoView)
+        canvas.addSubview(videoView)
+        resetZoom()
+    }
 
-        videoView.translatesAutoresizingMaskIntoConstraints = false
-        embeddedConstraints = [
-            videoView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            videoView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            videoView.topAnchor.constraint(equalTo: topAnchor),
-            videoView.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ]
-        NSLayoutConstraint.activate(embeddedConstraints)
-        videoView.needsLayout = true
+    private func resetZoom() {
+        endMiddleDrag()
+        viewport = ViewerViewport()
+        wheel = GestureWheel()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        viewport.update(in: bounds.size, video: videoSize)
+        canvas.frame = bounds
+        let size = CGSize(width: bounds.width / viewport.scale, height: bounds.height / viewport.scale)
+        canvas.bounds = CGRect(x: bounds.midX - size.width / 2 - viewport.offset.x / viewport.scale,
+                               y: bounds.midY - size.height / 2 + viewport.offset.y / viewport.scale,
+                               width: size.width, height: size.height)
+        embeddedVideoView?.frame = bounds
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard isMouseMoveEnabled, lastTouchCenter == nil, NSEvent.pressedMouseButtons == 0 else { return }
+        viewport.update(factor: 1 + event.magnification, anchor: flippedPoint(from: event),
+                        in: bounds.size, video: videoSize)
+        needsLayout = true
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        guard isMouseMoveEnabled, NSEvent.pressedMouseButtons == 0 else { return }
+        if viewport.scale > 1 {
+            resetZoom()
+        } else {
+            viewport.update(factor: 2, anchor: flippedPoint(from: event), in: bounds.size, video: videoSize)
+            needsLayout = true
+        }
     }
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        guard isMouseMoveEnabled else { return }
+        guard isMouseMoveEnabled, middleDragPoint == nil else { return }
         emitMouseMove(with: event)
     }
 
     override func mouseDown(with event: NSEvent) {
+        endMiddleDrag()
         if isWindowDragEnabled, let window, !window.styleMask.contains(.fullScreen) {
             // View-only mode: a drag moves the window, a plain click does nothing.
             if window.isMovable {
@@ -635,16 +682,19 @@ final class TrackingContainerView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        endMiddleDrag()
         super.rightMouseDown(with: event)
-        emitMouseButton(.right, isDown: true, with: event)
+        secondaryButton = middleSecondary ? .middle : .right
+        emitMouseButton(secondaryButton, isDown: true, with: event)
     }
 
     override func rightMouseUp(with event: NSEvent) {
         super.rightMouseUp(with: event)
-        emitMouseButton(.right, isDown: false, with: event)
+        emitMouseButton(secondaryButton, isDown: false, with: event)
     }
 
     override func otherMouseDown(with event: NSEvent) {
+        endMiddleDrag()
         super.otherMouseDown(with: event)
         guard event.buttonNumber == 2 else { return }
         emitMouseButton(.middle, isDown: true, with: event)
@@ -666,9 +716,80 @@ final class TrackingContainerView: NSView {
         emitMouseMove(with: event)
     }
 
+    override func otherMouseDragged(with event: NSEvent) {
+        super.otherMouseDragged(with: event)
+        if event.buttonNumber == 2 { emitMouseMove(with: event) }
+    }
+
     override func scrollWheel(with event: NSEvent) {
-        super.scrollWheel(with: event)
-        onScrollWheel?(event)
+        guard isMouseMoveEnabled, lastTouchCenter == nil, momentumEnabled || event.momentumPhase.isEmpty else { return }
+        var delta = CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
+        if event.hasPreciseScrollingDeltas {
+            if viewport.scale > 1 && panWhenZoomed && NSEvent.pressedMouseButtons == 0 {
+                viewport.update(translation: CGPoint(x: delta.x, y: -delta.y), in: bounds.size, video: videoSize)
+                needsLayout = true
+                return
+            }
+            if event.phase.contains(.began) { wheel = GestureWheel() }
+            delta = wheel.steps(for: delta, speed: scrollSpeed)
+        }
+        if delta != .zero { onScrollWheel?(delta, event.isDirectionInvertedFromDevice) }
+    }
+
+    private func threeFingerCenter(_ event: NSEvent) -> CGPoint? {
+        guard threeFingerDrag, isMouseMoveEnabled, window?.isKeyWindow == true,
+              NSEvent.pressedMouseButtons == 0 else { return nil }
+        let touches = event.touches(matching: .touching, in: self)
+        guard touches.count == 3 else { return nil }
+        var center = CGPoint.zero
+        for touch in touches {
+            center.x += touch.normalizedPosition.x * touch.deviceSize.width / 3
+            center.y -= touch.normalizedPosition.y * touch.deviceSize.height / 3
+        }
+        return center
+    }
+
+    override func touchesBegan(with event: NSEvent) {
+        endMiddleDrag()
+        lastTouchCenter = threeFingerCenter(event)
+    }
+
+    override func touchesMoved(with event: NSEvent) {
+        guard let last = lastTouchCenter else { return }
+        guard let center = threeFingerCenter(event), let window else { endMiddleDrag(); return }
+        let dx = center.x - last.x
+        let dy = center.y - last.y
+        if middleDragPoint == nil {
+            guard hypot(dx, dy) >= 4 else { return }
+            let mouse = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let start = CGPoint(x: mouse.x, y: bounds.height - mouse.y)
+            guard viewport.videoRect(in: bounds.size, video: videoSize).contains(start) else { return }
+            middleDragPoint = start
+            onMouseButton?(.middle, true, viewport.unscaled(start, in: bounds.size))
+        }
+        guard let point = middleDragPoint else { return }
+        let rect = viewport.videoRect(in: bounds.size, video: videoSize).intersection(bounds)
+        let next = CGPoint(x: min(rect.maxX, max(rect.minX, point.x + dx * 2)),
+                           y: min(rect.maxY, max(rect.minY, point.y + dy * 2)))
+        onMouseMove?(viewport.unscaled(next, in: bounds.size), CGSize(width: next.x - point.x, height: next.y - point.y))
+        lastTouchCenter = center
+        middleDragPoint = next
+    }
+
+    override func touchesEnded(with event: NSEvent) { endMiddleDrag() }
+    override func touchesCancelled(with event: NSEvent) { endMiddleDrag() }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        endMiddleDrag()
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func endMiddleDrag() {
+        lastTouchCenter = nil
+        if let point = middleDragPoint {
+            onMouseButton?(.middle, false, viewport.unscaled(point, in: bounds.size))
+            middleDragPoint = nil
+        }
     }
 
     /// Clean view makes the window non-movable, so that drags go to the remote. In view-only
@@ -692,12 +813,12 @@ final class TrackingContainerView: NSView {
     }
 
     private func emitMouseButton(_ button: MouseButton, isDown: Bool, with event: NSEvent) {
-        onMouseButton?(button, isDown, flippedPoint(from: event))
+        onMouseButton?(button, isDown, viewport.unscaled(flippedPoint(from: event), in: bounds.size))
     }
 
     private func emitMouseMove(with event: NSEvent) {
         let delta = CGSize(width: event.deltaX, height: -event.deltaY)
-        onMouseMove?(flippedPoint(from: event), delta)
+        onMouseMove?(viewport.unscaled(flippedPoint(from: event), in: bounds.size), delta)
     }
 }
 #endif

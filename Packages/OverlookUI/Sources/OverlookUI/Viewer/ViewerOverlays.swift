@@ -488,9 +488,15 @@ struct ConnectionSelector: View {
             rows.fixedSize(horizontal: false, vertical: true)
             ScrollView { rows }
         }
+        #if os(iOS)
+        .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)
+        .frame(maxHeight: 420)
+        .padding(10)
+        #else
         .frame(width: 180)
         .frame(maxHeight: 360)
         .padding(6)
+        #endif
         .disabled(manager.isStartingConnection)
     }
 
@@ -503,18 +509,40 @@ struct ConnectionSelector: View {
                 Button {
                     onSelect(device)
                 } label: {
+                    #if os(iOS)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(device.displayName)
+                                .fontWeight(active ? .semibold : .regular)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(device.connectionString)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer(minLength: 0)
+                        if active {
+                            Image(systemName: "checkmark")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    #else
                     Text(device.displayName)
                         .fontWeight(active ? .semibold : .regular)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
-                        #if os(iOS)
-                        .frame(minHeight: 44)
-                        #else
                         .padding(.vertical, 8)
-                        #endif
                         .contentShape(Rectangle())
+                    #endif
                 }
                 .buttonStyle(.plain)
                 .background(.primary.opacity(hoveredID == device.id ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 6))

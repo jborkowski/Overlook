@@ -12,7 +12,7 @@ On Mac, **click the live video to give the remote computer your keyboard and mou
 
 1. Open `Overlook.xcodeproj` in Xcode. Select the **Overlook** scheme and an iPad running **iPadOS 18 or later**. Under **Signing & Capabilities**, select your development team and use a unique bundle identifier if needed. Run the app.
 2. Allow Local Network access. In **Settings → Connections**, scan or use **Add Device** to enter an address, then select **Connect**. For a VPN, enter the address directly. Tap **Connections** in the toolbar to switch between saved machines.
-3. Tap to click, slide one finger to move the pointer, or hold and drag. Tap with two fingers to right-click and slide two fingers to scroll. A mouse or trackpad works too.
+3. By default, touch works like a **Trackpad**: slide one finger to move the pointer with acceleration, tap to click, press-and-hold or double-tap-and-drag to drag, tap with two fingers to right-click, tap with three fingers to middle-click, and slide two fingers to scroll. Switch between **Trackpad** and **Direct Touch** from the toolbar menu or **Settings → Mouse**. A hardware mouse or trackpad works too.
 
 Use **Keyboard** for the onscreen keyboard, modifiers, function keys and Ctrl-Alt-Delete. Hardware keyboards send keys while the viewer has control. iPadOS keeps system shortcuts such as **⌘Tab**; use the onscreen modifiers to send those combinations to the remote instead. **View Only** stops remote input.
 

@@ -11,6 +11,7 @@ struct PadInputView: UIViewRepresentable {
     let inputManager: InputManager
     let isInputEnabled: Bool
     let isKeyboardCaptureEnabled: Bool
+    let touchMode: PadTouchMode
     @Binding var showsKeyboard: Bool
 
     func makeUIView(context: Context) -> PadInputContainerView {
@@ -21,7 +22,7 @@ struct PadInputView: UIViewRepresentable {
         view.configure(
             videoView: videoView, videoSize: videoSize, inputManager: inputManager,
             isInputEnabled: isInputEnabled, isKeyboardCaptureEnabled: isKeyboardCaptureEnabled,
-            showsKeyboard: showsKeyboard,
+            touchMode: touchMode, showsKeyboard: showsKeyboard,
             onHideKeyboard: { showsKeyboard = false }
         )
     }
@@ -89,6 +90,12 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var onHideKeyboard: (() -> Void)?
     private let softwareKeyboard = PadSoftwareKeyboardResponder(frame: .zero)
 
+    private var pointerModel = PadTouchPointerModel()
+    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
+    private let holdRingLayer = CAShapeLayer()
+    private var activePulseLayers: [CAShapeLayer] = []
+
     private var heldKeys: [UIKey] = []
     private var pointerTouches: Set<UITouch> = []
     private var pointerButtons: [MouseButton] = []
@@ -96,16 +103,34 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var relativeMoveRemainder = CGSize.zero
     private var scrollRemainder = CGSize.zero
     private var touchScrollAnchor: CGPoint?
-    private var isTouchDragging = false
-    private var lastDragPoint = CGPoint.zero
 
+    private var isLongPressDragging = false
+    private var lastLongPressPoint = CGPoint.zero
+    private var lastLongPressTime: TimeInterval = 0
+
+    private var doubleTapDragTouch: UITouch?
+    private var doubleTapDragLastPoint = CGPoint.zero
+    private var doubleTapDragLastTime: TimeInterval = 0
+    private var singleTapTouch: UITouch?
+    private var singleTapStartPoint: CGPoint?
+    private var singleTapStartTime: TimeInterval?
+    private var singleTapMaxTouches = 0
+    private var pendingFirstTapCursorPoint: CGPoint?
+    private var singleTapDelivered = false
+    private var suppressedLeftTaps = 0
+
+    private var isTouchDragging: Bool { isLongPressDragging || doubleTapDragTouch != nil }
     private var canReceiveInput: Bool { isInputEnabled && window?.isKeyWindow == true }
     fileprivate var canReceiveKeyboard: Bool { canReceiveInput && isKeyboardCaptureEnabled }
     private var canReceiveMouse: Bool { canReceiveInput && inputManager?.isMouseCaptureEnabled == true }
+    private var currentVideoRect: CGRect {
+        InputManager.videoContentRect(viewSize: bounds.size, videoSize: videoSize)
+    }
 
     private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover))
     private lazy var leftTap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
     private lazy var rightTap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+    private lazy var middleTap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
     private lazy var touchMove = UIPanGestureRecognizer(target: self, action: #selector(handleTouchMove))
     private lazy var touchDrag = UILongPressGestureRecognizer(target: self, action: #selector(handleTouchDrag))
     private lazy var touchScroll = UIPanGestureRecognizer(target: self, action: #selector(handleScroll))
@@ -119,13 +144,21 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         inputOwner = self
         softwareKeyboard.inputOwner = self
         addSubview(softwareKeyboard)
+        configureHoldRingLayer()
 
         let directTouch = NSNumber(value: UITouch.TouchType.direct.rawValue)
-        for gesture in [leftTap, rightTap, touchMove, touchDrag, touchScroll] as [UIGestureRecognizer] {
+        for gesture in [leftTap, rightTap, middleTap, touchMove, touchDrag, touchScroll] as [UIGestureRecognizer] {
             gesture.allowedTouchTypes = [directTouch]
         }
         rightTap.numberOfTouchesRequired = 2
+        middleTap.numberOfTouchesRequired = 3
+        rightTap.require(toFail: middleTap)
         leftTap.require(toFail: rightTap)
+        leftTap.require(toFail: middleTap)
+        leftTap.require(toFail: touchDrag)
+        touchDrag.minimumPressDuration = 0.35
+        touchDrag.allowableMovement = 14
+        touchMove.minimumNumberOfTouches = 1
         touchMove.maximumNumberOfTouches = 1
         touchScroll.minimumNumberOfTouches = 2
         touchScroll.maximumNumberOfTouches = 2
@@ -136,7 +169,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         trackpadScroll.allowedScrollTypesMask = .continuous
         wheelScroll.allowedTouchTypes = []
         wheelScroll.allowedScrollTypesMask = .discrete
-        for gesture in [hover, leftTap, rightTap, touchMove, touchDrag, touchScroll, trackpadScroll, wheelScroll] as [UIGestureRecognizer] {
+        for gesture in [hover, leftTap, rightTap, middleTap, touchMove, touchDrag, touchScroll, trackpadScroll, wheelScroll] as [UIGestureRecognizer] {
             gesture.delegate = self
             gesture.isEnabled = false
             addGestureRecognizer(gesture)
@@ -146,9 +179,96 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func configureHoldRingLayer() {
+        let radius: CGFloat = 18
+        let rect = CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2)
+        holdRingLayer.path = UIBezierPath(ovalIn: rect).cgPath
+        holdRingLayer.bounds = rect
+        holdRingLayer.fillColor = UIColor.tintColor.withAlphaComponent(0.16).cgColor
+        holdRingLayer.strokeColor = UIColor.tintColor.withAlphaComponent(0.9).cgColor
+        holdRingLayer.lineWidth = 2.5
+        holdRingLayer.zPosition = 100
+        holdRingLayer.isHidden = true
+    }
+
+    private func showHoldRing(at point: CGPoint) {
+        if holdRingLayer.superlayer !== layer {
+            layer.addSublayer(holdRingLayer)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        holdRingLayer.position = point
+        holdRingLayer.isHidden = false
+        CATransaction.commit()
+    }
+
+    private func updateHoldRing(at point: CGPoint) {
+        guard !holdRingLayer.isHidden else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        holdRingLayer.position = point
+        CATransaction.commit()
+    }
+
+    private func hideHoldRing() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        holdRingLayer.isHidden = true
+        CATransaction.commit()
+        holdRingLayer.removeFromSuperlayer()
+    }
+
+    private func showTapPulse(at point: CGPoint, color: UIColor) {
+        let radius: CGFloat = 16
+        let rect = CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2)
+        let ring = CAShapeLayer()
+        ring.path = UIBezierPath(ovalIn: rect).cgPath
+        ring.bounds = rect
+        ring.position = point
+        ring.fillColor = UIColor.clear.cgColor
+        ring.strokeColor = color.withAlphaComponent(0.85).cgColor
+        ring.lineWidth = 2.5
+        ring.zPosition = 99
+        layer.addSublayer(ring)
+        activePulseLayers.append(ring)
+
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.45
+        scale.toValue = 1.45
+
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = 0.9
+        opacity.toValue = 0.0
+
+        let group = CAAnimationGroup()
+        group.animations = [scale, opacity]
+        group.duration = 0.28
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.fillMode = .forwards
+        group.isRemovedOnCompletion = false
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self, weak ring] in
+            guard let ring else { return }
+            ring.removeFromSuperlayer()
+            self?.activePulseLayers.removeAll { $0 === ring }
+        }
+        ring.add(group, forKey: "pulse")
+        CATransaction.commit()
+    }
+
+    private func removeVisualFeedback() {
+        hideHoldRing()
+        for ring in activePulseLayers {
+            ring.removeAllAnimations()
+            ring.removeFromSuperlayer()
+        }
+        activePulseLayers.removeAll()
+    }
+
     func configure(
         videoView: WebRTCManager.VideoRendererView, videoSize: CGSize?, inputManager: InputManager,
-        isInputEnabled: Bool, isKeyboardCaptureEnabled: Bool, showsKeyboard: Bool,
+        isInputEnabled: Bool, isKeyboardCaptureEnabled: Bool, touchMode: PadTouchMode, showsKeyboard: Bool,
         onHideKeyboard: @escaping () -> Void
     ) {
         let videoChanged = self.videoView !== videoView
@@ -170,7 +290,18 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         self.showsKeyboard = showsKeyboard
         self.isKeyboardCaptureEnabled = isKeyboardCaptureEnabled
         self.isInputEnabled = isInputEnabled
+        pointerModel.mode = touchMode
+        pointerModel.clamp(to: currentVideoRect)
         updateInputAvailability(shouldFocus: shouldFocus)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let rect = currentVideoRect
+        pointerModel.clamp(to: rect)
+        if isTouchDragging, let pos = pointerModel.virtualPosition {
+            updateHoldRing(at: pos)
+        }
     }
 
     func disableInput() {
@@ -237,7 +368,17 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         relativeMoveRemainder = .zero
         scrollRemainder = .zero
         touchScrollAnchor = nil
-        isTouchDragging = false
+        isLongPressDragging = false
+        doubleTapDragTouch = nil
+        singleTapTouch = nil
+        singleTapStartPoint = nil
+        singleTapStartTime = nil
+        singleTapMaxTouches = 0
+        pendingFirstTapCursorPoint = nil
+        singleTapDelivered = false
+        suppressedLeftTaps = 0
+        pointerModel.resetDragGesture()
+        removeVisualFeedback()
         softwareKeyboard.clearPendingModifiers()
     }
 
@@ -275,22 +416,59 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     fileprivate func hideSoftwareKeyboard() { onHideKeyboard?() }
 
     private func isOverVideo(_ point: CGPoint) -> Bool {
-        InputManager.videoContentRect(viewSize: bounds.size, videoSize: videoSize).contains(point)
+        currentVideoRect.contains(point)
     }
 
-    private func moveMouse(to point: CGPoint, from previous: CGPoint?) {
+    private func allowsDirectTouch(at point: CGPoint) -> Bool {
+        let rect = currentVideoRect
+        guard rect.width > 0, rect.height > 0 else { return false }
+        return pointerModel.mode == .trackpad || rect.contains(point)
+    }
+
+    private func cursorPointForTouch(_ rawPoint: CGPoint) -> CGPoint {
+        let rect = currentVideoRect
+        if pointerModel.mode == .trackpad {
+            return pointerModel.ensureVirtualPosition(in: rect)
+        }
+        pointerModel.syncIndirectPointer(at: rawPoint, in: rect)
+        return pointerModel.virtualPosition ?? rawPoint
+    }
+
+    private func moveMouse(to point: CGPoint, from previous: CGPoint?, precomputedDelta: CGSize? = nil) {
         guard let inputManager else { return }
-        var delta = previous.map { CGSize(width: point.x - $0.x, height: point.y - $0.y) } ?? .zero
-        if inputManager.transportMode == .glkvmWebSocket, !inputManager.isGLKVMAbsoluteMouseMode {
-            // HID rounds to integer deltas; retain sub-point motion from slow pointer moves.
-            let x = delta.width + relativeMoveRemainder.width
-            let y = delta.height + relativeMoveRemainder.height
-            delta = CGSize(width: x.rounded(.towardZero), height: y.rounded(.towardZero))
-            relativeMoveRemainder = CGSize(width: x - delta.width, height: y - delta.height)
-        } else {
+        let delta: CGSize
+        if let precomputedDelta {
             relativeMoveRemainder = .zero
+            delta = precomputedDelta
+        } else {
+            var rawDelta = previous.map { CGSize(width: point.x - $0.x, height: point.y - $0.y) } ?? .zero
+            if inputManager.transportMode == .glkvmWebSocket, !inputManager.isGLKVMAbsoluteMouseMode {
+                // HID rounds to integer deltas; retain sub-point motion from slow pointer moves.
+                let x = rawDelta.width + relativeMoveRemainder.width
+                let y = rawDelta.height + relativeMoveRemainder.height
+                rawDelta = CGSize(width: x.rounded(.towardZero), height: y.rounded(.towardZero))
+                relativeMoveRemainder = CGSize(width: x - rawDelta.width, height: y - rawDelta.height)
+            } else {
+                relativeMoveRemainder = .zero
+            }
+            delta = rawDelta
         }
         inputManager.handleVideoMouseMove(pointInView: point, deltaInView: delta, viewSize: bounds.size, videoSize: videoSize)
+    }
+
+    private func moveTouchPointer(rawDelta: CGSize, to rawPoint: CGPoint, speed: CGFloat) -> CGPoint {
+        let rect = currentVideoRect
+        if pointerModel.mode == .trackpad {
+            let result = pointerModel.moveRelative(delta: rawDelta, speedPointsPerSec: speed, in: rect)
+            moveMouse(to: result.position, from: nil, precomputedDelta: result.delta)
+            return result.position
+        } else {
+            let previous = pointerModel.virtualPosition ?? CGPoint(x: rawPoint.x - rawDelta.width, y: rawPoint.y - rawDelta.height)
+            pointerModel.syncIndirectPointer(at: rawPoint, in: rect)
+            let target = pointerModel.virtualPosition ?? rawPoint
+            moveMouse(to: target, from: previous)
+            return target
+        }
     }
 
     private func sendButton(_ button: MouseButton, isDown: Bool, at point: CGPoint) {
@@ -298,13 +476,28 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
                                              viewSize: bounds.size, videoSize: videoSize)
     }
 
+    private func endDoubleTapDrag(at rawPoint: CGPoint? = nil) {
+        guard doubleTapDragTouch != nil else { return }
+        doubleTapDragTouch = nil
+        let cursor = rawPoint.map { cursorPointForTouch($0) } ?? pointerModel.virtualPosition ?? doubleTapDragLastPoint
+        sendButton(.left, isDown: false, at: cursor)
+        hideHoldRing()
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard canReceiveMouse else { return false }
         // Hover may enter through a letterbox margin; keep tracking until it reaches the video.
         if gestureRecognizer === hover { return true }
+        if gestureRecognizer === trackpadScroll || gestureRecognizer === wheelScroll {
+            return !isTouchDragging && isOverVideo(gestureRecognizer.location(in: self))
+        }
+        if !pointerButtons.isEmpty || isTouchDragging { return false }
+        if gestureRecognizer === touchDrag,
+           touchMove.state == .began || touchMove.state == .changed {
+            return false
+        }
         let point = gestureRecognizer === touchScroll ? touchScrollOrigin() : gestureRecognizer.location(in: self)
-        return (pointerButtons.isEmpty || gestureRecognizer === trackpadScroll || gestureRecognizer === wheelScroll) &&
-            !isTouchDragging && isOverVideo(point)
+        return allowsDirectTouch(at: point)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -318,18 +511,42 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             lastHoverPoint = nil
             return
         }
+        pointerModel.syncIndirectPointer(at: point, in: currentVideoRect)
         moveMouse(to: point, from: lastHoverPoint)
         lastHoverPoint = point
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        guard canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging else { return }
-        let point = gesture.location(in: self)
-        guard isOverVideo(point) else { return }
+        guard canReceiveMouse, pointerButtons.isEmpty else { return }
+        if gesture === leftTap {
+            if suppressedLeftTaps > 0 {
+                suppressedLeftTaps -= 1
+                return
+            }
+            guard !isTouchDragging else { return }
+        } else if isTouchDragging {
+            return
+        }
+        let rawPoint = gesture.location(in: self)
+        guard allowsDirectTouch(at: rawPoint) else { return }
         focusKeyboard()
-        let button: MouseButton = gesture === rightTap ? .right : .left
-        sendButton(button, isDown: true, at: point)
-        sendButton(button, isDown: false, at: point)
+        let cursor = cursorPointForTouch(rawPoint)
+        let button: MouseButton
+        if gesture === rightTap {
+            button = .right
+            lightHaptic.impactOccurred()
+            showTapPulse(at: cursor, color: .systemOrange)
+        } else if gesture === middleTap {
+            button = .middle
+            lightHaptic.impactOccurred()
+            showTapPulse(at: cursor, color: .systemPurple)
+        } else {
+            button = .left
+            singleTapDelivered = true
+            pendingFirstTapCursorPoint = nil
+        }
+        sendButton(button, isDown: true, at: cursor)
+        sendButton(button, isDown: false, at: cursor)
     }
 
     @objc private func handleTouchMove(_ gesture: UIPanGestureRecognizer) {
@@ -337,27 +554,43 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
               gesture.state == .began || gesture.state == .changed else { return }
         let point = gesture.location(in: self)
         let delta = gesture.translation(in: self)
-        moveMouse(to: point, from: CGPoint(x: point.x - delta.x, y: point.y - delta.y))
+        let velocity = gesture.velocity(in: self)
+        let speed = hypot(velocity.x, velocity.y)
+        _ = moveTouchPointer(rawDelta: CGSize(width: delta.x, height: delta.y), to: point, speed: speed)
         gesture.setTranslation(.zero, in: self)
     }
 
     @objc private func handleTouchDrag(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
-            guard canReceiveMouse, pointerButtons.isEmpty else { return }
+            guard canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging else { return }
             focusKeyboard()
-            isTouchDragging = true
-            lastDragPoint = gesture.location(in: self)
-            sendButton(.left, isDown: true, at: lastDragPoint)
+            isLongPressDragging = true
+            pointerModel.resetDragGesture()
+            let rawPoint = gesture.location(in: self)
+            lastLongPressPoint = rawPoint
+            lastLongPressTime = CACurrentMediaTime()
+            let cursor = cursorPointForTouch(rawPoint)
+            mediumHaptic.impactOccurred()
+            sendButton(.left, isDown: true, at: cursor)
+            showHoldRing(at: cursor)
         case .changed:
-            guard canReceiveMouse, isTouchDragging else { return }
-            let point = gesture.location(in: self)
-            moveMouse(to: point, from: lastDragPoint)
-            lastDragPoint = point
+            guard canReceiveMouse, isLongPressDragging else { return }
+            let rawPoint = gesture.location(in: self)
+            let now = CACurrentMediaTime()
+            let dt = max(now - lastLongPressTime, 1.0 / 240.0)
+            let delta = CGSize(width: rawPoint.x - lastLongPressPoint.x, height: rawPoint.y - lastLongPressPoint.y)
+            let speed = hypot(delta.width, delta.height) / dt
+            let cursor = moveTouchPointer(rawDelta: delta, to: rawPoint, speed: speed)
+            updateHoldRing(at: cursor)
+            lastLongPressPoint = rawPoint
+            lastLongPressTime = now
         case .ended, .cancelled, .failed:
-            guard isTouchDragging else { return }
-            isTouchDragging = false
-            sendButton(.left, isDown: false, at: lastDragPoint)
+            guard isLongPressDragging else { return }
+            isLongPressDragging = false
+            let cursor = pointerModel.virtualPosition ?? cursorPointForTouch(lastLongPressPoint)
+            sendButton(.left, isDown: false, at: cursor)
+            hideHoldRing()
         default: break
         }
     }
@@ -372,7 +605,11 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         let state = gesture.state
         if state == .began {
             scrollRemainder = .zero
-            touchScrollAnchor = gesture === touchScroll ? touchScrollOrigin() : nil
+            if gesture === touchScroll && pointerModel.mode == .direct {
+                touchScrollAnchor = touchScrollOrigin()
+            } else {
+                touchScrollAnchor = nil
+            }
         }
         defer {
             if state == .ended || state == .cancelled || state == .failed {
@@ -386,8 +623,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         gesture.setTranslation(.zero, in: self)
         let pointsPerWheelStep: CGFloat = 12
         // Match the existing scroll API: positive X scrolls right, positive Y scrolls up.
-        let x = -delta.x
-        let y = delta.y
+        let naturalSign: CGFloat = gesture === touchScroll && !(inputManager?.usesNaturalScrolling ?? true) ? -1 : 1
+        let x = -delta.x * naturalSign
+        let y = delta.y * naturalSign
         let stepsX: CGFloat
         let stepsY: CGFloat
         if gesture === wheelScroll {
@@ -413,6 +651,48 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
+        let directTouches = touches.filter { $0.type == .direct }
+        if !directTouches.isEmpty {
+            let activeDirectCount = (event?.allTouches ?? touches).filter {
+                $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
+            }.count
+            if activeDirectCount > 1 {
+                singleTapMaxTouches = max(singleTapMaxTouches, activeDirectCount)
+                if doubleTapDragTouch != nil { endDoubleTapDrag() }
+            } else if activeDirectCount == 1, canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging,
+                      let touch = directTouches.first {
+                let point = touch.location(in: self)
+                let now = CACurrentMediaTime()
+                if allowsDirectTouch(at: point), pointerModel.shouldBeginDoubleTapDrag(at: point, time: now) {
+                    if !singleTapDelivered, let firstTapCursor = pendingFirstTapCursorPoint {
+                        sendButton(.left, isDown: true, at: firstTapCursor)
+                        sendButton(.left, isDown: false, at: firstTapCursor)
+                        singleTapDelivered = true
+                        pendingFirstTapCursorPoint = nil
+                        suppressedLeftTaps = 2
+                    } else {
+                        suppressedLeftTaps = 1
+                    }
+                    focusKeyboard()
+                    doubleTapDragTouch = touch
+                    doubleTapDragLastPoint = point
+                    doubleTapDragLastTime = now
+                    let cursor = cursorPointForTouch(point)
+                    lightHaptic.impactOccurred()
+                    sendButton(.left, isDown: true, at: cursor)
+                    showHoldRing(at: cursor)
+                } else {
+                    singleTapTouch = touch
+                    singleTapStartPoint = point
+                    singleTapStartTime = now
+                    singleTapMaxTouches = 1
+                    singleTapDelivered = false
+                    pendingFirstTapCursorPoint = nil
+                    suppressedLeftTaps = 0
+                }
+            }
+        }
+
         let pointers = touches.filter { $0.type == .indirectPointer }
         guard canReceiveMouse, !isTouchDragging, let touch = pointers.first else { return }
         let point = touch.location(in: self)
@@ -421,6 +701,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             guard isOverVideo(point) else { return }
             focusKeyboard()
             lastHoverPoint = nil
+        }
+        if isOverVideo(point) {
+            pointerModel.syncIndirectPointer(at: point, in: currentVideoRect)
         }
         pointerTouches.formUnion(pointers)
         if let mask = event?.buttonMask {
@@ -432,17 +715,53 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
+        if let dragTouch = doubleTapDragTouch, touches.contains(dragTouch), canReceiveMouse {
+            let point = dragTouch.location(in: self)
+            let now = CACurrentMediaTime()
+            let dt = max(now - doubleTapDragLastTime, 1.0 / 240.0)
+            let delta = CGSize(width: point.x - doubleTapDragLastPoint.x, height: point.y - doubleTapDragLastPoint.y)
+            let speed = hypot(delta.width, delta.height) / dt
+            let cursor = moveTouchPointer(rawDelta: delta, to: point, speed: speed)
+            updateHoldRing(at: cursor)
+            doubleTapDragLastPoint = point
+            doubleTapDragLastTime = now
+        }
         guard canReceiveMouse, let touch = activePointer(in: touches) else { return }
         let point = touch.location(in: self)
+        if isOverVideo(point) {
+            pointerModel.syncIndirectPointer(at: point, in: currentVideoRect)
+        }
         if let mask = event?.buttonMask { reconcilePointerButtons(mask, at: point) }
         if !pointerButtons.isEmpty { moveMouse(to: point, from: touch.previousLocation(in: self)) }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
+        if let dragTouch = doubleTapDragTouch, touches.contains(dragTouch) {
+            endDoubleTapDrag(at: pointerModel.mode == .direct ? dragTouch.location(in: self) : nil)
+        } else if let tapTouch = singleTapTouch, touches.contains(tapTouch) {
+            let point = tapTouch.location(in: self)
+            let now = CACurrentMediaTime()
+            if singleTapMaxTouches == 1,
+               let startPoint = singleTapStartPoint,
+               let startTime = singleTapStartTime,
+               now - startTime <= pointerModel.doubleTapWindow,
+               hypot(point.x - startPoint.x, point.y - startPoint.y) <= 14,
+               allowsDirectTouch(at: point) {
+                pendingFirstTapCursorPoint = cursorPointForTouch(point)
+                pointerModel.registerTapUp(at: point, time: now)
+            }
+            singleTapTouch = nil
+            singleTapStartPoint = nil
+            singleTapStartTime = nil
+        }
+
         guard let touch = activePointer(in: touches) else { return }
         pointerTouches.subtract(touches)
         let point = touch.location(in: self)
+        if isOverVideo(point) {
+            pointerModel.syncIndirectPointer(at: point, in: currentVideoRect)
+        }
         if let mask = event?.buttonMask {
             reconcilePointerButtons(mask, at: point)
         } else if pointerTouches.isEmpty {
@@ -453,6 +772,15 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
+        if let dragTouch = doubleTapDragTouch, touches.contains(dragTouch) {
+            endDoubleTapDrag()
+        }
+        if let tapTouch = singleTapTouch, touches.contains(tapTouch) {
+            singleTapTouch = nil
+            singleTapStartPoint = nil
+            singleTapStartTime = nil
+            pendingFirstTapCursorPoint = nil
+        }
         guard let touch = activePointer(in: touches) else { return }
         reconcilePointerButtons([], at: touch.location(in: self))
         pointerTouches.removeAll()

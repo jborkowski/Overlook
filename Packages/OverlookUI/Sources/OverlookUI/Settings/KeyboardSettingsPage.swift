@@ -154,6 +154,8 @@ extension WebUISettingsPanel {
         } footer: {
             sectionFooter("By default, Overlook follows macOS. Changing Natural scrolling here affects only input sent from this Mac, not the KVM’s scrolling settings.")
         }
+        #elseif os(iOS)
+        PadTouchModeSettingsSection()
         #endif
         remoteControls { deviceMouseSettings }
     }
@@ -437,6 +439,29 @@ struct RemoteKeyboardShortcutRow: View {
 }
 
 #if os(iOS)
+private struct PadTouchModeSettingsSection: View {
+    @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.trackpad.rawValue
+
+    var body: some View {
+        Section {
+            Picker("Touch Input", selection: Binding(
+                get: { PadTouchMode.resolved(padTouchModeRaw) },
+                set: { padTouchModeRaw = $0.rawValue }
+            )) {
+                ForEach(PadTouchMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                }
+            }
+        } header: {
+            Text("From This iPad")
+        } footer: {
+            Text("Trackpad moves the remote pointer relative to your finger with smooth acceleration. Direct Touch jumps the pointer under your finger.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct ShortcutKeyRecorder: UIViewRepresentable {
     let isRecording: Bool
     let onKey: (UIKey) -> Void

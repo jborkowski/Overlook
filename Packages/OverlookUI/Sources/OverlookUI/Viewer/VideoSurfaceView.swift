@@ -35,6 +35,7 @@ struct VideoSurfaceView: View {
     let onReconnect: () -> Void
     @Binding var showsKeyboard: Bool
 #if os(iOS)
+    @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.trackpad.rawValue
     @State private var isVisible = false
 #endif
 
@@ -98,6 +99,7 @@ struct VideoSurfaceView: View {
                         inputManager: inputManager,
                         isInputEnabled: isPadInputEnabled,
                         isKeyboardCaptureEnabled: inputManager.isKeyboardCaptureEnabled,
+                        touchMode: PadTouchMode.resolved(padTouchModeRaw),
                         showsKeyboard: $showsKeyboard
                     )
                     .frame(width: geometry.size.width, height: geometry.size.height)

@@ -122,18 +122,6 @@ public struct ContentView: View {
                     .padding(8)
             }
         }
-        .overlay {
-            if session.showingConnections {
-                ZStack {
-                    Color.black.opacity(0.35).ignoresSafeArea()
-                        .onTapGesture { session.showingConnections = false }
-                    ConnectionSelector(onSelect: switchToDevice)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
-                        .padding()
-                        .accessibilityAddTraits(.isModal)
-                }
-            }
-        }
         .statusBarHidden(isCleanView)
         .persistentSystemOverlays(isCleanView ? .hidden : .automatic)
         .onGeometryChange(for: ContentControlBar.Layout.self) { geometry in

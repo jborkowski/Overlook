@@ -1,6 +1,7 @@
 import SwiftUI
 import OverlookFoundation
 import OverlookDevice
+import OverlookInput
 import OverlookStreaming
 
 /// The title bar and the floating full-screen controls share the same actions and state.
@@ -134,6 +135,16 @@ struct ContentControlBar: View {
 
     #if os(iOS)
     @Environment(KVMDeviceManager.self) private var devices
+    @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.trackpad.rawValue
+
+    private var touchMode: PadTouchMode { PadTouchMode.resolved(padTouchModeRaw) }
+
+    private var touchModeBinding: Binding<PadTouchMode> {
+        Binding(
+            get: { PadTouchMode.resolved(padTouchModeRaw) },
+            set: { padTouchModeRaw = $0.rawValue }
+        )
+    }
 
     var body: some View {
         let compact = layout == .minimal || layout == .menu
@@ -150,6 +161,10 @@ struct ContentControlBar: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
+            .popover(isPresented: $showingConnections, arrowEdge: .top) {
+                connectionsPopoverContent()
+                    .presentationCompactAdaptation(.popover)
+            }
             .accessibilityLabel("Connections · \(connectionStatus)")
             Spacer(minLength: 0)
             if connected {
@@ -164,10 +179,15 @@ struct ContentControlBar: View {
                 .disabled(!hasEnabledClipboardCommand)
                 padButton(.viewOnly)
                 padButton(.audio)
-                    .popover(isPresented: $showingAudio) { audioPopoverContent() }
+                    .popover(isPresented: $showingAudio) {
+                        audioPopoverContent()
+                            .presentationCompactAdaptation(.popover)
+                    }
             }
             if compact {
                 Menu {
+                    touchModeMenuContent
+                    Divider()
                     ForEach([Action.media, .power, .clean, .settings], id: \.self) { action in
                         Button(action.title, systemImage: action.symbol) { perform(action) }
                             .disabled(!enabled(action))
@@ -177,6 +197,13 @@ struct ContentControlBar: View {
                 }
                 .accessibilityLabel("Viewer controls")
             } else {
+                Menu {
+                    touchModeMenuContent
+                } label: {
+                    Image(systemName: touchMode.symbol)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Touch Input: \(touchMode.title)")
                 if connected {
                     padButton(.media)
                     padButton(.power)
@@ -186,6 +213,14 @@ struct ContentControlBar: View {
             }
         }
         .padding(.vertical, 3)
+    }
+
+    private var touchModeMenuContent: some View {
+        Picker("Touch Input", selection: touchModeBinding) {
+            ForEach(PadTouchMode.allCases) { mode in
+                Label(mode.title, systemImage: mode.symbol).tag(mode)
+            }
+        }
     }
 
     private func padButton(_ action: Action) -> some View {
@@ -492,7 +527,7 @@ struct QuickAudioPanel: View {
         #if os(macOS)
         .frame(width: 356)
         #else
-        .frame(idealWidth: 380, maxWidth: 440)
+        .frame(minWidth: 300, idealWidth: 340, maxWidth: 380)
         #endif
     }
 

@@ -30,7 +30,12 @@ release-arm64 version="1.5.0" identity="" notary_profile="overlook-notary":
     app="$stage/Overlook.app"
     dmg=".build/release/Overlook-{{version}}-arm64.dmg"
     zip=".build/release/Overlook-{{version}}-arm64.zip"
-    entitlements=".build/release/developer-id.entitlements"
+    entitlements="Overlook/Overlook.entitlements"
+
+    if grep -q '\$(' "$entitlements"; then
+        echo "Error: unresolved build placeholder found in $entitlements." >&2
+        exit 1
+    fi
 
     xcodebuild build -project Overlook.xcodeproj -scheme Overlook -configuration Release \
         -destination 'platform=macOS,arch=arm64' \
@@ -42,21 +47,8 @@ release-arm64 version="1.5.0" identity="" notary_profile="overlook-notary":
     mkdir -p "$stage" .build/release/dmg
     ditto .build/release/DerivedData/Build/Products/Release/Overlook.app "$app"
 
-    # Drop any development provisioning profile and use unrestricted Hardened Runtime entitlements
-    # so AMFI and notarization pass without a Developer ID provisioning profile.
+    # Drop any development provisioning profile so AMFI and notarization pass cleanly.
     rm -f "$app/Contents/embedded.provisionprofile"
-    cat > "$entitlements" <<'PLIST'
-    <?xml version="1.0" encoding="UTF-8"?>
-    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-    <plist version="1.0">
-    <dict>
-        <key>com.apple.security.app-sandbox</key>
-        <false/>
-        <key>com.apple.security.device.audio-input</key>
-        <true/>
-    </dict>
-    </plist>
-    PLIST
 
     webrtc="$app/Contents/Frameworks/WebRTC.framework/Versions/A/WebRTC"
     if [[ "$(lipo -archs "$webrtc")" != "arm64" ]]; then
@@ -119,8 +111,14 @@ install identity="":
 
     stage=".build/install/stage"
     app="$stage/Overlook.app"
+    entitlements="Overlook/Overlook.entitlements"
     rm -rf .build/install
     mkdir -p "$stage"
+
+    if grep -q '\$(' "$entitlements"; then
+        echo "Error: unresolved build placeholder found in $entitlements." >&2
+        exit 1
+    fi
 
     if [[ "$use_dev_id" == "true" ]]; then
         xcodebuild build -project Overlook.xcodeproj -scheme Overlook -configuration Release \
@@ -130,19 +128,6 @@ install identity="":
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
         ditto .build/install/DerivedData/Build/Products/Release/Overlook.app "$app"
         rm -f "$app/Contents/embedded.provisionprofile"
-        entitlements=".build/install/developer-id.entitlements"
-        cat > "$entitlements" <<'PLIST'
-    <?xml version="1.0" encoding="UTF-8"?>
-    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-    <plist version="1.0">
-    <dict>
-        <key>com.apple.security.app-sandbox</key>
-        <false/>
-        <key>com.apple.security.device.audio-input</key>
-        <true/>
-    </dict>
-    </plist>
-    PLIST
     else
         xcodebuild build -project Overlook.xcodeproj -scheme Overlook -configuration Release \
             -destination 'platform=macOS,arch=arm64' \
@@ -150,12 +135,6 @@ install identity="":
             -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO -allowProvisioningUpdates
         ditto .build/install/DerivedData/Build/Products/Release/Overlook.app "$app"
-        entitlements=".build/install/resolved.entitlements"
-        codesign -d --entitlements :- "$app" > "$entitlements" 2>/dev/null || cp Overlook/Overlook.entitlements "$entitlements"
-        if grep -q '\$(' "$entitlements"; then
-            echo "Error: unresolved build placeholder found in entitlements." >&2
-            exit 1
-        fi
     fi
 
     webrtc="$app/Contents/Frameworks/WebRTC.framework/Versions/A/WebRTC"

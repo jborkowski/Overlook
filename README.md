@@ -21,8 +21,9 @@ Use **Virtual Media** to import and export through Files. Choose audio output wi
 ## Connect from Apple Vision Pro
 
 1. Open `Overlook.xcodeproj` in Xcode, select the **Overlook** scheme and an Apple Vision Pro running **visionOS 26 or later**, verify signing under **Signing & Capabilities**, and run the app. From the command line you can also run `just vision`.
-2. Allow Local Network access. In **Settings → Connections**, scan or use **Add Device** to enter an address, then select **Connect**. Overlook opens in a resizable window sized for a remote desktop (1280 × 760 by default).
-3. Use a paired hardware keyboard and trackpad or mouse for full pointer and key control, or pinch/drag directly in the viewer and use **Keyboard** for the onscreen keyboard, modifiers, function keys, and Ctrl-Alt-Delete. Switch between **Trackpad** and **Direct Touch** from the toolbar menu or **Settings → Mouse**. **View Only** stops remote input while keeping OCR text selection available.
+2. Allow Local Network access. In **Settings → Connections**, scan or use **Add Device** to enter an address, then select **Connect**. Overlook opens in a resizable window (1280 × 760 initial size) that performs a one-shot aspect auto-fit on the first video frame. Choose **Window Size** presets (**Fit to Video**, **Compact**, **Desktop**, **Large**, **Cinema**) from the floating glass `.ornament` toolbar.
+3. By default, input uses **Direct Touch** with eye-gaze + pinch (`.indirect` / `.direct`). Use the one-shot **Next Pinch Right-Click** button for a right-click, or hold a two-hand pinch-hold for a **right-drag** (indicated by a red ring). Switch between **Direct Touch** and **Trackpad** from the toolbar menu or **Settings → Mouse**. A paired hardware keyboard and trackpad or mouse also work.
+4. Use **Keyboard** in the floating glass `.ornament` toolbar to show the `SpatialVirtualKeyBar` (onscreen modifiers, function keys, and Ctrl-Alt-Delete). **View Only** stops remote input while keeping OCR text selection available. Under Low Power Mode or thermal pressure, mouse move updates drop to `30 Hz`. Returning from a brief `.inactive` pause within `5 s` keeps the stream alive before suspending.
 
 ## How exclusive keyboard capture works on Mac
 
@@ -108,14 +109,14 @@ Packages/
 ├── OverlookOCR/         On-device Vision text recognition
 ├── OverlookDevice/      GLKVM HTTP client, device store, virtual media, App Intents
 ├── OverlookInput/       Exclusive keyboard capture, HID mapping, paste runner
-├── OverlookStreaming/   WebRTC session, Metal renderer, CoreAudio bridge (pins WebRTC)
+├── OverlookStreaming/   WebRTC session, Metal renderer, CoreAudio bridge (stasel/WebRTC 159.0.0 on macOS/iPadOS; LiveKitWebRTC 150.7871.10 on visionOS)
 └── OverlookUI/          Shared Mac/iPad/visionOS views, settings, viewer chrome
 ```
 
 ## Guides and development
 
 - Connection setup, keyboard layouts, file sharing, device trust, and troubleshooting. [User guide](docs/guide.md)
-- Build verification and the 19 Swift test suites (`just test`). [Development checks](docs/testing.md)
+- Build verification and the 22 Swift test suites (21 on macOS + `SoftwareKeyboardInputTests` on iOS/visionOS, `just test`). [Development checks](docs/testing.md)
 - The Mac, iPad, and Apple Vision Pro Debug and Release build jobs. [Xcode workflow](.github/workflows/objective-c-xcode.yml)
 
 ## License

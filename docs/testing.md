@@ -1,6 +1,6 @@
 # Development checks
 
-Run these commands from the repository root on a Mac with Xcode installed. Overlook's code lives in six local Swift packages under `Packages/`; the app target in `Overlook.xcodeproj` is a thin shell. `OverlookStreaming` pins WebRTC in `Package.resolved`.
+Run these commands from the repository root on a Mac with Xcode installed. Overlook's code lives in six local Swift packages under `Packages/`; the app target in `Overlook.xcodeproj` is a thin shell. `OverlookStreaming` pins WebRTC in `Package.resolved` (`stasel/WebRTC 159.0.0` for macOS/iPadOS and `LiveKitWebRTC 150.7871.10` for visionOS).
 
 ## Build the app
 
@@ -17,7 +17,7 @@ For iPad, replace `generic/platform=macOS` with `generic/platform=iOS` (device) 
 
 ## Run the Swift package tests
 
-Run all 20 test suites across the four test packages with `just`:
+Run all 22 test suites (21 on macOS, plus `SoftwareKeyboardInputTests` on iOS/visionOS) across the four test packages with `just`:
 
 ```bash
 just test
@@ -36,7 +36,7 @@ swift test --package-path Packages/OverlookStreaming
 | --- | --- | --- |
 | `OverlookFoundation` | 4 | Capture frame color and opacity, display profiles, power profiles, session recovery decisions |
 | `OverlookDevice` | 9 | App Intents / `overlook://` URL routing, ATX state and requests, device selection, hardware and system config saves, 2FA sign-in, TLS pinning, virtual-drive transfers |
-| `OverlookInput` | 5 | Exclusive keyboard capture and clipboard routing, keyboard/paste mapping, natural scrolling overrides, remote login password typing, software keyboard input |
+| `OverlookInput` | 7 | 6 on macOS (exclusive keyboard capture and clipboard routing, keyboard/paste mapping, `MouseMoveRateTests`, natural scrolling overrides, `PadTouchPointerModelTests`, remote login password typing) + `SoftwareKeyboardInputTests` on iOS/visionOS |
 | `OverlookStreaming` | 2 | WebRTC-linked session safety (including pause, resume, OCR capture and disconnect) and GPU `MetalVideoView` shader compilation, color conversion, crop, rotation, frame reuse and in-flight texture lifetimes |
 
 Device tests use isolated preferences and a fake credential store. The session suite exercises the real settings getter and connection path with an invalid signaling URL so no socket opens and no microphone or KVM is needed. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
@@ -86,10 +86,12 @@ Use a signed build on a physical iPad and a test KVM. Use disposable text for pa
 Use a signed build (`just vision`) on Apple Vision Pro (visionOS 26+) or run in the visionOS Simulator with a test KVM.
 
 1. Confirm the `VisionAppIcon` layered icon renders cleanly on the Home View with parallax depth and no dark borders.
-2. Confirm the app opens at a resizable 1280 × 760 window and respects minimum window sizing without clipping toolbar controls.
-3. Connect locally and over a VPN. Verify pointer alignment in all four corners with gaze/pinch and with a paired trackpad or mouse, plus drag, right-click, and two-finger scroll.
-4. Test a Bluetooth keyboard and the onscreen **Keyboard** (modifiers, function keys, Ctrl-Alt-Delete). Verify **View Only** blocks keyboard, pointer, and touch input while leaving OCR text selection available.
-5. Background or close the scene during streaming and return; confirm video, audio, and input recover cleanly.
+2. Confirm the app opens in a resizable 1280 × 760 window, performs a one-shot initial aspect auto-fit on the first video frame, and respects **Window Size** presets (**Fit to Video**, **Compact**, **Desktop**, **Large**, **Cinema**) and minimum sizing without clipping controls.
+3. Verify the floating glass `.ornament` toolbar (including narrow compact overflow), toggling the `SpatialVirtualKeyBar` under **Keyboard**, and hiding/restoring chrome via Clean View and its top-trailing **Show Controls** button.
+4. Connect locally and over a VPN. Verify default **Direct Touch** eye-gaze + pinch (`.indirect`) alignment in all four corners, the one-shot **Next Pinch Right-Click** arm and auto-disarm behavior, two-hand pinch-hold right-drag (red hold ring), and **Trackpad** mode / paired mouse or trackpad input with drag, right-click, and two-finger scroll.
+5. Test a Bluetooth keyboard and the `SpatialVirtualKeyBar` (modifiers, function keys, Ctrl-Alt-Delete). Verify **View Only** blocks keyboard, pointer, and touch input while leaving OCR text selection available.
+6. Confirm mouse move throttling drops to `30 Hz` under Low Power Mode or thermal pressure.
+7. Briefly go `.inactive` for less than `5 s` and return to verify the stream stays active; exceed the `5 s` grace or move immediately to `.background` and confirm video, audio, and input suspend and recover cleanly on return.
 
 ## Check the viewer on a Mac
 

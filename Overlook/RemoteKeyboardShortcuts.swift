@@ -1,5 +1,18 @@
+import Foundation
+#if os(macOS)
 import AppKit
 import Carbon
+
+typealias KeyboardModifierFlags = NSEvent.ModifierFlags
+#elseif os(iOS)
+import UIKit
+
+typealias KeyboardModifierFlags = UIKeyModifierFlags
+
+extension KeyboardModifierFlags {
+    static var option: Self { .alternate }
+}
+#endif
 
 /// Actions that send keys to the remote computer from a local shortcut while keyboard
 /// capture is active, for keys a Mac keyboard cannot produce or that macOS intercepts.
@@ -15,8 +28,13 @@ enum RemoteKeyboardAction: String, CaseIterable, Identifiable {
         switch self {
         case .insert: return "Insert"
         case .ctrlAltDelete: return "Ctrl+Alt+Delete"
+        #if os(macOS)
         case .paste: return "Type Mac Clipboard on Remote"
         case .copyScreenText: return "Copy Screen Text to Mac…"
+        #elseif os(iOS)
+        case .paste: return "Type iPad Clipboard on Remote"
+        case .copyScreenText: return "Copy Screen Text to iPad…"
+        #endif
         }
     }
 
@@ -27,7 +45,13 @@ enum RemoteKeyboardAction: String, CaseIterable, Identifiable {
         case .insert, .ctrlAltDelete, .copyScreenText:
             return nil
         case .paste:
+            #if os(macOS)
             return RemoteKeyboardShortcut(keyCode: UInt16(kVK_ANSI_V), modifiers: [.command, .shift])
+            #elseif os(iOS)
+            return KeyboardHID.keyCode(for: .keyboardV).map {
+                RemoteKeyboardShortcut(keyCode: $0, modifiers: [.command, .shift])
+            }
+            #endif
         }
     }
 
@@ -46,21 +70,25 @@ enum RemoteKeyboardAction: String, CaseIterable, Identifiable {
 
 /// A local shortcut: a physical key (layout independent) plus the exact modifiers.
 struct RemoteKeyboardShortcut: Codable, Hashable {
-    static let relevantModifiers: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
+    static let relevantModifiers: KeyboardModifierFlags = [.control, .option, .shift, .command]
 
     let keyCode: UInt16
     private let modifierFlags: UInt
 
-    init(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
+    init(keyCode: UInt16, modifiers: KeyboardModifierFlags) {
         self.keyCode = keyCode
-        self.modifierFlags = modifiers.intersection(Self.relevantModifiers).rawValue
+        self.modifierFlags = UInt(modifiers.intersection(Self.relevantModifiers).rawValue)
     }
 
-    var modifiers: NSEvent.ModifierFlags {
-        NSEvent.ModifierFlags(rawValue: modifierFlags).intersection(Self.relevantModifiers)
+    var modifiers: KeyboardModifierFlags {
+        #if os(macOS)
+        KeyboardModifierFlags(rawValue: modifierFlags).intersection(Self.relevantModifiers)
+        #elseif os(iOS)
+        KeyboardModifierFlags(rawValue: Int(bitPattern: modifierFlags)).intersection(Self.relevantModifiers)
+        #endif
     }
 
-    func matches(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+    func matches(keyCode: UInt16, modifiers: KeyboardModifierFlags) -> Bool {
         self.keyCode == keyCode && self.modifiers == modifiers.intersection(Self.relevantModifiers)
     }
 
@@ -74,17 +102,25 @@ struct RemoteKeyboardShortcut: Codable, Hashable {
     }
 
     static func isModifierKey(_ keyCode: UInt16) -> Bool {
-        switch Int(keyCode) {
-        case kVK_Command, kVK_RightCommand, kVK_Shift, kVK_RightShift, kVK_Option, kVK_RightOption,
-             kVK_Control, kVK_RightControl, kVK_CapsLock, kVK_Function:
-            return true
-        default:
-            return false
-        }
+        if KeyboardHID.modifier(forKeyCode: keyCode) != nil || KeyboardHID.hidName(forKeyCode: keyCode) == "CapsLock" { return true }
+        #if os(macOS)
+        return keyCode == UInt16(kVK_Function)
+        #else
+        return false
+        #endif
     }
+
+    #if os(iOS)
+    @MainActor
+    init?(key: UIKey) {
+        guard let code = KeyboardHID.keyCode(for: key.keyCode), !Self.isModifierKey(code) else { return nil }
+        self.init(keyCode: code, modifiers: key.modifierFlags)
+    }
+    #endif
 
     /// The key's label on the current keyboard layout, e.g. `´` or `=` for the same key.
     static func keyName(for keyCode: UInt16) -> String {
+        #if os(macOS)
         switch Int(keyCode) {
         case kVK_Delete: return "⌫"
         case kVK_ForwardDelete: return "⌦"
@@ -128,9 +164,32 @@ struct RemoteKeyboardShortcut: Codable, Hashable {
         if let character = layoutCharacter(for: keyCode), !character.isEmpty {
             return character.uppercased()
         }
+        #elseif os(iOS)
+        if let name = KeyboardHID.hidName(forKeyCode: keyCode) {
+            switch name {
+            case "Backspace": return "⌫"
+            case "Delete": return "⌦"
+            case "Enter": return "↩"
+            case "NumpadEnter": return "⌤"
+            case "Tab": return "⇥"
+            case "Space": return "Space"
+            case "Escape": return "⎋"
+            case "ArrowLeft": return "←"
+            case "ArrowRight": return "→"
+            case "ArrowDown": return "↓"
+            case "ArrowUp": return "↑"
+            case "Home": return "↖"
+            case "End": return "↘"
+            case "PageUp": return "⇞"
+            case "PageDown": return "⇟"
+            default: return KeyboardLayoutMapper.unshiftedUSCharacter(forHIDName: name).map { String($0).uppercased() } ?? name
+            }
+        }
+        #endif
         return "Key \(keyCode)"
     }
 
+    #if os(macOS)
     private static func layoutCharacter(for keyCode: UInt16) -> String? {
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
                 ?? TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
@@ -161,6 +220,7 @@ struct RemoteKeyboardShortcut: Codable, Hashable {
             return string.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
         }
     }
+    #endif
 }
 
 /// Standard key actions are shared. Clipboard actions belong to a saved host and port.
@@ -177,14 +237,17 @@ struct RemoteKeyboardShortcuts: Equatable {
         return action.defaultShortcut
     }
 
-    func action(forKeyCode keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> RemoteKeyboardAction? {
+    func action(forKeyCode keyCode: UInt16, modifiers: KeyboardModifierFlags) -> RemoteKeyboardAction? {
         RemoteKeyboardAction.allCases.first {
+            #if os(macOS)
             // AppKit sets Function on arrows and function keys even when Fn is not pressed.
-            (!$0.isClipboardAction || !modifiers.contains(.function) || Self.isFunctionKey(keyCode)) &&
-                self[$0]?.matches(keyCode: keyCode, modifiers: modifiers) == true
+            if $0.isClipboardAction, modifiers.contains(.function), !Self.isFunctionKey(keyCode) { return false }
+            #endif
+            return self[$0]?.matches(keyCode: keyCode, modifiers: modifiers) == true
         }
     }
 
+    #if os(macOS)
     private static func isFunctionKey(_ code: UInt16) -> Bool {
         switch Int(code) {
         case kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9,
@@ -195,13 +258,15 @@ struct RemoteKeyboardShortcuts: Equatable {
         }
     }
 
+    #endif
+
     func validationError(for shortcut: RemoteKeyboardShortcut, action: RemoteKeyboardAction) -> String? {
         let modifiers = shortcut.modifiers
         if modifiers.intersection([.command, .control, .option]).isEmpty {
             return "Use Command, Control or Option in the shortcut."
         }
         if !action.isClipboardAction, shortcut == RemoteKeyboardAction.paste.defaultShortcut {
-            return "\(shortcut.displayString) is the default Mac clipboard shortcut for new connections."
+            return "\(shortcut.displayString) is the default clipboard shortcut for new connections."
         }
         if let reason = Self.reservedReason(for: shortcut) {
             return "\(shortcut.displayString) is reserved \(reason)."
@@ -213,24 +278,28 @@ struct RemoteKeyboardShortcuts: Equatable {
     }
 
     private static func reservedReason(for shortcut: RemoteKeyboardShortcut) -> String? {
-        let keyCode = Int(shortcut.keyCode)
+        let key = KeyboardHID.hidName(forKeyCode: shortcut.keyCode)
         let modifiers = shortcut.modifiers
-        if [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X].contains(keyCode),
+        if key == "KeyC" || key == "KeyV" || key == "KeyX",
            modifiers == .command || modifiers == .control || modifiers == [.control, .shift] {
             return "for the remote clipboard"
         }
-        if keyCode == kVK_ANSI_V, modifiers == [.control, .command] { return "for remote clipboard history" }
-        if keyCode == kVK_Escape { return "for Escape or returning control to this Mac" }
-        if modifiers == .command, [kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_Comma, kVK_ANSI_H, kVK_ANSI_M].contains(keyCode) {
+        if key == "KeyV", modifiers == [.control, .command] { return "for remote clipboard history" }
+        #if os(macOS)
+        if key == "Escape" { return "for Escape or returning control to this Mac" }
+        if modifiers == .command, ["KeyQ", "KeyW", "Comma", "KeyH", "KeyM"].contains(key ?? "") {
             return "by the app"
         }
-        if modifiers == [.command, .control], keyCode == kVK_ANSI_C { return "for clean view" }
+        if modifiers == [.command, .control], key == "KeyC" { return "for clean view" }
         if modifiers == [.command, .shift] {
-            if keyCode == kVK_ANSI_M || RemoteKeyboardShortcut.keyName(for: shortcut.keyCode) == "M" {
+            if key == "KeyM" || RemoteKeyboardShortcut.keyName(for: shortcut.keyCode) == "M" {
                 return "for view-only mode"
             }
             if RemoteKeyboardShortcut.keyName(for: shortcut.keyCode) == "R" { return "for scanning devices" }
         }
+        #elseif os(iOS)
+        if key == "Escape" { return "for Escape" }
+        #endif
         return nil
     }
 
@@ -418,6 +487,7 @@ enum KeyboardLayoutMapper {
 
     @MainActor
     static func detectSystemLocalLayout() -> KeyboardLayoutKind {
+        #if os(macOS)
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else {
             return .qwertyUS
         }
@@ -428,6 +498,7 @@ enum KeyboardLayoutMapper {
                 return .colemak
             }
         }
+        #endif
         return .qwertyUS
     }
 
@@ -477,6 +548,14 @@ enum KeyboardLayoutMapper {
         localLayout: KeyboardLayoutKind,
         remoteLayout: KeyboardLayoutKind
     ) -> String {
+        liveHIDKeyName(physicalHIDKey: physicalHIDKey, localLayout: localLayout, remoteLayout: remoteLayout)
+    }
+
+    static func liveHIDKeyName(
+        physicalHIDKey: String,
+        localLayout: KeyboardLayoutKind,
+        remoteLayout: KeyboardLayoutKind
+    ) -> String {
         guard localLayout != remoteLayout else { return physicalHIDKey }
         switch (localLayout, remoteLayout) {
         case (.colemak, .qwertyUS):
@@ -487,4 +566,111 @@ enum KeyboardLayoutMapper {
             return physicalHIDKey
         }
     }
+
+    #if os(iOS)
+    static func unshiftedUSCharacter(forHIDName name: String) -> Character? {
+        qwertyStrokeToChar[HIDKeyStroke(key: name)]
+    }
+
+    /// UIKit exposes characters per event, not the current hardware layout. Recognize the
+    /// supported layouts when a remappable key's character distinguishes between them.
+    static func localLayout(forHIDName name: String, unmodifiedCharacters: String) -> KeyboardLayoutKind? {
+        guard let mapped = colemakPhysicalToQWERTY[name] else { return nil }
+        let characters = unmodifiedCharacters.lowercased()
+        if let character = unshiftedUSCharacter(forHIDName: mapped), characters == String(character) {
+            return .colemak
+        }
+        if let character = unshiftedUSCharacter(forHIDName: name), characters == String(character) {
+            return .qwertyUS
+        }
+        // If neither supported layout fits, preserve the original physical key.
+        return nil
+    }
+    #endif
+}
+
+enum KeyboardHID {
+    private static let macKeyCodeToGLKVMKey: [UInt16: String] = [
+        0: "KeyA", 11: "KeyB", 8: "KeyC", 2: "KeyD", 14: "KeyE", 3: "KeyF", 5: "KeyG",
+        4: "KeyH", 34: "KeyI", 38: "KeyJ", 40: "KeyK", 37: "KeyL", 46: "KeyM", 45: "KeyN",
+        31: "KeyO", 35: "KeyP", 12: "KeyQ", 15: "KeyR", 1: "KeyS", 17: "KeyT", 32: "KeyU",
+        9: "KeyV", 13: "KeyW", 7: "KeyX", 16: "KeyY", 6: "KeyZ",
+        18: "Digit1", 19: "Digit2", 20: "Digit3", 21: "Digit4", 23: "Digit5",
+        22: "Digit6", 26: "Digit7", 28: "Digit8", 25: "Digit9", 29: "Digit0",
+        50: "Backquote", 27: "Minus", 24: "Equal", 33: "BracketLeft", 30: "BracketRight",
+        41: "Semicolon", 39: "Quote", 42: "Backslash", 43: "Comma", 47: "Period", 44: "Slash",
+        49: "Space", 48: "Tab", 36: "Enter", 51: "Backspace", 53: "Escape",
+        82: "Numpad0", 83: "Numpad1", 84: "Numpad2", 85: "Numpad3", 86: "Numpad4",
+        87: "Numpad5", 88: "Numpad6", 89: "Numpad7", 91: "Numpad8", 92: "Numpad9",
+        65: "NumpadDecimal", 67: "NumpadMultiply", 69: "NumpadAdd", 78: "NumpadSubtract",
+        75: "NumpadDivide", 76: "NumpadEnter", 81: "NumpadEqual",
+        114: "Help", 115: "Home", 119: "End", 116: "PageUp", 121: "PageDown", 117: "Delete",
+        123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown", 126: "ArrowUp",
+        55: "MetaLeft", 54: "MetaRight", 56: "ShiftLeft", 60: "ShiftRight",
+        58: "AltLeft", 61: "AltRight", 59: "ControlLeft", 62: "ControlRight", 57: "CapsLock",
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7",
+        100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
+        105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17",
+    ]
+
+    private static let glkvmKeyToMacKeyCode: [String: UInt16] = Dictionary(
+        uniqueKeysWithValues: macKeyCodeToGLKVMKey.map { ($0.value, $0.key) }
+    )
+
+    static func macKeyCode(forHIDName name: String) -> UInt16? { glkvmKeyToMacKeyCode[name] }
+
+    static func hidName(forKeyCode code: UInt16) -> String? {
+        #if os(iOS)
+        if code >= hidOnlyKeyCodeBase { return hidUsageNames[code - hidOnlyKeyCodeBase] }
+        #endif
+        return macKeyCodeToGLKVMKey[code]
+    }
+
+    static func modifier(forKeyCode code: UInt16) -> KeyboardModifierFlags? {
+        switch hidName(forKeyCode: code) {
+        case "MetaLeft", "MetaRight": return .command
+        case "ShiftLeft", "ShiftRight": return .shift
+        case "AltLeft", "AltRight": return .option
+        case "ControlLeft", "ControlRight": return .control
+        default: return nil
+        }
+    }
+
+    #if os(iOS)
+    /// Existing shortcut preferences and the WebRTC wire format use Mac virtual key codes.
+    /// Preserve those codes where possible and keep iPad-only usages outside their range.
+    private static let hidOnlyKeyCodeBase: UInt16 = 0x100
+
+    static func keyCode(for usage: UIKeyboardHIDUsage) -> UInt16? {
+        guard let raw = UInt16(exactly: usage.rawValue), let name = hidUsageNames[raw] else { return nil }
+        return macKeyCode(forHIDName: name) ?? hidOnlyKeyCodeBase + raw
+    }
+
+    private static let hidUsageNames: [UInt16: String] = {
+        // USB HID Keyboard/Keypad page, as reported by UIKey.keyCode.
+        var names: [UInt16: String] = [
+            0x28: "Enter", 0x29: "Escape", 0x2A: "Backspace", 0x2B: "Tab", 0x2C: "Space",
+            0x2D: "Minus", 0x2E: "Equal", 0x2F: "BracketLeft", 0x30: "BracketRight",
+            0x31: "Backslash", 0x32: "Backslash", 0x33: "Semicolon", 0x34: "Quote", 0x35: "Backquote",
+            0x36: "Comma", 0x37: "Period", 0x38: "Slash", 0x39: "CapsLock",
+            0x46: "PrintScreen", 0x47: "ScrollLock", 0x48: "Pause", 0x49: "Insert", 0x4A: "Home",
+            0x4B: "PageUp", 0x4C: "Delete", 0x4D: "End", 0x4E: "PageDown", 0x4F: "ArrowRight",
+            0x50: "ArrowLeft", 0x51: "ArrowDown", 0x52: "ArrowUp", 0x53: "NumLock",
+            0x54: "NumpadDivide", 0x55: "NumpadMultiply", 0x56: "NumpadSubtract", 0x57: "NumpadAdd",
+            0x58: "NumpadEnter", 0x62: "Numpad0", 0x63: "NumpadDecimal", 0x64: "IntlBackslash",
+            0x65: "ContextMenu", 0x67: "NumpadEqual", 0x75: "Help", 0x85: "NumpadComma",
+            0x87: "IntlRo", 0x89: "IntlYen", 0x8A: "Convert", 0x8B: "NonConvert", 0x90: "Lang1", 0x91: "Lang2",
+            0xE0: "ControlLeft", 0xE1: "ShiftLeft", 0xE2: "AltLeft", 0xE3: "MetaLeft",
+            0xE4: "ControlRight", 0xE5: "ShiftRight", 0xE6: "AltRight", 0xE7: "MetaRight",
+        ]
+        for (index, letter) in "ABCDEFGHIJKLMNOPQRSTUVWXYZ".enumerated() { names[0x04 + UInt16(index)] = "Key\(letter)" }
+        for (index, digit) in "1234567890".enumerated() { names[0x1E + UInt16(index)] = "Digit\(digit)" }
+        for index in UInt16(0)..<12 {
+            names[0x3A + index] = "F\(index + 1)"
+            names[0x68 + index] = "F\(index + 13)"
+        }
+        for index in UInt16(0)..<9 { names[0x59 + index] = "Numpad\(index + 1)" }
+        return names
+    }()
+    #endif
 }

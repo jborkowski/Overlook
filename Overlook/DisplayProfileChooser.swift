@@ -1,8 +1,14 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct DisplayProfileChooser: View {
     @Bindable var editor: DisplayProfileEditor
     @Environment(\.dismiss) private var dismiss
+    #if os(iOS)
+    @FocusState private var searching: Bool
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -44,7 +50,12 @@ struct DisplayProfileChooser: View {
                 .buttonStyle(.borderedProminent).disabled(!editor.canApply)
             }
         }
-        .padding(22).frame(width: 554, height: 478)
+        .padding(22)
+        #if os(iOS)
+        .presentationSizing(.form)
+        #else
+        .frame(width: 554, height: 478)
+        #endif
         .interactiveDismissDisabled(editor.working)
     }
 
@@ -54,27 +65,57 @@ struct DisplayProfileChooser: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search resolution, refresh rate, or display", text: $editor.query)
                     .textFieldStyle(.plain).accessibilityLabel("Search display profiles")
+                    #if os(iOS)
+                    .focused($searching).submitLabel(.search).onSubmit { searching = false }
+                    #endif
                 if !editor.query.isEmpty {
                     Button { editor.query = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Clear profile search")
                 }
             }
-            .padding(.horizontal, 10).frame(height: 30)
+            .padding(.horizontal, 10)
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #else
+            .frame(height: 30)
+            #endif
             .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
 
             let profiles = editor.visibleProfiles
-            Table(profiles, selection: $editor.selection) {
-                TableColumn("Resolution") { profile in
-                    HStack(spacing: 8) {
-                        Text(profile.resolution).monospacedDigit()
+            Group {
+                #if os(iOS)
+                List(profiles, selection: $editor.selection) { profile in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(profile.resolution).monospacedDigit()
+                            Text("\(profile.refresh) · \(profile.manufacturer)")
+                                .monospacedDigit().font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
                         if profile.id == editor.activeID {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                                .accessibilityLabel("In use").help("In use on the KVM")
+                                .accessibilityLabel("In use")
                         }
                     }
-                }.width(min: 155, ideal: 188)
-                TableColumn("Refresh rate") { Text($0.refresh).monospacedDigit() }.width(min: 82, ideal: 90)
-                TableColumn("Display", value: \.manufacturer)
+                    .tag(profile.id)
+                }
+                .listStyle(.plain)
+                .scrollDismissesKeyboard(.interactively)
+                #else
+                Table(profiles, selection: $editor.selection) {
+                    TableColumn("Resolution") { profile in
+                        HStack(spacing: 8) {
+                            Text(profile.resolution).monospacedDigit()
+                            if profile.id == editor.activeID {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                    .accessibilityLabel("In use").help("In use on the KVM")
+                            }
+                        }
+                    }.width(min: 155, ideal: 188)
+                    TableColumn("Refresh rate") { Text($0.refresh).monospacedDigit() }.width(min: 82, ideal: 90)
+                    TableColumn("Display", value: \.manufacturer)
+                }
+                #endif
             }
             .accessibilityLabel("Display presets")
             .overlay {
@@ -86,13 +127,21 @@ struct DisplayProfileChooser: View {
         }
     }
 
+    private var editorBackground: Color {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemBackground)
+        #else
+        Color(nsColor: .textBackgroundColor)
+        #endif
+    }
+
     private var custom: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text("EDID data").font(.headline)
             TextEditor(text: $editor.draft)
                 .font(.system(.callout, design: .monospaced)).disableAutocorrection(true)
                 .scrollContentBackground(.hidden).padding(6)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                .background(editorBackground, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(.quaternary))
                 .accessibilityLabel("Custom EDID data")
             switch editor.custom {

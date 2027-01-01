@@ -1,5 +1,7 @@
 import AppIntents
+#if os(macOS)
 import AppKit
+#endif
 import CoreSpotlight
 import Foundation
 import OSLog
@@ -152,7 +154,10 @@ struct KVMDeviceEntityQuery: EntityStringQuery {
 struct OpenKVMDeviceIntent: OpenIntent {
     static let title: LocalizedStringResource = "Connect to Machine"
     static let description = IntentDescription("Opens Overlook and connects to a saved KVM machine.")
-    static let supportedModes: IntentModes = .foreground
+    @available(iOS 26, *)
+    static var supportedModes: IntentModes { .foreground }
+    @available(iOS, introduced: 18, obsoleted: 26)
+    static var openAppWhenRun: Bool { true }
 
     @Parameter(title: "Machine")
     var target: KVMDeviceEntity
@@ -169,8 +174,10 @@ struct OpenKVMDeviceIntent: OpenIntent {
             throw KVMError.deviceNotFound
         }
         deviceManager.requestOpen(device)
+        #if os(macOS)
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        #endif
         return .result()
     }
 }
@@ -178,7 +185,8 @@ struct OpenKVMDeviceIntent: OpenIntent {
 struct DisconnectKVMDeviceIntent: AppIntent {
     static let title: LocalizedStringResource = "Disconnect from Machine"
     static let description = IntentDescription("Disconnects Overlook from a saved KVM machine if it is currently connected.")
-    static let supportedModes: IntentModes = .background
+    @available(iOS 26, *)
+    static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Machine")
     var target: KVMDeviceEntity

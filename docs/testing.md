@@ -13,7 +13,7 @@ for configuration in Debug Release; do
 done
 ```
 
-The same two configurations run in GitHub Actions. [Xcode workflow](../.github/workflows/objective-c-xcode.yml)
+For iPad, replace `generic/platform=macOS` with `generic/platform=iOS` (device) or `generic/platform=iOS Simulator`. The [Xcode workflow](../.github/workflows/objective-c-xcode.yml) builds Debug and Release for both Mac and iPad devices.
 
 ## Run the seventeen Swift suites
 
@@ -77,6 +77,17 @@ After the Debug build above, run the session and Metal renderer suites against t
   "$out/MetalVideoView"
 )
 ```
+
+## Check the viewer and energy use on an iPad
+
+Use a signed build on a physical iPad and a test KVM. Use disposable text for password tests.
+
+1. Connect locally and over a VPN. Launch another saved KVM through a Shortcut during automatic sign-in. Verify the explicit target wins. Cancel a 2FA prompt and reopen it; the code must be empty.
+2. Rotate and resize the viewer. Check pointer alignment at all four video corners, drag, right-click, and scroll over a different pane. Verify View Only blocks keyboard, pointer and touch input.
+3. Type quickly with a device keymap, including Return and Backspace. Test hardware and onscreen modifiers, Escape during paste, and switching apps during saved-password entry. Check for dropped, reordered or stuck keys.
+4. Test OCR selection, audio routing, microphone permission and Reconnect Stream. Import and export a file through Files, compare its contents, then cancel an import from a cloud provider.
+5. Background the app during sign-in, during streaming and during OCR. Return with Wi-Fi temporarily unavailable. Restore the network and verify video, input and OCR recover without changing machines.
+6. Profile a Release build in Instruments with fixed brightness, network and remote content. Compare idle, streaming, statistics open, OCR active and background intervals of equal length. Record CPU, wakeups, network traffic and energy impact. Repeat in Low Power Mode. Verify that closing statistics and OCR stops their polling and that backgrounding stops video, microphone and stream traffic.
 
 ## Check the viewer on a Mac
 

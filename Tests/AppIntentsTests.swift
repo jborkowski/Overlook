@@ -81,6 +81,27 @@ struct AppIntentsTests {
         precondition(!manager.requestOpen(url: URL(string: "overlook://connect/NonExistent")!))
         precondition(manager.openRequest == nil)
 
+        // Cold launch in the opposite order: auto-connect starts before the URL arrives.
+        let startupManager = KVMDeviceManager(deviceDefaults: defaults, credentials: TestCredentials())
+        precondition(startupManager.takeStartupDevice()?.id == rizo.id)
+        let startupAttempt = startupManager.beginConnectionAttempt()!
+        precondition(startupManager.handleURL(URL(string: "overlook://connect/SolKVM")!))
+        precondition(startupManager.takeOpenRequest() == nil)
+        precondition(startupManager.openRequest?.device.id == sol.id)
+        startupManager.endConnectionAttempt(startupAttempt)
+        precondition(startupManager.takeOpenRequest()?.id == sol.id)
+        precondition(startupManager.takeOpenRequest() == nil)
+
+        // A Shortcut can also queue an explicit open during a non-startup attempt.
+        let attempt = manager.beginConnectionAttempt()!
+        manager.requestOpen(sol)
+        let queued = manager.openRequest
+        precondition(manager.takeOpenRequest() == nil)
+        precondition(manager.openRequest == queued)
+        manager.endConnectionAttempt(attempt)
+        precondition(manager.takeOpenRequest()?.id == sol.id)
+        precondition(manager.takeOpenRequest() == nil)
+
         // Ambiguous short hostname must not guess.
         _ = manager.saveManualDevice(host: "kvm.alpha.ts.net", port: 443, customName: "Alpha")
         _ = manager.saveManualDevice(host: "kvm.beta.ts.net", port: 443, customName: "Beta")

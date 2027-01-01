@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Security
 
 private actor InMemoryDeviceCredentials: DeviceCredentialStoring {
     private var values: [String: String] = [:]
@@ -157,9 +158,13 @@ struct RemoteLoginPasswordTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         precondition(DeviceCredentialStore.Kind.remoteLoginPassword.rawValue == "remote-login-password")
-        precondition(DeviceCredentialStore.Kind.remoteLoginPassword.service.hasSuffix(".remote-login-password"))
-        precondition(DeviceCredentialStore.Kind.remoteLoginPassword.service != DeviceCredentialStore.Kind.password.service)
-        precondition(DeviceCredentialStore.Kind.remoteLoginPassword.service != DeviceCredentialStore.Kind.authToken.service)
+        let keychain = DeviceCredentialStore()
+        func service(_ kind: DeviceCredentialStore.Kind) -> String {
+            keychain.baseQuery(kind, account: "host:443", dataProtection: true)[kSecAttrService as String] as! String
+        }
+        precondition(service(.remoteLoginPassword).hasSuffix(".remote-login-password"))
+        precondition(service(.remoteLoginPassword) != service(.password))
+        precondition(service(.remoteLoginPassword) != service(.authToken))
         precondition(DeviceCredentialStore.Kind.remoteLoginPassword.label(for: "host:443")
             != DeviceCredentialStore.Kind.password.label(for: "host:443"))
 
@@ -218,9 +223,9 @@ struct RemoteLoginPasswordTests {
                     actions.append(KeyAction(key: key, state: state))
                 }
             )
-            precondition(task != nil)
+            precondition(task != nil && input.isTypingPassword)
             await task?.value
-            precondition(input.pasteProgress == nil)
+            precondition(!input.isTypingPassword && input.pasteProgress == nil)
             return actions
         }
 
@@ -313,6 +318,26 @@ struct RemoteLoginPasswordTests {
             KeyAction(key: "KeyB", state: false),
             KeyAction(key: "ShiftLeft", state: false),
         ])
+
+        // Losing viewer focus while Shift is being sent releases it without pressing the letter.
+        var focusActions: [KeyAction] = []
+        var viewerFocused = true
+        let focusTask = input.startTypingPassword(
+            "Ab",
+            layout: .qwertyUS,
+            pressReturn: true,
+            client: client,
+            stillActive: { viewerFocused },
+            dispatchKey: { key, state in
+                focusActions.append(KeyAction(key: key, state: state))
+                if key == "ShiftLeft" && state { viewerFocused = false }
+            }
+        )
+        await focusTask?.value
+        await Task.yield()
+        await Task.yield()
+        precondition(!input.isTypingPassword && input.pasteErrorMessage == nil)
+        precondition(focusActions == [KeyAction(key: "ShiftLeft", state: true), KeyAction(key: "ShiftLeft", state: false)])
 
         // 2. Mid-stroke HID error aborts immediately without retry, sets non-secret error,
         // keeps pasteProgress nil, and releases held key + ShiftLeft.

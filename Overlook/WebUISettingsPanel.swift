@@ -1,5 +1,14 @@
 import SwiftUI
+#if os(iOS)
+import AVFoundation
+import AVKit
+import UIKit
+#if canImport(WebRTC)
+@preconcurrency import WebRTC
+#endif
+#elseif os(macOS)
 import AppKit
+#endif
 
 enum SettingsPage: String, CaseIterable, Identifiable {
     case connections = "Connections"
@@ -76,6 +85,7 @@ struct WebUISettingsPanel: View {
     let isRenderingPaused: Bool
     let onConnect: (KVMDevice) -> Void
     let onDisconnect: () -> Void
+    let onReconnect: () -> Void
     let onForgetDevice: (KVMDevice) -> Void
 
     @State private var recordingShortcut: RemoteKeyboardAction?
@@ -85,8 +95,10 @@ struct WebUISettingsPanel: View {
 
     @AppStorage("overlook.appAppearance") private var appAppearance: String = "system"
 
+    #if os(macOS)
     @AppStorage("overlook.audio.inputDeviceUID") private var audioInputDeviceUID: String = ""
     @AppStorage("overlook.audio.outputDeviceUID") private var audioOutputDeviceUID: String = ""
+    #endif
 
     @State private var config: GLKVMSystemConfig?
     /// The settings as the device last reported them. A save sends only what differs from these.
@@ -151,6 +163,9 @@ struct WebUISettingsPanel: View {
     @State private var showingErrorHistory: Bool = false
 
     @State private var search = ""
+    #if os(iOS)
+    @State private var compactColumn: NavigationSplitViewColumn = .detail
+    #endif
     @State private var profileEditor: DisplayProfileEditor?
     @State private var pendingReset: HardwareResetTarget?
     @State private var isResetting = false
@@ -174,8 +189,10 @@ struct WebUISettingsPanel: View {
     @State private var streamerZeroDelay: Bool = false
     @State private var streamerResolution: String = ""
 
+    #if os(macOS)
     @State private var audioInputDevices: [CoreAudioDeviceInfo] = []
     @State private var audioOutputDevices: [CoreAudioDeviceInfo] = []
+    #endif
 
     @State private var streamerDesiredFpsText: String = ""
     @State private var streamerQualityText: String = ""
@@ -278,65 +295,7 @@ struct WebUISettingsPanel: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                sidebar
-                Divider()
-                VStack(spacing: 0) {
-                    if let currentPage {
-                        HStack {
-                            Text(currentPage.rawValue).font(.title2.bold())
-                            Spacer()
-                            if busy {
-                                ProgressView().controlSize(.small)
-                                Text(isLoading ? "Loading…" : "Applying…")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.horizontal, 22)
-                        .padding(.top, 20)
-                        .padding(.bottom, 4)
-                        Form {
-                            switch currentPage {
-                            case .connections: connectionsPage
-                            case .keyboard: keyboardPage
-                            case .shortcuts: shortcutsPage
-                            case .mouse: remoteControls { mousePage }
-                            case .video: remoteControls { videoPage }
-                            case .audio: audioPage
-                            case .appearance: appearancePage
-                            case .hardware: hardwarePage
-                            }
-                        }
-                        .formStyle(.grouped)
-                        .scrollContentBackground(.hidden)
-                        .toggleStyle(.switch)
-                        .id(currentPage)
-                    } else {
-                        ContentUnavailableView.search(text: search)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    if let errorMessage { errorBanner(errorMessage) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .windowBackgroundColor))
-            }
-            Divider()
-            HStack(spacing: 8) {
-                Image(systemName: connected ? "checkmark.circle.fill" : "circle.dotted")
-                    .foregroundStyle(connected ? Color.green : Color.secondary)
-                Text(connected ? kvmDeviceManager.connectedDevice?.displayName ?? "Connected" : "No device connected")
-                    .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Button("Done") { isPresented = false }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-        }
-        .frame(width: 756, height: 532)
-        .background(Color(nsColor: .windowBackgroundColor))
+        settingsLayout
         .sheet(item: $profileEditor) { editor in
             DisplayProfileChooser(editor: editor)
         }
@@ -386,6 +345,135 @@ struct WebUISettingsPanel: View {
         }
     }
 
+    @ViewBuilder private var settingsLayout: some View {
+        #if os(iOS)
+        NavigationSplitView(preferredCompactColumn: $compactColumn) {
+            List {
+                ForEach(matchingPages) { item in
+                    Button {
+                        page = item
+                        compactColumn = .detail
+                    } label: {
+                        Label(item.rawValue, systemImage: item.symbol)
+                            .foregroundStyle(item == currentPage ? Color.accentColor : Color.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityAddTraits(item == currentPage ? .isSelected : [])
+                }
+            }
+            .listStyle(.sidebar)
+            .overlay {
+                if matchingPages.isEmpty { ContentUnavailableView.search(text: search) }
+            }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search settings")
+            .navigationTitle("Settings")
+        } detail: {
+            VStack(spacing: 0) {
+                if busy { loadingStatus.padding(.vertical, 8) }
+                settingsForm
+            }
+            .navigationTitle(currentPage?.rawValue ?? "Settings")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationSplitViewStyle(.balanced)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if let errorMessage { errorBanner(errorMessage) }
+                footer
+            }
+            .background(.bar)
+        }
+        .presentationSizing(.page)
+        #elseif os(macOS)
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                sidebar
+                Divider()
+                VStack(spacing: 0) {
+                    if let currentPage {
+                        HStack {
+                            Text(currentPage.rawValue).font(.title2.bold())
+                            Spacer()
+                            if busy {
+                                ProgressView().controlSize(.small)
+                                Text(isLoading ? "Loading…" : "Applying…")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.top, 20)
+                        .padding(.bottom, 4)
+                    }
+                    settingsForm
+                    if let errorMessage { errorBanner(errorMessage) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
+            }
+            Divider()
+            footer
+        }
+        .frame(width: 756, height: 532)
+        .background(Color(nsColor: .windowBackgroundColor))
+        #endif
+    }
+
+    #if os(iOS)
+    private var loadingStatus: some View {
+        HStack {
+            ProgressView().controlSize(.small)
+            Text(isLoading ? "Loading…" : "Applying…").foregroundStyle(.secondary)
+        }
+    }
+    #endif
+
+    @ViewBuilder private var settingsForm: some View {
+        if let currentPage {
+            Form {
+                switch currentPage {
+                case .connections: connectionsPage
+                case .keyboard: keyboardPage
+                case .shortcuts: shortcutsPage
+                case .mouse: remoteControls { mousePage }
+                case .video: remoteControls { videoPage }
+                case .audio: audioPage
+                case .appearance: appearancePage
+                case .hardware: hardwarePage
+                }
+            }
+            .formStyle(.grouped)
+            #if os(macOS)
+            .scrollContentBackground(.hidden)
+            #endif
+            .toggleStyle(.switch)
+            .id(currentPage)
+        } else {
+            ContentUnavailableView.search(text: search)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Image(systemName: connected ? "checkmark.circle.fill" : "circle.dotted")
+                .foregroundStyle(connected ? Color.green : Color.secondary)
+            Text(connected ? kvmDeviceManager.connectedDevice?.displayName ?? "Connected" : "No device connected")
+                .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Button("Done") { isPresented = false }
+                .buttonStyle(.borderedProminent)
+                #if os(iOS)
+                .keyboardShortcut(recordingShortcut == nil ? .cancelAction : nil)
+                #else
+                .keyboardShortcut(.cancelAction)
+                #endif
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    #if os(macOS)
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Settings").font(.title2.bold()).padding(.top, 20).padding(.leading, 18)
@@ -435,6 +523,7 @@ struct WebUISettingsPanel: View {
         .frame(width: 202)
         .background(.regularMaterial)
     }
+    #endif
 
     @ViewBuilder
     private func remoteControls<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -468,18 +557,28 @@ struct WebUISettingsPanel: View {
                 Text(message).lineLimit(3).textSelection(.enabled).help(message)
                 HStack(spacing: 14) {
                     Button("Show History…") { showingErrorHistory = true }
-                    Button("Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(message, forType: .string)
-                    }
+                    Button("Copy") { Self.copyToClipboard(message) }
                 }
+                #if os(iOS)
+                .buttonStyle(.borderless)
+                #elseif os(macOS)
                 .buttonStyle(.link)
+                #endif
             }
             Spacer()
             Button { self.errorMessage = nil } label: { Image(systemName: "xmark") }
                 .buttonStyle(.plain).accessibilityLabel("Dismiss error")
         }
         .padding(14).background(.orange.opacity(0.1))
+    }
+
+    private static func copyToClipboard(_ text: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
     }
 
     private var otherActiveDevice: KVMDevice? {
@@ -503,6 +602,9 @@ struct WebUISettingsPanel: View {
                     Button(otherActiveDevice.map { "Disconnect from \($0.displayName)" } ?? "Disconnect") {
                         onDisconnect()
                     }
+                    #if os(iOS)
+                    .buttonStyle(.borderless)
+                    #endif
                     .disabled(isConnecting)
                     if otherActiveDevice != nil, let selected = selectedDevice {
                         Button("Switch to \(selected.displayName)") {
@@ -536,6 +638,9 @@ struct WebUISettingsPanel: View {
                 .disabled(isConnecting)
                 Spacer()
             }
+            #if os(iOS)
+            .buttonStyle(.borderless)
+            #endif
             if let savedDeviceAddress {
                 Label("Saved \(savedDeviceAddress)", systemImage: "checkmark.circle.fill")
                     .font(.callout)
@@ -572,6 +677,7 @@ struct WebUISettingsPanel: View {
     @ViewBuilder private var keyboardPage: some View {
         @Bindable var inputManager = inputManager
         Section {
+            #if os(macOS)
             Toggle("Exclusive keyboard capture", isOn: $inputManager.usesExclusiveKeyboard)
             if inputManager.usesExclusiveKeyboard {
                 Picker("Return to this Mac", selection: $inputManager.releaseKey) {
@@ -579,20 +685,29 @@ struct WebUISettingsPanel: View {
                 }
                 CaptureFrameColorControl()
             }
+            #endif
             Picker("Local keyboard", selection: $inputManager.localKeyboardLayout) {
                 ForEach(LocalKeyboardLayout.allCases) { layout in
                     Text(layout.displayName).tag(layout)
                 }
             }
         } header: {
+            #if os(iOS)
+            Text("Control from this iPad")
+            #elseif os(macOS)
             Text("Control from this Mac")
+            #endif
         } footer: {
+            #if os(iOS)
+            sectionFooter("iPadOS reserves some keyboard shortcuts. Choose which commands to send in Shortcuts and match the local keyboard layout to your physical keyboard.")
+            #elseif os(macOS)
             sectionFooter(
                 (inputManager.usesExclusiveKeyboard
                     ? "Click the video to send shortcuts to the remote computer. Press \(inputManager.releaseKey.keyNames) to return control to this Mac."
                     : "Standard control keeps macOS shortcuts on this Mac. Choose which commands to send in Shortcuts.")
                 + " Choose your Mac’s physical keyboard layout so live typing maps accurately to the remote KVM keymap."
             )
+            #endif
         }
         Section {
             if let device = liveSettingsDevice {
@@ -655,22 +770,30 @@ struct WebUISettingsPanel: View {
                 sectionFooter("Use the remote computer’s usual keys to copy and paste there. These shortcuts transfer text between machines. Clear a shortcut to use its Clipboard menu action only.")
             }
         }
+        #if os(macOS)
         if inputManager.usesExclusiveKeyboard {
             Section("During exclusive capture") {
                 shortcut("Return to this Mac", inputManager.releaseKey.keyNames)
                 Button("Keyboard Settings") { search = ""; page = .keyboard }
             }
         } else {
-            Section("Standard control · All connections") {
-                ForEach([RemoteKeyboardAction.insert, .ctrlAltDelete]) { action in
-                    RemoteKeyboardShortcutRow(action: action, isActive: isPresented, connection: settingsDevice?.connectionString,
-                                              recordingAction: $recordingShortcut)
-                }
-            }
+            standardShortcuts
         }
+        #elseif os(iOS)
+        standardShortcuts
+        #endif
         if let shortcuts = config?.shortcuts, !shortcuts.isEmpty {
             Section("KVM shortcuts") {
                 ForEach(shortcuts, id: \.self) { shortcut($0.label, $0.keys.joined(separator: " + ")) }
+            }
+        }
+    }
+
+    private var standardShortcuts: some View {
+        Section("Standard control · All connections") {
+            ForEach([RemoteKeyboardAction.insert, .ctrlAltDelete]) { action in
+                RemoteKeyboardShortcutRow(action: action, isActive: isPresented, connection: settingsDevice?.connectionString,
+                                          recordingAction: $recordingShortcut)
             }
         }
     }
@@ -854,15 +977,31 @@ struct WebUISettingsPanel: View {
     }
 
     @ViewBuilder private var audioPage: some View {
-        Section("Listen on this Mac") {
+        Section {
             ConnectionAudioToggle(title: "Play remote audio", manager: webRTCManager, device: settingsDevice, microphone: false)
             PlaybackVolumeControl(manager: webRTCManager, device: settingsDevice)
+            #if os(iOS)
+            LabeledContent("Audio output") {
+                SettingsAudioRoutePicker().frame(width: 44, height: 44)
+            }
+            #elseif os(macOS)
             audioPicker("Output", $audioOutputDeviceUID, audioOutputDevices)
+            #endif
+        } header: {
+            #if os(iOS)
+            Text("Listen on this iPad")
+            #elseif os(macOS)
+            Text("Listen on this Mac")
+            #endif
         }
         Section("Send to the remote computer") {
             if let notice = webRTCManager.audioNotice { Text(notice).foregroundStyle(.secondary) }
             ConnectionAudioToggle(title: "Share microphone", manager: webRTCManager, device: settingsDevice, microphone: true)
+            #if os(iOS)
+            SettingsMicrophonePicker { recordError("Failed to change microphone: \($0.localizedDescription)") }
+            #elseif os(macOS)
             audioPicker("Microphone", $audioInputDeviceUID, audioInputDevices)
+            #endif
         }
         Section {
             if let settingsDevice {
@@ -872,6 +1011,7 @@ struct WebUISettingsPanel: View {
                 Text("These choices apply to the next KVM you select or connect to during this session.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            #if os(macOS)
             if connected {
                 Text("Reconnect after choosing a different input or output device.")
                     .foregroundStyle(.secondary)
@@ -879,15 +1019,23 @@ struct WebUISettingsPanel: View {
             HStack {
                 Button("Refresh Devices") { refreshAudioDevices() }
                 Spacer()
-                if connected {
-                    Button("Reconnect Stream") { Task { await reconnectWebRTC() } }
-                        .disabled(webRTCManager.isConnecting)
-                }
+                if connected { reconnectStreamButton }
             }
+            #elseif os(iOS)
+            if connected { reconnectStreamButton }
+            #endif
         }
+        #if os(macOS)
         .onAppear { refreshAudioDevices() }
+        #endif
     }
 
+    private var reconnectStreamButton: some View {
+        Button("Reconnect Stream", action: onReconnect)
+            .disabled(webRTCManager.isConnecting)
+    }
+
+    #if os(macOS)
     private func audioPicker(_ title: String, _ selection: Binding<String>, _ devices: [CoreAudioDeviceInfo]) -> some View {
         Picker(title, selection: selection) {
             Text("System Default").tag("")
@@ -897,13 +1045,20 @@ struct WebUISettingsPanel: View {
             ForEach(devices, id: \.uid) { Text($0.name).tag($0.uid) }
         }
     }
+    #endif
 
     @ViewBuilder private var appearancePage: some View {
-        Section("Overlook on this Mac") {
+        Section {
             Picker("Appearance", selection: $appAppearance) {
                 ForEach(appAppearanceOptions, id: \.0) { value, label in Text(label).tag(value) }
             }
             .pickerStyle(.segmented)
+        } header: {
+            #if os(iOS)
+            Text("Overlook on this iPad")
+            #elseif os(macOS)
+            Text("Overlook on this Mac")
+            #endif
         }
         remoteControls {
             Section("KVM web interface") {
@@ -926,9 +1081,17 @@ struct WebUISettingsPanel: View {
                 LabeledContent("Address", value: device.connectionString).textSelection(.enabled)
                 if let fingerprint = DeviceCertificatePins.pin(host: device.host, port: device.port)
                     ?? kvmDeviceManager.glkvmClient?.serverCertificateFingerprint {
+                    #if os(iOS)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("TLS Fingerprint")
+                        Text(fingerprint).font(.footnote.monospaced()).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    #elseif os(macOS)
                     LabeledContent("TLS Fingerprint", value: DeviceCertificatePins.shortForm(fingerprint))
                         .textSelection(.enabled)
                         .help(fingerprint)
+                    #endif
                 }
                 if let platformSummary = hardwarePlatformSummary {
                     LabeledContent("Platform / Model", value: platformSummary).textSelection(.enabled)
@@ -1216,10 +1379,7 @@ struct WebUISettingsPanel: View {
 
                 PanelFooter {
                     Button("Copy Latest") {
-                        if let latest = entries.first?.message {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(latest, forType: .string)
-                        }
+                        if let latest = entries.first?.message { WebUISettingsPanel.copyToClipboard(latest) }
                     }
                     .disabled(entries.isEmpty)
                 } actions: {
@@ -1229,7 +1389,12 @@ struct WebUISettingsPanel: View {
                 }
             }
             .padding(24)
+            #if os(iOS)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .presentationSizing(.form)
+            #elseif os(macOS)
             .frame(width: 520, height: 380)
+            #endif
         }
     }
 
@@ -1572,26 +1737,13 @@ struct WebUISettingsPanel: View {
         return value
     }
 
+    #if os(macOS)
     @MainActor
     private func refreshAudioDevices() {
         audioInputDevices = CoreAudioDevices.listInputDevices()
         audioOutputDevices = CoreAudioDevices.listOutputDevices()
     }
-
-    @MainActor
-    private func reconnectWebRTC() async {
-        guard let device = kvmDeviceManager.connectedDevice else { return }
-
-        webRTCManager.disconnect()
-
-        do {
-            try await webRTCManager.connect(to: device)
-        } catch {
-            await MainActor.run {
-                recordError("Failed to reconnect WebRTC: \(error)")
-            }
-        }
-    }
+    #endif
 
     private func updateConfig(_ mutate: (inout GLKVMSystemConfig) -> Void) {
         guard var config else { return }
@@ -1944,8 +2096,84 @@ struct WebUISettingsPanel: View {
 
 }
 
+#if os(iOS)
+private struct SettingsAudioRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+private struct SettingsMicrophonePicker: View {
+    let onError: (Error) -> Void
+
+    @State private var inputs: [AVAudioSessionPortDescription] = []
+    @State private var preferredInputID = ""
+
+    var body: some View {
+        Group {
+            if inputs.isEmpty {
+                Text("Microphone choices appear when a stream uses an audio input.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Picker("Microphone", selection: Binding(get: { preferredInputID }, set: selectInput)) {
+                    Text("Automatic").tag("")
+                    ForEach(inputs, id: \.uid) { Text($0.portName).tag($0.uid) }
+                }
+            }
+        }
+        .onAppear(perform: refreshInputs)
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: RunLoop.main)) { _ in
+            refreshInputs()
+        }
+    }
+
+    private func refreshInputs() {
+        let session = AVAudioSession.sharedInstance()
+        let available = session.availableInputs ?? []
+        let preferredID = session.preferredInput?.uid
+        inputs = available
+        preferredInputID = available.first { $0.uid == preferredID }?.uid ?? ""
+    }
+
+    private func selectInput(_ id: String) {
+        let session = AVAudioSession.sharedInstance()
+        let input = session.availableInputs?.first { $0.uid == id }
+        guard id.isEmpty || input != nil else {
+            refreshInputs()
+            return
+        }
+        do {
+            #if canImport(WebRTC)
+            let rtcSession = RTCAudioSession.sharedInstance()
+            rtcSession.lockForConfiguration()
+            defer { rtcSession.unlockForConfiguration() }
+            if let input {
+                try rtcSession.setPreferredInput(input)
+            } else {
+                // WebRTC's proxy takes a nonnull port; clearing the preference requires nil.
+                try session.setPreferredInput(nil)
+            }
+            #else
+            try session.setPreferredInput(input)
+            #endif
+        } catch {
+            onError(error)
+        }
+        refreshInputs()
+    }
+}
+#endif
+
 private struct RemoteKeyboardShortcutRow: View {
     @Environment(InputManager.self) var inputManager
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
 
     let action: RemoteKeyboardAction
     /// Recording stops when the settings panel is hidden.
@@ -1954,7 +2182,9 @@ private struct RemoteKeyboardShortcutRow: View {
     @Binding var recordingAction: RemoteKeyboardAction?
 
     @State private var isRecording = false
+    #if os(macOS)
     @State private var keyMonitor: Any?
+    #endif
     @State private var message: String?
 
     private var shortcut: RemoteKeyboardShortcut? {
@@ -1981,10 +2211,18 @@ private struct RemoteKeyboardShortcutRow: View {
                         startRecording()
                     }
                 }
+                #if os(iOS)
+                .buttonStyle(.borderless)
+                #endif
                 .frame(minWidth: 110)
+                #if os(macOS)
                 .help("Click to record a new shortcut")
+                #endif
                 .accessibilityLabel("\(action.title) shortcut")
                 .accessibilityValue(isRecording ? "Recording" : shortcutLabel)
+                #if os(iOS)
+                .accessibilityHint("Use a hardware keyboard to record a shortcut")
+                #endif
 
                 Button(action: {
                     stopRecording()
@@ -2023,6 +2261,16 @@ private struct RemoteKeyboardShortcutRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        #if os(iOS)
+        .background(alignment: .topLeading) {
+            ShortcutKeyRecorder(isRecording: isRecording, onKey: handleRecording)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { stopRecording() }
+        }
+        #endif
         .onChange(of: isAvailable) { _, available in
             if !available {
                 stopRecording()
@@ -2039,10 +2287,15 @@ private struct RemoteKeyboardShortcutRow: View {
     }
 
     private func startRecording() {
+        #if os(iOS)
+        guard isActive, isAvailable, !isRecording, recordingAction == nil else { return }
+        #elseif os(macOS)
         guard keyMonitor == nil else { return }
+        #endif
         message = nil
         isRecording = true
         recordingAction = action
+        #if os(macOS)
         // Capture the key press before menus and controls see it, so that app shortcuts
         // such as ⌘Q can be recorded (and then rejected) instead of being performed.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -2051,17 +2304,45 @@ private struct RemoteKeyboardShortcutRow: View {
             }
             return nil
         }
+        #endif
     }
 
     private func stopRecording() {
+        #if os(macOS)
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
         }
         keyMonitor = nil
+        #endif
         isRecording = false
         if recordingAction == action { recordingAction = nil }
     }
 
+    #if os(iOS)
+    private func handleRecording(_ key: UIKey) {
+        guard isRecording else { return }
+        switch key.keyCode {
+        case .keyboardEscape:
+            stopRecording()
+            return
+        case .keyboardLeftControl, .keyboardLeftShift, .keyboardLeftAlt, .keyboardLeftGUI,
+             .keyboardRightControl, .keyboardRightShift, .keyboardRightAlt, .keyboardRightGUI,
+             .keyboardCapsLock:
+            return
+        default:
+            break
+        }
+        guard !key.modifierFlags.intersection([.command, .control, .alternate]).isEmpty else {
+            message = "Use Command, Control or Option in the shortcut."
+            return
+        }
+        guard let recorded = RemoteKeyboardShortcut(key: key) else {
+            message = "This key cannot be used in a shortcut. Try another key."
+            return
+        }
+        saveRecording(recorded)
+    }
+    #elseif os(macOS)
     private func handleRecording(_ event: NSEvent) {
         guard isRecording else { return }
         if event.keyCode == 53 {
@@ -2076,7 +2357,61 @@ private struct RemoteKeyboardShortcutRow: View {
             message = "Use Command, Control or Option in the shortcut."
             return
         }
+        saveRecording(recorded)
+    }
+    #endif
+
+    private func saveRecording(_ shortcut: RemoteKeyboardShortcut) {
         stopRecording()
-        message = inputManager.setRemoteKeyboardShortcut(recorded, for: action, connection: connection)
+        message = inputManager.setRemoteKeyboardShortcut(shortcut, for: action, connection: connection)
     }
 }
+
+#if os(iOS)
+private struct ShortcutKeyRecorder: UIViewRepresentable {
+    let isRecording: Bool
+    let onKey: (UIKey) -> Void
+
+    func makeUIView(context: Context) -> KeyView { KeyView() }
+
+    func updateUIView(_ uiView: KeyView, context: Context) {
+        uiView.onKey = isRecording ? onKey : nil
+        uiView.updateFirstResponder()
+    }
+
+    static func dismantleUIView(_ uiView: KeyView, coordinator: ()) {
+        uiView.onKey = nil
+        uiView.updateFirstResponder()
+    }
+
+    // A plain first responder receives hardware key presses without opening a software keyboard.
+    final class KeyView: UIView {
+        var onKey: ((UIKey) -> Void)?
+
+        override var canBecomeFirstResponder: Bool { onKey != nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateFirstResponder()
+        }
+
+        func updateFirstResponder() {
+            if onKey != nil, window != nil {
+                if !isFirstResponder { becomeFirstResponder() }
+            } else if isFirstResponder {
+                resignFirstResponder()
+            }
+        }
+
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            guard let onKey else {
+                super.pressesBegan(presses, with: event)
+                return
+            }
+            let unhandled = presses.filter { $0.key == nil }
+            for key in presses.compactMap(\.key) { onKey(key) }
+            if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
+        }
+    }
+}
+#endif

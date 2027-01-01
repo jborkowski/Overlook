@@ -1,10 +1,13 @@
+#if os(macOS)
 import AppKit
 import Carbon
+#endif
 
 /// Only active between a click on the live video and release. Ordinary typing stays
 /// in AppKit's local monitor. Modified shortcuts have to arrive before macOS hotkeys.
 @MainActor
 final class ExclusiveKeyboard {
+    #if os(macOS)
     private weak var window: NSWindow?
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -17,11 +20,14 @@ final class ExclusiveKeyboard {
         self.release = release
     }
 
+    #endif
+
     nonisolated static func canControl(connected: Bool, connecting: Bool, stalled: Bool,
                                        viewOnly: Bool, inputReady: Bool) -> Bool {
         connected && !connecting && !stalled && !viewOnly && inputReady
     }
 
+    #if os(macOS)
     var hasFocus: Bool {
         Self.hasFocus(in: window)
     }
@@ -87,6 +93,7 @@ final class ExclusiveKeyboard {
     isolated deinit {
         stop()
     }
+    #endif
 }
 
 /// Keep the key-down, repeats, and key-up of an explicitly local action together.
@@ -102,29 +109,44 @@ struct ClipboardShortcutCapture {
         case selectText
     }
 
-    static func modifier(for code: UInt16) -> NSEvent.ModifierFlags? {
-        switch Int(code) {
-        case kVK_Command, kVK_RightCommand: return .command
-        case kVK_Shift, kVK_RightShift: return .shift
-        case kVK_Option, kVK_RightOption: return .option
-        case kVK_Control, kVK_RightControl: return .control
-        default: return nil
-        }
+    enum Event {
+        case keyDown, keyUp, flagsChanged
     }
 
-    mutating func action(type: NSEvent.EventType, keyCode: UInt16, flags: NSEvent.ModifierFlags,
+    #if os(macOS)
+    mutating func action(type: NSEvent.EventType, keyCode: UInt16, flags: KeyboardModifierFlags,
                          isRepeat: Bool, held: [UInt16], shortcuts: RemoteKeyboardShortcuts,
                          isPasting: Bool = false) -> Action {
-        if type == .flagsChanged, let index = suspendedModifiers.firstIndex(of: keyCode) {
+        let event: Event
+        switch type {
+        case .keyDown: event = .keyDown
+        case .keyUp: event = .keyUp
+        case .flagsChanged: event = .flagsChanged
+        default: return .forward
+        }
+        return action(event: event, keyCode: keyCode, flags: flags, isRepeat: isRepeat,
+                      held: held, shortcuts: shortcuts, isPasting: isPasting)
+    }
+    #endif
+
+    mutating func action(event: Event, keyCode: UInt16, flags: KeyboardModifierFlags,
+                         isRepeat: Bool, held: [UInt16], shortcuts: RemoteKeyboardShortcuts,
+                         isPasting: Bool = false) -> Action {
+        if event == .flagsChanged, let index = suspendedModifiers.firstIndex(of: keyCode) {
             suspendedModifiers.remove(at: index)
             return .consume
         }
-        if type == .keyUp { return consumedKeys.remove(keyCode) != nil ? .consume : .forward }
-        guard type == .keyDown else { return .forward }
+        if event == .keyUp { return consumedKeys.remove(keyCode) != nil ? .consume : .forward }
+        guard event == .keyDown else { return .forward }
         if isRepeat { return consumedKeys.contains(keyCode) ? .consume : .forward }
         consumedKeys.remove(keyCode)
-        if isPasting, keyCode == UInt16(kVK_Escape),
-           flags.intersection([.command, .shift, .option, .control, .function]).isEmpty {
+        #if os(macOS)
+        let cancelModifiers = RemoteKeyboardShortcut.relevantModifiers.union(.function)
+        #else
+        let cancelModifiers = RemoteKeyboardShortcut.relevantModifiers
+        #endif
+        if isPasting, KeyboardHID.hidName(forKeyCode: keyCode) == "Escape",
+           flags.intersection(cancelModifiers).isEmpty {
             // Swallow repeats and the matching release even after the task has stopped.
             if !held.contains(keyCode) { consumedKeys.insert(keyCode) }
             return .cancelPaste
@@ -133,21 +155,26 @@ struct ClipboardShortcutCapture {
               action.isClipboardAction else { return .forward }
         consumedKeys.insert(keyCode)
         if action == .copyScreenText { return .selectText }
-        let modifiers = held.filter { Self.modifier(for: $0) != nil }
+        return .paste(release: suspendModifiers(held: held))
+    }
+
+    mutating func suspendModifiers(held: [UInt16]) -> [UInt16] {
+        let modifiers = held.filter { KeyboardHID.modifier(forKeyCode: $0) != nil }
         suspendedModifiers.append(contentsOf: modifiers)
-        return .paste(release: Array(modifiers.reversed()))
+        return Array(modifiers.reversed())
     }
 
     /// Reassert modifiers still physically pressed when another key or click goes remote.
-    mutating func resumeModifiers(flags: NSEvent.ModifierFlags) -> [UInt16] {
+    mutating func resumeModifiers(flags: KeyboardModifierFlags) -> [UInt16] {
         defer { suspendedModifiers.removeAll() }
         return suspendedModifiers.filter { code in
-            guard let flag = Self.modifier(for: code) else { return false }
+            guard let flag = KeyboardHID.modifier(forKeyCode: code) else { return false }
             return flags.contains(flag)
         }
     }
 }
 
+#if os(macOS)
 /// A physical shortcut, independent of the current keyboard layout.
 enum KeyboardRelease: String, CaseIterable, Identifiable {
     case controlShiftEscape
@@ -162,7 +189,7 @@ enum KeyboardRelease: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
     var shortcut: RemoteKeyboardShortcut {
-        let flags: NSEvent.ModifierFlags
+        let flags: KeyboardModifierFlags
         switch self {
         case .controlOptionEscape: flags = [.control, .option]
         case .controlShiftEscape: flags = [.control, .shift]
@@ -174,7 +201,7 @@ enum KeyboardRelease: String, CaseIterable, Identifiable {
     var label: String { shortcut.displayString.replacingOccurrences(of: "⎋", with: "Esc") }
 
     var keyNames: String {
-        let names: [(NSEvent.ModifierFlags, String)] = [(.control, "Control"), (.option, "Option"),
+        let names: [(KeyboardModifierFlags, String)] = [(.control, "Control"), (.option, "Option"),
                                                         (.shift, "Shift"), (.command, "Command")]
         return (names.compactMap { shortcut.modifiers.contains($0.0) ? $0.1 : nil } + ["Escape"])
             .joined(separator: " + ")
@@ -186,7 +213,7 @@ enum KeyboardRelease: String, CaseIterable, Identifiable {
         case ignore
     }
 
-    func action(type: NSEvent.EventType, keyCode: UInt16, flags: NSEvent.ModifierFlags,
+    func action(type: NSEvent.EventType, keyCode: UInt16, flags: KeyboardModifierFlags,
                 wasHeld: Bool) -> Action {
         switch type {
         case .keyDown:
@@ -195,7 +222,7 @@ enum KeyboardRelease: String, CaseIterable, Identifiable {
             return .send(false)
         case .flagsChanged:
             // Each physical side has its own transition even if both share a flag.
-            let flag: NSEvent.ModifierFlags
+            let flag: KeyboardModifierFlags
             switch Int(keyCode) {
             case kVK_Command, kVK_RightCommand: flag = .command
             case kVK_Shift, kVK_RightShift: flag = .shift
@@ -210,3 +237,4 @@ enum KeyboardRelease: String, CaseIterable, Identifiable {
         }
     }
 }
+#endif

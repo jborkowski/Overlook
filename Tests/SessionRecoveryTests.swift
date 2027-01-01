@@ -48,6 +48,14 @@ struct SessionRecoveryTests {
         }
         for _ in 0..<100 where attempts < 8 { try await Task.sleep(for: .milliseconds(3)) }
         precondition(attempts == 8 && recovery.phase == .idle)
+        recovery.stop()
+        recovery.prepareForResume(session: nextSession)
+        recovery.update(.init(session: nextSession, healthy: false, interrupted: true)) {
+            attempts += 1
+            return .attention("Sign in")
+        }
+        for _ in 0..<100 where attempts < 9 { try await Task.sleep(for: .milliseconds(3)) }
+        precondition(attempts == 9 && recovery.phase == .attention("Sign in"))
         print("Recovery passed backoff, single retry loop, healthy recovery, auth pause, target changes and explicit disconnect.")
     }
 }

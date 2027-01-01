@@ -25,5 +25,10 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Overlook needs local network access to discover and connect to KVM devices on your network.</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
 </dict>
 </plist>

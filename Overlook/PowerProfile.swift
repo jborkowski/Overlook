@@ -1,8 +1,12 @@
 import Foundation
+#if os(macOS)
 import IOKit.ps
+#else
+import UIKit
+#endif
 import Observation
 
-/// Tracks macOS power, thermal, and battery state and exposes power-saving policy.
+/// Tracks power, thermal, and battery state and exposes power-saving policy.
 @MainActor
 @Observable
 final class PowerProfile {
@@ -32,12 +36,14 @@ final class PowerProfile {
     var statsPollInterval: TimeInterval { isConstrained ? 5.0 : 2.0 }
     var prefersLowPowerMouseRate: Bool { isOnBattery || isConstrained }
     var shouldThrottleKVM: Bool { throttleKVMOnLowPower && isConstrained }
-    var isStreamActivityActive: Bool { streamActivityToken != nil }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
+    #if os(macOS)
     @ObservationIgnored private var powerSourceRunLoopSource: CFRunLoopSource?
     @ObservationIgnored private var streamActivityToken: NSObjectProtocol?
+    var isStreamActivityActive: Bool { streamActivityToken != nil }
+    #endif
 
     init(defaults: UserDefaults = .standard, observeSystem: Bool = true) {
         self.defaults = defaults
@@ -54,24 +60,31 @@ final class PowerProfile {
         for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
         }
+        #if os(macOS)
         if let source = powerSourceRunLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
         }
         if let token = streamActivityToken {
             ProcessInfo.processInfo.endActivity(token)
         }
+        #endif
     }
 
     static func currentIsOnBattery() -> Bool {
+        #if os(macOS)
         guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let sourceType = IOPSGetProvidingPowerSourceType(snapshot)?.takeRetainedValue() as String? else {
             return false
         }
         return sourceType == kIOPMBatteryPowerKey
+        #else
+        let state = UIDevice.current.batteryState
+        return state == .unplugged || state == .unknown
+        #endif
     }
 
-    /// Holds an App Nap-preventing activity while a KVM video stream is active.
     func setActiveStream(_ active: Bool) {
+        #if os(macOS)
         if active {
             guard streamActivityToken == nil else { return }
             streamActivityToken = ProcessInfo.processInfo.beginActivity(
@@ -82,6 +95,10 @@ final class PowerProfile {
             ProcessInfo.processInfo.endActivity(token)
             streamActivityToken = nil
         }
+        #else
+        UIDevice.current.isBatteryMonitoringEnabled = active
+        refreshBatteryState()
+        #endif
     }
 
     static func throttledParams(
@@ -183,6 +200,7 @@ final class PowerProfile {
             notificationTokens.append(token)
         }
 
+        #if os(macOS)
         let context = Unmanaged.passUnretained(self).toOpaque()
         // Unregistered in isolated deinit on the main actor before self can deallocate.
         if let source = IOPSNotificationCreateRunLoopSource({ context in
@@ -195,6 +213,14 @@ final class PowerProfile {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             powerSourceRunLoopSource = source
         }
+        #else
+        let token = NotificationCenter.default.addObserver(
+            forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshBatteryState() }
+        }
+        notificationTokens.append(token)
+        #endif
     }
 
     private func refreshSystemState() {

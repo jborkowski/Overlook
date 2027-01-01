@@ -2,13 +2,23 @@
 
 [![Xcode - Build](https://github.com/rcawston/Overlook/actions/workflows/objective-c-xcode.yml/badge.svg)](https://github.com/rcawston/Overlook/actions/workflows/objective-c-xcode.yml)
 
-Overlook is a native macOS remote console for GL.iNet Comet and GLKVM devices. It streams video over WebRTC and sends keyboard and mouse input through the KVM. You can use it over a local network or VPN, even at a login screen or in the BIOS.
+Overlook is a native Mac and iPad remote console for GL.iNet Comet and GLKVM devices. It streams video over WebRTC and sends keyboard and mouse input through the KVM. You can use it over a local network or VPN, even at a login screen or in the BIOS.
 
-**Click the live video to give the remote computer your keyboard and mouse.** Press **Control + Shift + Escape** (the default) to return to your Mac.
+On Mac, **click the live video to give the remote computer your keyboard and mouse.** Press **Control + Shift + Escape** (the default) to return to your Mac.
 
 [![Overlook controlling an Omarchy desktop with a green capture frame and the release shortcut in the lower-right corner](docs/images/viewer.png)](docs/images/viewer.png)
 
-## How exclusive keyboard capture works
+## Connect from an iPad
+
+1. Open `Overlook.xcodeproj` in Xcode. Select the **Overlook** scheme and an iPad running **iPadOS 18 or later**. Under **Signing & Capabilities**, select your development team and use a unique bundle identifier if needed. Run the app.
+2. Allow Local Network access. In **Settings → Connections**, scan or use **Add Device** to enter an address, then select **Connect**. For a VPN, enter the address directly. Tap **Connections** in the toolbar to switch between saved machines.
+3. Tap to click, slide one finger to move the pointer, or hold and drag. Tap with two fingers to right-click and slide two fingers to scroll. A mouse or trackpad works too.
+
+Use **Keyboard** for the onscreen keyboard, modifiers, function keys and Ctrl-Alt-Delete. Hardware keyboards send keys while the viewer has control. iPadOS keeps system shortcuts such as **⌘Tab**; use the onscreen modifiers to send those combinations to the remote instead. **View Only** stops remote input.
+
+Use **Virtual Media** to import and export through Files. Choose audio output with the system route picker. When you put Overlook in the background it releases input and closes the stream. Returning reconnects to the same KVM.
+
+## How exclusive keyboard capture works on Mac
 
 While the colored frame is visible, the remote computer receives your key presses, releases and modifiers. That includes shortcuts macOS usually handles, such as **⌘Space**, **⌘Tab** and **⌘Q**, as well as plain **Escape** when no paste is running. The remote operating system decides what those keys do. The same setup works with your MacBook keyboard or an external keyboard.
 
@@ -20,9 +30,9 @@ By default, **⇧⌘V** types your Mac clipboard on the remote. Press **Escape**
 
 | Feature | What you can do |
 | --- | --- |
-| Clipboard shortcuts | Use the remote computer’s usual shortcuts, type text from the Mac, or copy visible remote text back using OCR. Each KVM can have its own text-transfer shortcuts. |
+| Clipboard shortcuts | Use the remote computer’s usual shortcuts, type local text, or copy visible remote text back using OCR. Each KVM can have its own text-transfer shortcuts. |
 | Connections and recovery | Name saved devices, add another KVM during a session, and choose one to connect at launch. Overlook retries an interrupted session with the same device. |
-| Audio | Turn remote sound on or off, adjust its volume, and share the Mac microphone from the toolbar. Overlook remembers these choices for each KVM. |
+| Audio | Turn remote sound on or off, adjust its volume, and share your microphone from the toolbar. Overlook remembers these choices for each KVM. |
 | Displays | Search 13 EDID presets by resolution, refresh rate, or manufacturer. Inspect a preset or custom EDID before applying it, then verify the profile reported by the KVM. |
 | Virtual Media | Move files through the KVM’s USB storage or mount a disk image as a read-only CD/DVD on the remote PC. |
 | PC power | With a GL-ATXPC board connected, use one click to press Power, restart the PC, or force it off. |
@@ -31,9 +41,9 @@ Use **Clean View** to hide the toolbar and title bar. Switch to **View Only** to
 
 ## Device trust
 
-Overlook stores session tokens and any password you choose to remember in the macOS Keychain. On the first successful HTTPS connection, it remembers the device certificate for that address and port. If the certificate changes, Overlook closes any open session to that address. Verify the fingerprint before trusting a replacement. [Sign-in and certificate pinning](docs/guide.md#certificate-pinning)
+Overlook stores session tokens and any password you choose to remember in Keychain. On the first successful HTTPS connection, it remembers the device certificate for that address and port. If the certificate changes, Overlook closes any open session to that address. Verify the fingerprint before trusting a replacement. [Sign-in and certificate pinning](docs/guide.md#certificate-pinning)
 
-## Build and connect
+## Build and connect on Mac
 
 1. On a Mac running **macOS 14 or later**, download or clone this repository. Open `Overlook.xcodeproj` in Xcode, choose the **Overlook** scheme, and select **Run**. Xcode resolves the pinned WebRTC package.
 2. Open **Settings → Connections → Add Device…**, enter the KVM’s address and port, then save and select **Connect**. You can also use **Scan** on the local network. To switch devices, choose a name from **Connections** in the toolbar.
@@ -85,7 +95,7 @@ The pictured configuration is a Mac connected to a GL.iNet KVM displaying an Oma
 
 - Connection setup, keyboard layouts, file sharing, device trust, and troubleshooting. [User guide](docs/guide.md)
 - Build verification and the eleven standalone Swift test suites. [Development checks](docs/testing.md)
-- The macOS Debug and Release build jobs. [Xcode workflow](.github/workflows/objective-c-xcode.yml)
+- The Mac and iPad Debug and Release build jobs. [Xcode workflow](.github/workflows/objective-c-xcode.yml)
 
 ## License
 

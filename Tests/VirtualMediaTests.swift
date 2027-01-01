@@ -94,6 +94,25 @@ final class MediaFixture: URLProtocol {
     }
 }
 
+#if os(iOS)
+private final class MediaBlockingFilePresenter: NSObject, NSFilePresenter {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+    private let readRequested = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+
+    init(url: URL) { presentedItemURL = url }
+
+    func consumeReadRequest() -> Bool { readRequested.wait(timeout: .now()) == .success }
+
+    func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        readRequested.signal()
+        _ = release.wait(timeout: .now() + 15)
+        reader(nil)
+    }
+}
+#endif
+
 @main struct VirtualMediaTests {
     @MainActor static func main() async throws {
         let client = try MediaFixture.makeClient()
@@ -208,6 +227,12 @@ final class MediaFixture: URLProtocol {
         try await wait()
         precondition(library.snapshot!.files.contains(where: { $0.name == "Link.txt" && $0.size == 4 }))
         let previousCount = writes().count
+        #if os(iOS)
+        try await checkFilesStaging(in: root, library: library)
+        precondition(writes().count == previousCount)
+        library.refresh()
+        try await wait()
+        #endif
         library.upload([local])
         library.cancel()
         try await wait()
@@ -220,4 +245,43 @@ final class MediaFixture: URLProtocol {
         precondition(writes().count == previousCount)
         print("Virtual Media passed · USB, ISO, eject, duplicate prevention, stale state, cancellation, rejection, transfer sizes, filenames, download and delete")
     }
+
+    #if os(iOS)
+    @MainActor private static func checkFilesStaging(in root: URL, library: MediaLibrary) async throws {
+        let source = root.appendingPathComponent("staging.img")
+        let payload = Data(repeating: 0xa5, count: 2_097_157)
+        try payload.write(to: source)
+        var staged: MediaStagedFile? = try await MediaStagedFile.copyFromFiles(source)
+        let stagedURL = staged!.url
+        let copied = try Data(contentsOf: stagedURL)
+        precondition(stagedURL != source && copied == payload)
+        staged = nil
+        let clock = ContinuousClock()
+        let cleanupDeadline = clock.now + .seconds(2)
+        while FileManager.default.fileExists(atPath: stagedURL.deletingLastPathComponent().path) {
+            precondition(clock.now < cleanupDeadline, "Staged directory was not removed")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        let presenter = MediaBlockingFilePresenter(url: source)
+        NSFileCoordinator.addFilePresenter(presenter)
+        defer {
+            presenter.release.signal()
+            NSFileCoordinator.removeFilePresenter(presenter)
+        }
+        library.upload([source])
+        let coordinationDeadline = clock.now + .seconds(5)
+        while !presenter.consumeReadRequest() {
+            precondition(clock.now < coordinationDeadline, "Files read never reached the presenter")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        library.cancel()
+        let cancelDeadline = clock.now + .seconds(2)
+        while library.working {
+            precondition(clock.now < cancelDeadline, "Cancelled import still waits for the Files presenter")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(library.error == nil && library.notice?.hasPrefix("Transfer canceled") == true)
+    }
+    #endif
 }

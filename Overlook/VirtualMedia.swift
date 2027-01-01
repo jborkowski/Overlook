@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if os(iOS)
+import Synchronization
+#endif
 
 private extension JSONValue {
     var map: GLKVMJSONObject? { if case let .object(v) = self { return v }; return nil }
@@ -112,6 +115,90 @@ enum MediaAction: Equatable {
         }
     }
 }
+
+#if os(iOS)
+/// Keeps an on-disk transfer alive without loading a disk image into memory.
+final class MediaStagedFile: Sendable {
+    let url: URL
+    private let directory: URL
+
+    init(name: String) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        self.directory = directory
+        url = directory.appendingPathComponent(name, isDirectory: false)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    static func copyFromFiles(_ source: URL) async throws -> MediaStagedFile {
+        try Task.checkCancellation()
+        let cancelled = Mutex(false)
+        // The worker alone coordinates access; NSFileCoordinator documents cancel() as callable from any thread.
+        nonisolated(unsafe) let coordinator = NSFileCoordinator()
+        let (stream, continuation) = AsyncThrowingStream<MediaStagedFile, Error>.makeStream()
+        continuation.onTermination = { termination in
+            guard case .cancelled = termination else { return }
+            cancelled.withLock { $0 = true }
+            coordinator.cancel()
+        }
+        // Cancelling the consumer stops waiting even if the provider is stuck in a read.
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let staged = try coordinatedCopy(source, using: coordinator) {
+                    if cancelled.withLock({ $0 }) { throw CancellationError() }
+                }
+                // A cancelled stream drops the result; the staged file then removes its directory.
+                continuation.yield(staged)
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let staged = try await iterator.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return staged
+    }
+
+    private static func coordinatedCopy(_ source: URL, using coordinator: NSFileCoordinator,
+                                        checkCancellation: () throws -> Void) throws -> MediaStagedFile {
+        try checkCancellation()
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        var coordinationError: NSError?
+        var copyResult: Result<MediaStagedFile, Error>?
+        // Keep all provider reads inside coordinated access; URLSession only sees the app-owned copy.
+        coordinator.coordinate(readingItemAt: source, options: [], error: &coordinationError) { url in
+            copyResult = Result {
+                try checkCancellation()
+                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { throw MediaIssue.unsupportedFile }
+                try checkCancellation()
+                let staged = try MediaStagedFile(name: source.lastPathComponent)
+                let input = try FileHandle(forReadingFrom: url)
+                defer { try? input.close() }
+                try Data().write(to: staged.url)
+                let output = try FileHandle(forWritingTo: staged.url)
+                defer { try? output.close() }
+                func copyChunk() throws -> Bool {
+                    try checkCancellation()
+                    guard let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty else { return false }
+                    try checkCancellation()
+                    try output.write(contentsOf: chunk)
+                    return true
+                }
+                while try autoreleasepool(invoking: copyChunk) {}
+                return staged
+            }
+        }
+        try checkCancellation()
+        if let coordinationError { throw coordinationError }
+        guard let copyResult else { throw MediaIssue.unsupportedFile }
+        return try copyResult.get()
+    }
+}
+#endif
 
 @MainActor
 @Observable
@@ -248,7 +335,7 @@ final class MediaLibrary: Identifiable {
         return link.url
     }
 
-    // Public file links use a separate, ephemeral Mac download. Never send the KVM's
+    // Public file links use a separate, ephemeral download. Never send the KVM's
     // credentials to the file host or ask the device to fetch an arbitrary URL.
     func importLink(_ url: URL, name: String, configuration: URLSessionConfiguration = .ephemeral) {
         guard canManage, let before = snapshot, Self.directLink(url.absoluteString) != nil,
@@ -309,11 +396,20 @@ final class MediaLibrary: Identifiable {
             for (index, url) in urls.enumerated() {
                 try self.check()
                 guard url.isFileURL, MediaFile.validName(url.lastPathComponent) else { throw MediaIssue.unsupportedFile }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let name = url.lastPathComponent
                 let title = urls.count > 1 ? "Uploading \(index + 1) of \(urls.count) · \(name)" : "Uploading \(name)"
+                #if os(iOS)
+                self.activity = "Preparing \(name)…"
+                self.transferID = nil
+                self.fraction = nil
+                let staged = try await MediaStagedFile.copyFromFiles(url)
+                defer { withExtendedLifetime(staged) {} }
+                try await self.send(staged.url, name: name, drive: before, title: title)
+                #else
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 try await self.send(url, name: name, drive: before, title: title)
+                #endif
             }
             self.notice = urls.count == 1 ? "File uploaded" : "\(urls.count) files uploaded"
         }
@@ -327,13 +423,33 @@ final class MediaLibrary: Identifiable {
             defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
             let target = folder.appendingPathComponent(file.name, isDirectory: false)
             guard !FileManager.default.fileExists(atPath: target.path) else { throw MediaIssue.localExists }
-            let current = try await self.read()
-            guard current.canManage && current.volume == before.volume && current.files.contains(file)
-                else { throw MediaIssue.changed }
-            try await self.client.downloadMedia(name: file.name, size: file.size, destination: target,
-                                                progress: self.progress(file.size))
-            try self.check()
+            try await self.receive(file, drive: before, destination: target)
             self.notice = "Saved to \(folder.lastPathComponent)"
         }
     }
+
+    private func receive(_ file: MediaFile, drive: MediaSnapshot, destination: URL) async throws {
+        let current = try await read()
+        guard current.canManage && current.volume == drive.volume && current.files.contains(file)
+            else { throw MediaIssue.changed }
+        try await client.downloadMedia(name: file.name, size: file.size, destination: destination,
+                                       progress: progress(file.size))
+        try check()
+    }
+
+    #if os(iOS)
+    func prepareExport(_ file: MediaFile, onReady: @escaping (MediaStagedFile) -> Void) {
+        guard canManage, let before = snapshot, file.complete, MediaFile.validName(file.name),
+              before.files.contains(file) else { return }
+        run("Downloading \(file.name)", transfer: true) {
+            let staged = try MediaStagedFile(name: file.name)
+            try await self.receive(file, drive: before, destination: staged.url)
+            onReady(staged)
+        }
+    }
+
+    func didExport() {
+        if active { notice = "Saved to Files" }
+    }
+    #endif
 }

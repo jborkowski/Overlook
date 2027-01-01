@@ -1,11 +1,14 @@
 import Foundation
-import AppKit
 #if canImport(CoreVideo)
 import CoreVideo
 #endif
-#if canImport(CoreAudio)
+#if os(macOS)
+import AppKit
 import CoreAudio
+#elseif os(iOS)
+import UIKit
 #endif
+import QuartzCore
 #if canImport(WebRTC)
 @preconcurrency import WebRTC
 #endif
@@ -99,8 +102,11 @@ private struct InboundRTPStats {
 @Observable
 @MainActor
 class WebRTCManager: NSObject {
+#if os(macOS)
     typealias VideoRendererView = NSView & RTCVideoRenderer
-
+#else
+    typealias VideoRendererView = UIView & RTCVideoRenderer
+#endif
     var videoView: VideoRendererView?
     var isConnected = false
     var latency: Int = 0
@@ -158,23 +164,24 @@ class WebRTCManager: NSObject {
     @ObservationIgnored private var localAudioTrack: RTCAudioTrack?
     @ObservationIgnored private var localAudioSender: RTCRtpSender?
     @ObservationIgnored private var factory: RTCPeerConnectionFactory?
-    @ObservationIgnored private var configuredAudioDeviceUIDs: (input: String, output: String)?
-    @ObservationIgnored private var customAudioDevice: WebRTCAudioDevice?
     @ObservationIgnored private var connectionTimer: Timer?
 
     @ObservationIgnored private var lastConnectedDevice: KVMDevice?
 
+#if os(macOS)
+    @ObservationIgnored private var configuredAudioDeviceUIDs: (input: String, output: String)?
+    @ObservationIgnored private var customAudioDevice: WebRTCAudioDevice?
     @ObservationIgnored private let audioDevicesListenerQueue = DispatchQueue(label: "com.overlook.audio-device-change")
     @ObservationIgnored private var audioDevicesListenerBlock: AudioObjectPropertyListenerBlock?
     @ObservationIgnored private var audioDeviceChangeDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var isAutoReconnectInProgress: Bool = false
     @ObservationIgnored private var lastAutoReconnectAt: Date?
+    @ObservationIgnored private let audioInputDeviceUIDDefaultsKey = "overlook.audio.inputDeviceUID"
+    @ObservationIgnored private let audioOutputDeviceUIDDefaultsKey = "overlook.audio.outputDeviceUID"
+#endif
 
     @ObservationIgnored private var videoRTPTracker = InboundRTPTracker()
     @ObservationIgnored private var audioRTPTracker = InboundRTPTracker()
-
-    @ObservationIgnored private let audioInputDeviceUIDDefaultsKey = "overlook.audio.inputDeviceUID"
-    @ObservationIgnored private let audioOutputDeviceUIDDefaultsKey = "overlook.audio.outputDeviceUID"
 
     @ObservationIgnored nonisolated private let streamHealthState = Mutex(StreamHealthState())
     @ObservationIgnored private var connectedIceTime: CFTimeInterval?
@@ -218,7 +225,11 @@ class WebRTCManager: NSObject {
     isolated deinit {
         signalingSession?.invalidateAndCancel()
         signalingSession = nil
+#if os(macOS)
         stopAudioDeviceChangeMonitoring()
+#elseif os(iOS)
+        clearAudioPeer()
+#endif
     }
 
     private func setLastVideoFrameTime(_ time: CFTimeInterval?) {
@@ -230,6 +241,13 @@ class WebRTCManager: NSObject {
     }
     
     private func setupWebRTC() {
+#if os(iOS)
+        if factory == nil {
+            // Keep the native audio unit off until playback or a permitted mic is requested.
+            RTCAudioSession.sharedInstance().useManualAudio = true
+            factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: RTCDefaultVideoDecoderFactory())
+        }
+#elseif os(macOS)
         let inputUID = audioDefaults.string(forKey: audioInputDeviceUIDDefaultsKey) ?? ""
         let outputUID = audioDefaults.string(forKey: audioOutputDeviceUIDDefaultsKey) ?? ""
 
@@ -243,11 +261,13 @@ class WebRTCManager: NSObject {
             configuredAudioDeviceUIDs = (inputUID, outputUID)
         }
 
+#endif
         if videoView == nil {
             videoView = makeVideoView()
         }
     }
 
+#if os(macOS)
     private func startAudioDeviceChangeMonitoring() {
         guard audioDevicesListenerBlock == nil else { return }
 
@@ -343,7 +363,8 @@ class WebRTCManager: NSObject {
             await self.reconnect(to: device)
         }
     }
-    
+#endif
+
     func connect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async throws {
         isStreamPausedForBackground = false
         if peerConnection != nil || webSocketTask != nil { disconnect() }
@@ -352,7 +373,9 @@ class WebRTCManager: NSObject {
         lastConnectedDevice = device
         audioNotice = nil
         setupWebRTC()
+#if os(macOS)
         startAudioDeviceChangeMonitoring()
+#endif
 
         guard let factory = factory else {
             throw WebRTCError.factoryNotInitialized
@@ -368,10 +391,6 @@ class WebRTCManager: NSObject {
         hasEverConnectedToStream = false
 
         do {
-            if videoView == nil {
-                videoView = makeVideoView()
-            }
-            
             // Create peer connection
             let configuration = RTCConfiguration()
             if let turn = turnCredentials, !turn.uris.isEmpty {
@@ -494,18 +513,35 @@ class WebRTCManager: NSObject {
             return
         }
         if isVideoRenderingPaused {
+#if os(iOS)
+            detachIOSVideoRenderers()
+#elseif os(macOS)
             if isVideoViewAttached {
                 videoTrack.remove(videoView)
                 isVideoViewAttached = false
             }
+#endif
         } else if !isVideoViewAttached {
             videoTrack.add(videoView)
+#if os(iOS)
+            videoTrack.add(self)
+#elseif os(macOS)
             videoView.needsLayout = true
             videoView.needsDisplay = true
+#endif
             isVideoViewAttached = true
         }
     }
-    
+
+#if os(iOS)
+    private func detachIOSVideoRenderers() {
+        guard isVideoViewAttached, let videoTrack else { return }
+        if let videoView { videoTrack.remove(videoView) }
+        videoTrack.remove(self)
+        isVideoViewAttached = false
+    }
+#endif
+
     private func connectToSignalingServer(device: KVMDevice) async throws {
         guard let rawURL = URL(string: device.webRTCURL) else {
             throw WebRTCError.invalidSignalingURL
@@ -672,12 +708,32 @@ class WebRTCManager: NSObject {
     }
 
     private func clearAudioPeer() {
+#if os(iOS)
+        if audioPeerConnection != nil {
+            RTCAudioSession.sharedInstance().isAudioEnabled = false
+        }
+#endif
         localAudioTrack?.isEnabled = false
         localAudioSender = nil
         localAudioTrack = nil
         audioPeerConnection?.close()
         audioPeerConnection = nil
     }
+
+#if os(iOS)
+    private func enableNativeAudio() {
+        // WebRTC owns activation, interruptions, and route changes for its native audio unit.
+        let configuration = RTCAudioSessionConfiguration()
+        if micEnabled {
+            configuration.categoryOptions.insert(.defaultToSpeaker)
+        } else {
+            configuration.mode = AVAudioSession.Mode.default.rawValue
+            configuration.categoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
+        }
+        RTCAudioSessionConfiguration.setWebRTC(configuration)
+        RTCAudioSession.sharedInstance().isAudioEnabled = true
+    }
+#endif
 
     private func configureAudio(for device: KVMDevice) async throws {
         guard let session = janusSessionId, let video = peerConnection, let factory else { return }
@@ -690,13 +746,17 @@ class WebRTCManager: NSObject {
             try await sendJanusMessage(["janus": "detach", "transaction": makeJanusTransaction(),
                                         "session_id": session, "handle_id": previousHandle])
         }
-        guard peerConnection === video, janusSessionId == session else { throw CancellationError() }
+        guard peerConnection === video, janusSessionId == session, !isStreamPausedForBackground else { throw CancellationError() }
         if preferredAudio.microphone {
             let granted = await requestMicrophoneAccess()
-            guard peerConnection === video, janusSessionId == session else { throw CancellationError() }
+            guard peerConnection === video, janusSessionId == session, !isStreamPausedForBackground else { throw CancellationError() }
             if !granted {
                 audioSettings.update(for: device, microphone: false)
+#if os(iOS)
+                audioNotice = "Allow Overlook in Settings → Privacy & Security → Microphone to share your microphone."
+#else
                 audioNotice = "Allow Overlook in System Settings → Privacy & Security → Microphone to share your microphone."
+#endif
             }
         }
         audioEnabled = preferredAudio.playback
@@ -717,6 +777,10 @@ class WebRTCManager: NSObject {
             throw WebRTCError.signalingConnectionLost
         }
         janusAudioHandleId = handle
+        guard !isStreamPausedForBackground else { throw CancellationError() }
+#if os(iOS)
+        enableNativeAudio()
+#endif
         try await sendJanusMessage([
             "janus": "message", "transaction": makeJanusTransaction(), "session_id": session, "handle_id": handle,
             "body": ["request": "watch", "params": ["orientation": 0, "audio": audioEnabled, "video": false,
@@ -1216,13 +1280,14 @@ class WebRTCManager: NSObject {
     }
 
     private func measureStreamStats() async {
-        guard statsPollingEnabled, let peerConnection else {
+        guard statsPollingEnabled, !isStreamPausedForBackground, let peerConnection else {
             applyVideoStats(nil)
             applyAudioStats(nil)
             return
         }
 
         let videoReport = await peerConnection.statistics()
+        guard !isStreamPausedForBackground, self.peerConnection === peerConnection else { return }
         let videoStats = parseInboundRTPStats(from: videoReport, mediaKind: "video", now: CACurrentMediaTime(), tracker: &videoRTPTracker)
         applyVideoStats(videoStats)
         guard videoStats != nil else { return }
@@ -1233,6 +1298,7 @@ class WebRTCManager: NSObject {
         }
 
         let audioReport = await audioPeerConnection.statistics()
+        guard !isStreamPausedForBackground, self.audioPeerConnection === audioPeerConnection else { return }
         let audioStats = parseInboundRTPStats(from: audioReport, mediaKind: "audio", now: CACurrentMediaTime(), tracker: &audioRTPTracker)
         applyAudioStats(audioStats)
     }
@@ -1240,6 +1306,7 @@ class WebRTCManager: NSObject {
     func sendInputEvent(_ event: InputEvent) {
     }
     
+#if os(macOS)
     func pauseStreamForBackground() async {
         guard !isStreamPausedForBackground,
               isConnected || peerConnection != nil || janusSessionId != nil else {
@@ -1249,6 +1316,7 @@ class WebRTCManager: NSObject {
         let generation = streamGeneration
         if let sessionId = janusSessionId {
             for handleId in [janusHandleId, janusAudioHandleId].compactMap({ $0 }) {
+                guard streamGeneration == generation, isStreamPausedForBackground else { return }
                 try? await sendJanusMessage([
                     "janus": "detach",
                     "transaction": makeJanusTransaction(),
@@ -1266,6 +1334,7 @@ class WebRTCManager: NSObject {
         isStreamPausedForBackground = false
         await reconnect(to: device, turnCredentials: turnCredentials)
     }
+#endif
 
     func disconnect(endingSession: Bool = false) {
         teardownTransport(endingSession: endingSession, preserveBackgroundPause: false)
@@ -1275,11 +1344,13 @@ class WebRTCManager: NSObject {
         audioEnabled = false
         micEnabled = false
         audioNotice = nil
+#if os(macOS)
         if endingSession || preserveBackgroundPause {
             audioDeviceChangeDebounceTask?.cancel()
             audioDeviceChangeDebounceTask = nil
             stopAudioDeviceChangeMonitoring()
         }
+#endif
         if endingSession {
             statsPollingEnabled = false
             streamHealthState.withLock { $0.statsPollingEnabled = false }
@@ -1311,12 +1382,16 @@ class WebRTCManager: NSObject {
         signalingSession?.invalidateAndCancel()
         signalingSession = nil
 
+#if os(iOS)
+        detachIOSVideoRenderers()
+#elseif os(macOS)
         if let videoTrack {
             videoTrack.remove(self)
             if isVideoViewAttached, let videoView {
                 videoTrack.remove(videoView)
             }
         }
+#endif
         videoTrack = nil
         isVideoViewAttached = false
         
@@ -1341,11 +1416,18 @@ class WebRTCManager: NSObject {
         setIfChanged(\.inboundFps, to: nil)
         applyVideoStats(nil)
         applyAudioStats(nil)
-        streamHealthState.withLock { $0.reset() }
+        streamHealthState.withLock { state in
+            state.reset()
+#if os(iOS)
+            state.isVideoRenderingPaused = isVideoRenderingPaused
+#endif
+        }
     }
 
     private static func ensureMicrophoneAccess() async -> Bool {
-#if canImport(AVFoundation)
+#if os(iOS)
+        return await AVAudioApplication.requestRecordPermission()
+#elseif canImport(AVFoundation)
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
             return true
@@ -1458,10 +1540,15 @@ extension WebRTCManager: RTCPeerConnectionDelegate {
             }
             guard let videoPC = self.peerConnection, pcID == ObjectIdentifier(videoPC) else { return }
             guard let track = trackBox.value as? RTCVideoTrack else { return }
+#if os(iOS)
+            self.detachIOSVideoRenderers()
+#endif
             self.videoTrack = track
             self.isVideoViewAttached = false
             self.updateVideoViewAttachment()
+#if os(macOS)
             track.add(self)
+#endif
         }
     }
 }
@@ -1475,6 +1562,9 @@ extension WebRTCManager: RTCVideoRenderer {
         let minInterval: CFTimeInterval = 0.5
 
         let fpsToPublish: Double? = streamHealthState.withLock { state in
+#if os(iOS)
+            guard !state.isVideoRenderingPaused else { return nil }
+#endif
             state.lastVideoFrameTime = now
 
             if state.isFrameCaptureEnabled,
@@ -1511,7 +1601,7 @@ extension WebRTCManager: RTCVideoRenderer {
 
         if let fpsToPublish {
             Task { @MainActor in
-                guard self.statsPollingEnabled, !self.isVideoRenderingPaused else { return }
+                guard self.statsPollingEnabled, !self.isVideoRenderingPaused, !self.isStreamPausedForBackground else { return }
                 self.setIfChanged(\.inboundFps, to: fpsToPublish)
             }
         }
@@ -1520,6 +1610,9 @@ extension WebRTCManager: RTCVideoRenderer {
     nonisolated func setSize(_ size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         Task { @MainActor in
+#if os(iOS)
+            guard self.isVideoViewAttached else { return }
+#endif
             self.setIfChanged(\.videoSize, to: size)
         }
     }

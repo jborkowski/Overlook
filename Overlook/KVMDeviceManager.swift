@@ -31,7 +31,6 @@ final class KVMDeviceManager {
     private(set) var automaticConnectionAddress: String?
     var glkvmClient: GLKVMClient?
     var isScanning = false
-    var scanProgress: Double = 0.0
     var autoScanEnabled: Bool = false {
         didSet {
             guard autoScanEnabled != oldValue else { return }
@@ -48,12 +47,15 @@ final class KVMDeviceManager {
     private(set) var savedRemoteLoginPasswordDeviceKeys: Set<String> = []
     
     @ObservationIgnored private var networkMonitor: NWPathMonitor?
-    @ObservationIgnored private var scanTimer: Timer?
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var deviceDiscoverySessions: [NWBrowser] = []
 
     // Discovery probes send no credentials, so they accept any certificate and pin nothing.
     @ObservationIgnored private let probeSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
+        #if os(iOS)
+        config.allowsCellularAccess = false
+        #endif
         config.timeoutIntervalForRequest = 2
         config.timeoutIntervalForResource = 3
         config.urlCache = nil
@@ -102,7 +104,13 @@ final class KVMDeviceManager {
     }
 
     convenience init() {
-        self.init(deviceDefaults: .standard, credentials: DeviceCredentialStore(), syncsSystemIndex: true)
+        let defaults = UserDefaults.standard
+        #if os(iOS)
+        let credentials = DeviceCredentialStore(installationDefaults: defaults)
+        #else
+        let credentials = DeviceCredentialStore()
+        #endif
+        self.init(deviceDefaults: defaults, credentials: credentials, syncsSystemIndex: true)
         if autoScanEnabled {
             setupNetworkMonitoring()
         }
@@ -143,21 +151,23 @@ final class KVMDeviceManager {
         networkMonitor = nil
     }
 
-    private func stopScanTimer() {
-        scanTimer?.invalidate()
-        scanTimer = nil
+    func cancelScan() {
+        scanTask?.cancel()
     }
     
     func scanForDevices() {
         guard !isScanning else { return }
         
         isScanning = true
-        scanProgress = 0.0
         let pinnedDevices = availableDevices.filter { $0.id.hasPrefix("manual-") || $0.id.hasPrefix("saved-") }
         availableDevices = pinnedDevices
         
         // Start multiple discovery methods
-        Task {
+        scanTask = Task {
+            defer {
+                isScanning = false
+                scanTask = nil
+            }
             await withTaskGroup(of: [KVMDevice].self) { group in
                 // GL.iNet Comet discovery
                 group.addTask {
@@ -177,6 +187,7 @@ final class KVMDeviceManager {
                 // Collect results
                 var allDevices: [KVMDevice] = []
                 for await devices in group {
+                    guard !Task.isCancelled else { return }
                     allDevices.append(contentsOf: devices)
 
                     let uniqueDevices = self.removeDuplicates(from: allDevices).map { self.hydratedDevice($0) }
@@ -187,33 +198,8 @@ final class KVMDeviceManager {
                     }
                 }
 
-                self.isScanning = false
-                self.scanProgress = 1.0
-                self.stopScanTimer()
             }
         }
-        
-        stopScanTimer()
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
-            let shouldInvalidate = MainActor.assumeIsolated { () -> Bool in
-                guard let self else { return true }
-                guard self.isScanning, self.scanProgress < 0.9 else {
-                    self.stopScanTimer()
-                    return true
-                }
-                self.scanProgress = min(0.9, self.scanProgress + 0.05)
-                if self.scanProgress >= 0.9 {
-                    self.stopScanTimer()
-                    return true
-                }
-                return false
-            }
-            if shouldInvalidate {
-                timer.invalidate()
-            }
-        }
-        timer.tolerance = 0.1
-        scanTimer = timer
     }
     
     private func discoverBonjourDevices(
@@ -311,6 +297,7 @@ final class KVMDeviceManager {
             var inFlight = 0
 
             while nextIndex < targets.count || inFlight > 0 {
+                guard !Task.isCancelled else { return }
                 while inFlight < maxConcurrent && nextIndex < targets.count {
                     let target = targets[nextIndex]
                     nextIndex += 1
@@ -348,6 +335,9 @@ final class KVMDeviceManager {
 
                 let flags = Int32(p.pointee.ifa_flags)
                 if (flags & IFF_LOOPBACK) != 0 { continue }
+                #if os(iOS)
+                guard String(cString: p.pointee.ifa_name).hasPrefix("en") else { continue }
+                #endif
 
                 var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                 let result = getnameinfo(
@@ -377,6 +367,7 @@ final class KVMDeviceManager {
             }
         }
 
+        #if os(macOS)
         if prefixes.isEmpty {
             prefixes = [
                 "192.168.1",
@@ -384,6 +375,7 @@ final class KVMDeviceManager {
                 "10.0.0",
             ]
         }
+        #endif
 
         for prefix in prefixes {
             for i in 1...254 {
@@ -640,7 +632,7 @@ final class KVMDeviceManager {
     }
 
     func takeOpenRequest() -> KVMDevice? {
-        guard let device = openRequest?.device else { return nil }
+        guard !isStartingConnection, let device = openRequest?.device else { return nil }
         openRequest = nil
         return device
     }
@@ -1209,7 +1201,7 @@ final class KVMDeviceManager {
     
     isolated deinit {
         stopNetworkMonitoring()
-        stopScanTimer()
+        cancelScan()
         deviceDiscoverySessions.forEach { $0.cancel() }
         deviceDiscoverySessions.removeAll()
     }
@@ -1462,20 +1454,15 @@ protocol DeviceCredentialStoring: Sendable {
     func accounts(of kind: Kind) async -> Set<String>
 }
 
-/// Stores device credentials as generic-password items in the macOS Keychain:
-/// service `<bundle ID>.auth-token`, `<bundle ID>.password`, or
-/// `<bundle ID>.remote-login-password`, account `host:port`.
+/// Stores device credentials as generic-password items in the Keychain, with a service
+/// per credential kind (scoped to the installation on iOS) and account `host:port`.
 /// Items are never synchronized through iCloud and are only readable after the first
-/// unlock on this Mac. This actor keeps blocking Keychain calls off the main actor.
+/// unlock on this device. This actor keeps blocking Keychain calls off the main actor.
 actor DeviceCredentialStore: DeviceCredentialStoring {
     enum Kind: String, Sendable {
         case authToken = "auth-token"
         case password
         case remoteLoginPassword = "remote-login-password"
-
-        var service: String {
-            "\(Bundle.main.bundleIdentifier ?? "me.thebo.Overlook").\(rawValue)"
-        }
 
         func label(for account: String) -> String {
             switch self {
@@ -1489,14 +1476,38 @@ actor DeviceCredentialStore: DeviceCredentialStoring {
         }
     }
 
+    private static let bundleID = Bundle.main.bundleIdentifier ?? "me.thebo.Overlook"
+    private let servicePrefix: String
+
+    #if os(macOS)
     /// The data protection keychain needs a keychain access group (provisioning profile).
     /// Builds without one get errSecMissingEntitlement and use the login keychain instead.
     private let keychains = [true, false]
 
-    private func baseQuery(_ kind: Kind, account: String?, dataProtection: Bool) -> [String: Any] {
+    init() {
+        servicePrefix = Self.bundleID
+    }
+    #else
+    private let keychains = [true]
+    #endif
+
+    @MainActor init(installationDefaults: UserDefaults) {
+        // iOS Keychain items can outlive app deletion; the ID must disappear with the pins.
+        let key = "overlook.credentialInstallationID.v1"
+        let installationID: UUID
+        if let stored = installationDefaults.string(forKey: key), let id = UUID(uuidString: stored) {
+            installationID = id
+        } else {
+            installationID = UUID()
+            installationDefaults.set(installationID.uuidString, forKey: key)
+        }
+        servicePrefix = "\(Self.bundleID).\(installationID.uuidString)"
+    }
+
+    nonisolated func baseQuery(_ kind: Kind, account: String?, dataProtection: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: kind.service,
+            kSecAttrService as String: "\(servicePrefix).\(kind.rawValue)",
             kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
         ]
         if let account {

@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import CoreMedia
 import CoreVideo
 @preconcurrency import MetalKit
@@ -113,7 +117,11 @@ final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         isPaused = true
         enableSetNeedsDisplay = true
         autoResizeDrawable = true
+        #if os(macOS)
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        #else
+        contentMode = .redraw
+        #endif
         colorPixelFormat = .bgra8Unorm
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         framebufferOnly = true
@@ -146,7 +154,7 @@ final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.renderState.withLock { $0.displayScheduled = false }
-                self.needsDisplay = true
+                self.requestDisplay()
             }
         }
     }
@@ -161,11 +169,19 @@ final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         currentFrameSequence = 0
         uploadedSequence = 0
         activePlanarSlotIndex = nil
-        needsDisplay = true
+        requestDisplay()
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        view.needsDisplay = true
+        requestDisplay()
+    }
+
+    private func requestDisplay() {
+        #if os(macOS)
+        needsDisplay = true
+        #else
+        setNeedsDisplay()
+        #endif
     }
 
     func draw(in view: MTKView) {

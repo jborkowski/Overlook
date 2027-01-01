@@ -1,5 +1,9 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 struct OCRSelectionOverlay: View {
     let regions: [TextRegion]
@@ -48,6 +52,7 @@ struct OCRResultView: View {
 
     var body: some View {
         VStack(spacing: 20) {
+#if os(macOS)
             SheetHeading(title: "Recognized Text", symbol: "text.viewfinder",
                          detail: "Select a passage or copy all the text to this Mac.")
 
@@ -62,17 +67,68 @@ struct OCRResultView: View {
             .background(Color(NSColor.textBackgroundColor))
             .cornerRadius(8)
 
-            PanelFooter {
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Copy All") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(selectedText, forType: .string)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction).disabled(selectedText.isEmpty)
+            PanelFooter { actions }
+#elseif os(iOS)
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Recognized Text", systemImage: "text.viewfinder")
+                    .font(.title2.bold())
+                Text("Select a passage or copy all the text to this iPad.")
+                    .foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            SelectableOCRText(text: selectedText)
+                .frame(height: 218)
+                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+
+            HStack {
+                Spacer()
+                actions
+            }
+            .buttonStyle(.bordered)
+#endif
         }
         .padding(24)
+#if os(macOS)
         .frame(width: 520)
+#elseif os(iOS)
+        .frame(maxWidth: 520)
+#endif
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Copy All") {
+#if os(macOS)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(selectedText, forType: .string)
+#elseif os(iOS)
+            UIPasteboard.general.string = selectedText
+#endif
+            dismiss()
+        }
+        .keyboardShortcut(.defaultAction).disabled(selectedText.isEmpty)
     }
 }
+
+#if os(iOS)
+private struct SelectableOCRText: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        return view
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        if uiView.text != text { uiView.text = text }
+    }
+}
+#endif

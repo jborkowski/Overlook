@@ -1,8 +1,10 @@
 import Foundation
+import Security
 
 @main
 struct TLSPinningTests {
-    static func main() {
+    @MainActor static func main() {
+        testInstallationCredentialLifetime()
         let suite = "Overlook.TLSPinningTests.\(UUID().uuidString)"
         let otherSuite = "Overlook.TLSPinningTests.Other.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -128,6 +130,49 @@ struct TLSPinningTests {
         precondition(DeviceCertificatePins.pin(host: uniqueHost, port: 443) == nil)
         precondition(DeviceCertificatePins.pin(host: tofuHost, port: 443) == nil)
 
-        print("TLS pinning passed UserDefaults isolation, case-insensitive lookup, shortForm, mismatch matching, and TOFU accept/mismatch.")
+        print("TLS pinning and installation credential lifetime passed.")
+    }
+
+    @MainActor private static func testInstallationCredentialLifetime() {
+        let suite = "Overlook.CredentialInstallation.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = "kvm.local"
+        let port = 443
+        let account = "\(host):\(port)"
+        let kinds: [DeviceCredentialStore.Kind] = [.authToken, .password, .remoteLoginPassword]
+        func service(_ store: DeviceCredentialStore, _ kind: DeviceCredentialStore.Kind, account: String?) -> String {
+            let query = store.baseQuery(kind, account: account, dataProtection: true)
+            precondition(query[kSecAttrAccount as String] as? String == account)
+            return query[kSecAttrService as String] as! String
+        }
+
+        // Model the Keychain using the service and account from its actual query.
+        DeviceCertificatePins.setPin("first-installation-pin", host: host, port: port, defaults: defaults)
+        let original = DeviceCredentialStore(installationDefaults: defaults)
+        var keychain: [String: [String: String]] = [:]
+        for kind in kinds {
+            keychain[service(original, kind, account: account), default: [:]][account] = kind.rawValue
+        }
+        precondition(keychain.count == kinds.count)
+        let sameInstallation = DeviceCredentialStore(installationDefaults: UserDefaults(suiteName: suite)!)
+        for kind in kinds {
+            precondition(keychain[service(sameInstallation, kind, account: account)]?[account] == kind.rawValue)
+        }
+
+        // Uninstall clears defaults (and the pin) but leaves these old credentials behind.
+        defaults.removePersistentDomain(forName: suite)
+        let freshDefaults = UserDefaults(suiteName: suite)!
+        precondition(DeviceCertificatePins.pin(host: host, port: port, defaults: freshDefaults) == nil)
+        let reinstalled = DeviceCredentialStore(installationDefaults: freshDefaults)
+        for kind in kinds {
+            precondition(keychain[service(reinstalled, kind, account: account)]?[account] == nil)
+            precondition(keychain[service(reinstalled, kind, account: nil)] == nil)
+            precondition(keychain[service(original, kind, account: account)]?[account] == kind.rawValue)
+            #if os(macOS)
+            let bundleID = Bundle.main.bundleIdentifier ?? "me.thebo.Overlook"
+            precondition(service(DeviceCredentialStore(), kind, account: account) == "\(bundleID).\(kind.rawValue)")
+            #endif
+        }
     }
 }

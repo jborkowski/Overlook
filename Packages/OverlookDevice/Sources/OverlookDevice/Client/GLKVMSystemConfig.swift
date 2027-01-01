@@ -626,6 +626,23 @@ extension GLKVMClient {
         return response.result.config
     }
 
+    @discardableResult
+    public func syncThemeMode(_ mode: String) async throws -> Bool {
+        var stored = try await getStoredSystemConfig()
+        if stored["theme_mode"] == .string(mode) {
+            return false
+        }
+        stored["theme_mode"] = .string(mode)
+        _ = try await request(
+            method: "POST",
+            path: "api/system/set_config",
+            body: try SharedJSON.encode(stored),
+            contentType: "application/json",
+            responseType: GLKVMResponse<GLKVMSystemStoredConfigResult>.self
+        )
+        return true
+    }
+
     public func getDeviceInfo(fields: [String]? = nil) async throws -> GLKVMDeviceInfo {
         var query: [URLQueryItem] = []
         if let fields, !fields.isEmpty {

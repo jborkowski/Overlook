@@ -63,7 +63,25 @@ public struct ContentView: View {
     @State private var windowSizeController = WindowSizeController()
     #endif
 
-    @AppStorage("overlook.appAppearance") private var appAppearance: String = "system"
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AppAppearance.storageKey) private var appAppearance: String = AppAppearance.system.rawValue
+    @State private var lastSyncedKVMTheme: (clientID: ObjectIdentifier, mode: String)?
+
+    private struct ThemeSyncKey: Equatable {
+        let clientID: ObjectIdentifier?
+        let isConnected: Bool
+        let appearance: String
+        let colorScheme: ColorScheme
+    }
+
+    private var themeSyncKey: ThemeSyncKey {
+        ThemeSyncKey(
+            clientID: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init),
+            isConnected: session.isConnected,
+            appearance: appAppearance,
+            colorScheme: colorScheme
+        )
+    }
 
     public init() {}
 
@@ -78,12 +96,12 @@ public struct ContentView: View {
     }
 
     private var preferredColorScheme: ColorScheme? {
-        switch appAppearance {
-        case "light":
+        switch AppAppearance.resolved(from: appAppearance) {
+        case .light:
             return .light
-        case "dark":
+        case .dark:
             return .dark
-        default:
+        case .system:
             return nil
         }
     }
@@ -95,16 +113,43 @@ public struct ContentView: View {
 
     #if os(macOS)
     private func applyAppAppearance() {
-        switch appAppearance {
-        case "light":
+        switch AppAppearance.resolved(from: appAppearance) {
+        case .light:
             NSApp.appearance = NSAppearance(named: .aqua)
-        case "dark":
+        case .dark:
             NSApp.appearance = NSAppearance(named: .darkAqua)
-        default:
+        case .system:
             NSApp.appearance = nil
         }
     }
     #endif
+
+    @MainActor
+    private func syncKVMThemeIfNeeded() async {
+        guard session.isConnected, let client = kvmDeviceManager.glkvmClient else {
+            lastSyncedKVMTheme = nil
+            return
+        }
+        let clientID = ObjectIdentifier(client)
+        let mode = AppAppearance.resolved(from: appAppearance)
+            .glkvmThemeMode(systemIsDark: colorScheme == .dark)
+        if lastSyncedKVMTheme?.clientID == clientID && lastSyncedKVMTheme?.mode == mode {
+            return
+        }
+        // Let NSApp.appearance and SwiftUI's colorScheme settle when switching back to System.
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled, session.isConnected, kvmDeviceManager.glkvmClient === client else { return }
+        let settledMode = AppAppearance.resolved(from: appAppearance)
+            .glkvmThemeMode(systemIsDark: colorScheme == .dark)
+        if lastSyncedKVMTheme?.clientID == clientID && lastSyncedKVMTheme?.mode == settledMode {
+            return
+        }
+        if (try? await client.syncThemeMode(settledMode)) != nil,
+           !Task.isCancelled,
+           kvmDeviceManager.glkvmClient === client {
+            lastSyncedKVMTheme = (clientID, settledMode)
+        }
+    }
 
     public var body: some View {
         sessionPresentations(sessionCommands(sessionEvents(sessionContent)))
@@ -602,6 +647,9 @@ public struct ContentView: View {
                 if session.isConnected { showConnections() }
                 session.isConnected = false
             }
+        }
+        .task(id: themeSyncKey) {
+            await syncKVMThemeIfNeeded()
         }
         #if os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: .overlookOpenSettings)) { _ in

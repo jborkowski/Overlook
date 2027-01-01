@@ -102,7 +102,7 @@ struct WebUISettingsPanel: View {
     @State var showingAddDevice = false
     @State var savedDeviceAddress: String?
 
-    @AppStorage("overlook.appAppearance") var appAppearance: String = "system"
+    @AppStorage(AppAppearance.storageKey) var appAppearance: String = AppAppearance.system.rawValue
 
     #if os(macOS)
     @AppStorage("overlook.audio.inputDeviceUID") var audioInputDeviceUID: String = ""
@@ -187,12 +187,6 @@ struct WebUISettingsPanel: View {
     let videoQualityCustomTag: Int = -1
     let videoQualityInsaneTag: Int = 4
 
-    let appAppearanceOptions: [(String, String)] = [
-        ("system", "System"),
-        ("light", "Light"),
-        ("dark", "Dark"),
-    ]
-
     let integerFormatter: NumberFormatter = {
         let nf = NumberFormatter()
         nf.numberStyle = .none
@@ -205,11 +199,6 @@ struct WebUISettingsPanel: View {
         ("VERTICAL", "Vertical"),
         ("HORIZONTAL", "Horizontal"),
         ("BOTH", "Both"),
-    ]
-
-    let themeOptions: [(String, String)] = [
-        ("0", "Light"),
-        ("1", "Dark"),
     ]
 
     let videoModeOptions: [(String, String)] = [

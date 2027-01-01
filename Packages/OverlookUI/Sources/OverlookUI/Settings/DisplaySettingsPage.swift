@@ -130,29 +130,19 @@ extension WebUISettingsPanel {
     @ViewBuilder var appearancePage: some View {
         Section {
             Picker("Appearance", selection: $appAppearance) {
-                ForEach(appAppearanceOptions, id: \.0) { value, label in Text(label).tag(value) }
-            }
-            .pickerStyle(.segmented)
-        } header: {
-            #if os(visionOS)
-            Text("Overlook on this Apple Vision Pro")
-            #elseif os(iOS)
-            Text("Overlook on this iPad")
-            #elseif os(macOS)
-            Text("Overlook on this Mac")
-            #endif
-        }
-        remoteControls {
-            Section("KVM web interface") {
-                Picker("Color mode", selection: configBinding(
-                    get: { $0.themeMode }, set: { $0.themeMode = $1 }, defaultValue: "0"
-                )) {
-                    if let mode = config?.themeMode, !themeOptions.contains(where: { $0.0 == mode }) {
-                        Text(mode == "auto" ? "Automatic" : "Device default").tag(mode)
-                    }
-                    ForEach(themeOptions, id: \.0) { value, label in Text(label).tag(value) }
+                ForEach(AppAppearance.allCases) { option in
+                    Text(option.displayName).tag(option.rawValue)
                 }
             }
+            .pickerStyle(.segmented)
+        } footer: {
+            #if os(visionOS)
+            sectionFooter("Applies to Overlook and keeps the connected KVM web interface in sync. System follows Apple Vision Pro’s current appearance.")
+            #elseif os(iOS)
+            sectionFooter("Applies to Overlook and keeps the connected KVM web interface in sync. System follows this iPad’s current Light or Dark appearance.")
+            #elseif os(macOS)
+            sectionFooter("Applies to Overlook and keeps the connected KVM web interface in sync. System follows this Mac’s current Light or Dark appearance.")
+            #endif
         }
     }
 

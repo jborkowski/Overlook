@@ -35,7 +35,7 @@ swift test --package-path Packages/OverlookUI
 
 | Package | Suites | Coverage |
 | --- | --- | --- |
-| `OverlookFoundation` | 4 | Capture frame color and opacity, display profiles, power profiles, session recovery decisions |
+| `OverlookFoundation` | 5 | App appearance mapping, capture frame color and opacity, display profiles, power profiles, session recovery decisions |
 | `OverlookDevice` | 9 | App Intents / `overlook://` URL routing, ATX state and requests, device selection, hardware and system config saves, 2FA sign-in, TLS pinning, virtual-drive transfers |
 | `OverlookInput` | 7 | 6 on macOS (exclusive keyboard capture and clipboard routing, keyboard/paste mapping, `MouseMoveRateTests`, natural scrolling overrides, `PadTouchPointerModelTests`, remote login password typing) + `SoftwareKeyboardInputTests` on iOS/visionOS |
 | `OverlookStreaming` | 2 | WebRTC-linked session safety (including pause, resume, OCR capture and disconnect) and GPU `MetalVideoView` shader compilation, color conversion, crop, rotation, frame reuse and in-flight texture lifetimes |

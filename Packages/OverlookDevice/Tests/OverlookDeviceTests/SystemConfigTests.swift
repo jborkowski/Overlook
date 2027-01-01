@@ -128,4 +128,35 @@ struct SystemConfigTests {
         let nothingNewer = try reply.applying(sent.changes(from: sent))
         #expect(nothingNewer == reply)
     }
+
+    @Test func syncThemeModeSkipsMatchingValueAndPreservesOtherKeys() async throws {
+        SimulatedSettingsStore.stored = Data("{}".utf8)
+        SimulatedSettingsStore.requests = []
+        SimulatedSettingsStore.failReads = false
+
+        let session = URLSessionConfiguration.ephemeral
+        session.protocolClasses = [SimulatedSettingsStore.self]
+        let client = try GLKVMClient(host: "board.invalid", allowInsecureTLS: false, configuration: session)
+        let read = "GET /api/system/get_config", write = "POST /api/system/set_config"
+
+        SimulatedSettingsStore.store(#"{"language":"de","theme_mode":"1"}"#)
+        let unchanged = try await client.syncThemeMode("1")
+        #expect(!unchanged)
+        #expect(SimulatedSettingsStore.requests == [read])
+
+        SimulatedSettingsStore.requests = []
+        let updated = try await client.syncThemeMode("0")
+        #expect(updated)
+        #expect(SimulatedSettingsStore.requests == [read, write])
+        #expect(SimulatedSettingsStore.canonical(SimulatedSettingsStore.stored) ==
+            #"{"language":"de","theme_mode":"0"}"#)
+
+        SimulatedSettingsStore.store(#"{"language":"de"}"#)
+        SimulatedSettingsStore.requests = []
+        let inserted = try await client.syncThemeMode("1")
+        #expect(inserted)
+        #expect(SimulatedSettingsStore.requests == [read, write])
+        #expect(SimulatedSettingsStore.canonical(SimulatedSettingsStore.stored) ==
+            #"{"language":"de","theme_mode":"1"}"#)
+    }
 }

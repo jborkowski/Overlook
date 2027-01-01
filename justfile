@@ -41,7 +41,7 @@ release-arm64 version="1.5.0" identity="" notary_profile="overlook-notary":
         -destination 'platform=macOS,arch=arm64' \
         -derivedDataPath .build/release/DerivedData \
         -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates \
-        ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+        ARCHS=arm64 ONLY_ACTIVE_ARCH=NO MARKETING_VERSION={{version}} CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
 
     rm -rf "$stage" .build/release/dmg "$dmg" "$zip"
     mkdir -p "$stage" .build/release/dmg
@@ -89,70 +89,6 @@ release-arm64 version="1.5.0" identity="" notary_profile="overlook-notary":
             "$dmg" "$zip"
     fi
     rm -rf .build/release
-
-# Build Release arm64 and install directly into /Applications without notarizing or browser quarantine.
-install identity="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-
-    sign_id="{{identity}}"
-    if [[ -z "$sign_id" ]]; then
-        sign_id="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:.*({{team_id}})\)".*/\1/p' | head -n 1)"
-    fi
-    use_dev_id=true
-    if [[ -z "$sign_id" ]]; then
-        use_dev_id=false
-        sign_id="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development:.*({{team_id}})\)".*/\1/p' | head -n 1)"
-    fi
-    if [[ -z "$sign_id" ]]; then
-        echo "Error: no Developer ID Application or Apple Development certificate found for team {{team_id}}." >&2
-        exit 1
-    fi
-
-    stage=".build/install/stage"
-    app="$stage/Overlook.app"
-    entitlements="Overlook/Overlook.entitlements"
-    rm -rf .build/install
-    mkdir -p "$stage"
-
-    if grep -q '\$(' "$entitlements"; then
-        echo "Error: unresolved build placeholder found in $entitlements." >&2
-        exit 1
-    fi
-
-    if [[ "$use_dev_id" == "true" ]]; then
-        xcodebuild build -project Overlook.xcodeproj -scheme Overlook -configuration Release \
-            -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath .build/install/DerivedData \
-            -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
-        ditto .build/install/DerivedData/Build/Products/Release/Overlook.app "$app"
-        rm -f "$app/Contents/embedded.provisionprofile"
-    else
-        xcodebuild build -project Overlook.xcodeproj -scheme Overlook -configuration Release \
-            -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath .build/install/DerivedData \
-            -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO -allowProvisioningUpdates
-        ditto .build/install/DerivedData/Build/Products/Release/Overlook.app "$app"
-    fi
-
-    webrtc="$app/Contents/Frameworks/WebRTC.framework/Versions/A/WebRTC"
-    if [[ "$(lipo -archs "$webrtc")" != "arm64" ]]; then
-        lipo -thin arm64 "$webrtc" -output "${webrtc}.arm64"
-        mv "${webrtc}.arm64" "$webrtc"
-    fi
-
-    codesign --force --options runtime --timestamp --sign "$sign_id" \
-        "$app/Contents/Frameworks/WebRTC.framework/Versions/A"
-    codesign --force --options runtime --timestamp --entitlements "$entitlements" \
-        --sign "$sign_id" "$app"
-    codesign --verify --deep --strict --verbose=2 "$app"
-
-    rm -rf /Applications/Overlook.app
-    ditto "$app" /Applications/Overlook.app
-    rm -rf .build/install
-    echo "Installed /Applications/Overlook.app (signed with: $sign_id)"
 
 # Sample CPU, idle wakeups, and memory for a running Overlook process.
 profile-energy:

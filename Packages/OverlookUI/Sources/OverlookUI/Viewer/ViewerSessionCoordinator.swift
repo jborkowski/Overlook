@@ -96,6 +96,8 @@ final class ViewerSessionCoordinator {
                         context.webRTCManager.disconnect()
                         try await context.webRTCManager.connect(to: connectedDevice, turnCredentials: turn)
                     }
+                } catch let mismatch as DeviceCertificateMismatch {
+                    throw mismatch
                 } catch {
                     guard context.kvmDeviceManager.isCurrentAttempt(attempt), !(error is CancellationError) else { return }
                     print("WebRTC connect failed (API is still connected): \(error)")
@@ -134,7 +136,7 @@ final class ViewerSessionCoordinator {
     func recoverySignal(context: Context) -> SessionRecovery.Signal {
         let session = context.kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init)
         if isSuspended || isVideoRenderingPaused || context.webRTCManager.isStreamPausedForBackground {
-            return .init(session: session, healthy: true, interrupted: false)
+            return .init(session: session, healthy: false, interrupted: false, paused: true)
         }
         let healthy = context.webRTCManager.isConnected && !context.webRTCManager.isStreamStalled &&
             !context.inputManager.isGLKVMWebSocketLost && !context.webRTCManager.signalingLost
@@ -151,7 +153,7 @@ final class ViewerSessionCoordinator {
     func recoverSession(device: KVMDevice?, client: GLKVMClient?, context: Context) async -> SessionRecovery.Result {
         guard let device, let client else { return .retry }
         func current() -> Bool {
-            !Task.isCancelled && context.kvmDeviceManager.glkvmClient === client && context.kvmDeviceManager.connectedDevice?.id == device.id
+            !Task.isCancelled && !isSuspended && context.kvmDeviceManager.glkvmClient === client && context.kvmDeviceManager.connectedDevice?.id == device.id
         }
         guard current(), !context.kvmDeviceManager.isStartingConnection, !isReconnecting else { return .retry }
         do {
@@ -228,10 +230,17 @@ final class ViewerSessionCoordinator {
     }
 
     func syncKVMStreamerThrottle(_ shouldThrottle: Bool, context: Context) {
-        guard let client = context.kvmDeviceManager.glkvmClient else { return }
+        guard !isSuspended, let client = context.kvmDeviceManager.glkvmClient else { return }
+        let clientID = ObjectIdentifier(client)
+        let isCurrent: () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !self.isSuspended && context.kvmDeviceManager.glkvmClient === client
+        }
         if shouldThrottle {
             Task {
                 await context.powerProfile.applyKVMThrottleIfNeeded(
+                    session: clientID,
+                    isCurrent: isCurrent,
                     readState: {
                         let state = try await client.getStreamerState()
                         return PowerProfile.StreamerThrottleSnapshot(
@@ -244,7 +253,12 @@ final class ViewerSessionCoordinator {
             }
         } else {
             Task {
-                await context.powerProfile.restoreKVMThrottleIfNeeded { try await client.setStreamerParams($0) }
+                guard isCurrent() else { return }
+                await context.powerProfile.restoreKVMThrottleIfNeeded(
+                    session: clientID,
+                    isCurrent: { context.kvmDeviceManager.glkvmClient === client },
+                    applyParams: { try await client.setStreamerParams($0) }
+                )
             }
         }
     }
@@ -270,9 +284,10 @@ final class ViewerSessionCoordinator {
         context.webRTCManager.disconnect(endingSession: true)
 
         let client = context.kvmDeviceManager.glkvmClient
+        let restoreSnapshot = client.flatMap { context.powerProfile.takeThrottleSnapshot(for: ObjectIdentifier($0)) }
         Task {
-            if let client {
-                await context.powerProfile.restoreKVMThrottleIfNeeded { try await client.setStreamerParams($0) }
+            if let client, let restoreSnapshot {
+                try? await client.setStreamerParams(PowerProfile.restoreParams(for: restoreSnapshot))
             }
             try? await client?.setHidConnected(false)
         }

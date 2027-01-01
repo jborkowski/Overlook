@@ -264,6 +264,7 @@ public final class WebRTCManager: NSObject, InputTransport {
     }
 
     public func reconnect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async {
+        guard !Task.isCancelled else { return }
         disconnect()
         do {
             try await connect(to: device, turnCredentials: turnCredentials)
@@ -557,6 +558,7 @@ public final class WebRTCManager: NSObject, InputTransport {
     }
 
     public func reconnect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async {
+        guard !Task.isCancelled else { return }
         disconnect()
     }
 

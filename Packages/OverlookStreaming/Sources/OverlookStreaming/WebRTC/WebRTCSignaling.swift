@@ -197,19 +197,32 @@ extension WebRTCManager {
 
     // Register the reply before sending. A fast local KVM can answer during the send.
     func requestJanus(_ message: [String: Any]) async throws -> [String: Any] {
+        guard !Task.isCancelled else { throw CancellationError() }
         guard let socket = webSocketTask, let id = message["transaction"] as? String,
               let data = try? JSONSerialization.data(withJSONObject: message),
               let text = String(data: data, encoding: .utf8) else { throw WebRTCError.signalingConnectionLost }
-        let timeout = Task { @MainActor in
+        let timeout = Task { @MainActor [weak self] in
             try await Task.sleep(for: .seconds(10))
-            janusWaiters.removeValue(forKey: id)?.resume(throwing: URLError(.timedOut))
+            guard !Task.isCancelled else { return }
+            self?.janusWaiters.removeValue(forKey: id)?.resume(throwing: URLError(.timedOut))
         }
         defer { timeout.cancel() }
-        let payload: SendableBox<[String: Any]> = try await withCheckedThrowingContinuation { continuation in
-            janusWaiters[id] = continuation
-            Task {
-                do { try await socket.send(.string(text)) }
-                catch { janusWaiters.removeValue(forKey: id)?.resume(throwing: error) }
+        let payload: SendableBox<[String: Any]> = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                janusWaiters[id] = continuation
+                Task { @MainActor [weak self] in
+                    do { try await socket.send(.string(text)) }
+                    catch { self?.janusWaiters.removeValue(forKey: id)?.resume(throwing: error) }
+                }
+            }
+        } onCancel: {
+            timeout.cancel()
+            Task { @MainActor [weak self] in
+                self?.janusWaiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
             }
         }
         return payload.value

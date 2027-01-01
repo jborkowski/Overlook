@@ -26,6 +26,7 @@ public final class PowerProfile {
     public private(set) var thermalState: ProcessInfo.ThermalState
     public private(set) var isOnBattery: Bool
     public private(set) var appliedThrottleSnapshot: StreamerThrottleSnapshot?
+    @ObservationIgnored private var appliedThrottleSession: ObjectIdentifier?
 
     public var throttleKVMOnLowPower: Bool {
         didSet {
@@ -147,12 +148,19 @@ public final class PowerProfile {
 
     /// Snapshots original stream settings once before applying power/thermal caps.
     public func applyKVMThrottleIfNeeded(
+        session: ObjectIdentifier? = nil,
+        isCurrent: () -> Bool = { true },
         readState: () async throws -> StreamerThrottleSnapshot,
         applyParams: ([String: String]) async throws -> Void
     ) async {
-        guard shouldThrottleKVM,
-              let current = try? await readState(),
+        guard shouldThrottleKVM, isCurrent() else { return }
+        if appliedThrottleSession != session {
+            appliedThrottleSnapshot = nil
+            appliedThrottleSession = nil
+        }
+        guard let current = try? await readState(),
               shouldThrottleKVM,
+              isCurrent(),
               let params = Self.throttledParams(
                   currentFps: current.desiredFps,
                   currentBitrate: current.h264Bitrate,
@@ -160,25 +168,52 @@ public final class PowerProfile {
                   lowPower: isLowPowerModeEnabled
               ) else { return }
 
+        if appliedThrottleSession != session {
+            appliedThrottleSnapshot = nil
+            appliedThrottleSession = nil
+        }
         let createdSnapshot = appliedThrottleSnapshot == nil
         if createdSnapshot {
             appliedThrottleSnapshot = current
+            appliedThrottleSession = session
         }
         do {
             try await applyParams(params)
         } catch {
-            if createdSnapshot {
+            if createdSnapshot, appliedThrottleSession == session {
                 appliedThrottleSnapshot = nil
+                appliedThrottleSession = nil
             }
         }
     }
 
     public func restoreKVMThrottleIfNeeded(
+        session: ObjectIdentifier? = nil,
+        isCurrent: () -> Bool = { true },
         applyParams: ([String: String]) async throws -> Void
     ) async {
-        guard let snapshot = appliedThrottleSnapshot else { return }
-        try? await applyParams(Self.restoreParams(for: snapshot))
+        guard let snapshot = appliedThrottleSnapshot, appliedThrottleSession == session else { return }
+        guard isCurrent() else { return }
+        do {
+            try await applyParams(Self.restoreParams(for: snapshot))
+            if appliedThrottleSession == session {
+                appliedThrottleSnapshot = nil
+                appliedThrottleSession = nil
+            }
+        } catch {
+            if !isCurrent(), appliedThrottleSession == session {
+                appliedThrottleSnapshot = nil
+                appliedThrottleSession = nil
+            }
+        }
+    }
+
+    public func takeThrottleSnapshot(for session: ObjectIdentifier) -> StreamerThrottleSnapshot? {
+        guard appliedThrottleSession == session else { return nil }
+        let snapshot = appliedThrottleSnapshot
         appliedThrottleSnapshot = nil
+        appliedThrottleSession = nil
+        return snapshot
     }
 
     public func setStateForTesting(

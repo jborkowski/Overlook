@@ -154,5 +154,14 @@ struct AppIntentsTests {
         #expect(manager.handleURL(URL(string: "overlook://disconnect")!))
         #expect(manager.openRequest == nil)
         #expect(manager.takeDisconnectRequest()?.target == nil)
+
+        // Cold-launch disconnect suppresses auto-connect; explicit open clears stale disconnect.
+        let coldDisconnectManager = KVMDeviceManager(deviceDefaults: defaults, credentials: TestCredentials())
+        #expect(coldDisconnectManager.handleURL(URL(string: "overlook://disconnect")!))
+        #expect(coldDisconnectManager.takeStartupDevice() == nil)
+        #expect(coldDisconnectManager.disconnectRequest != nil)
+        #expect(coldDisconnectManager.handleURL(URL(string: "overlook://connect/SolKVM")!))
+        #expect(coldDisconnectManager.disconnectRequest == nil)
+        #expect(coldDisconnectManager.takeOpenRequest()?.id == sol.id)
     }
 }

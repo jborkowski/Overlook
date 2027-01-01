@@ -9,11 +9,13 @@ public final class SessionRecovery {
         public let session: ObjectIdentifier?
         public let healthy: Bool
         public let interrupted: Bool
+        public let paused: Bool
 
-        public init(session: ObjectIdentifier?, healthy: Bool, interrupted: Bool) {
+        public init(session: ObjectIdentifier?, healthy: Bool, interrupted: Bool, paused: Bool = false) {
             self.session = session
             self.healthy = healthy
             self.interrupted = interrupted
+            self.paused = paused
         }
     }
 
@@ -37,6 +39,7 @@ public final class SessionRecovery {
     @ObservationIgnored private var session: ObjectIdentifier?
     @ObservationIgnored private var armed = false
     @ObservationIgnored private var healthy = false
+    @ObservationIgnored private var paused = false
     public private(set) var phase: Phase = .idle
 
     public init(sleep: @escaping Sleep = { try await Task.sleep(for: .seconds($0), tolerance: .seconds(max(1, Double($0) * 0.1))) }) {
@@ -47,6 +50,7 @@ public final class SessionRecovery {
         worker?.cancel()
         worker = nil
         armed = false
+        paused = false
         phase = .idle
     }
 
@@ -63,6 +67,16 @@ public final class SessionRecovery {
             session = signal.session
         }
         guard session != nil else { return }
+        if signal.paused {
+            paused = true
+            if phase == .attempting {
+                worker?.cancel()
+                worker = nil
+                phase = .idle
+            }
+            return
+        }
+        paused = false
         healthy = signal.healthy
         if healthy {
             if phase != .attempting { stop() }
@@ -77,6 +91,10 @@ public final class SessionRecovery {
                     phase = .waiting(delay)
                     try await sleep(delay)
                     try Task.checkCancellation()
+                    while paused {
+                        try await sleep(1)
+                        try Task.checkCancellation()
+                    }
                     if healthy { break }
                     phase = .attempting
                     let result = await attempt()

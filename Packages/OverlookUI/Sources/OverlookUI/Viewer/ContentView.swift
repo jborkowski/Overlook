@@ -304,6 +304,7 @@ public struct ContentView: View {
             updateInputCaptureForUIOverlays()
 
             if !session.didAutoOpenConnections, !session.isConnected {
+                handleDisconnectRequest()
                 if handleOpenRequest() {
                     session.didAutoOpenConnections = true
                     return
@@ -317,9 +318,9 @@ public struct ContentView: View {
                     scheduleAutoOpenConnectionsIfReady()
                 }
             } else {
+                handleDisconnectRequest()
                 handleOpenRequest()
             }
-            handleDisconnectRequest()
         }
         .onChange(of: session.recoverySignal(context: sessionContext), initial: true) { _, signal in
             if signal.interrupted {
@@ -387,7 +388,7 @@ public struct ContentView: View {
                 case .inactive:
                     if !session.isSuspended && backgroundPauseTask == nil {
                         backgroundPauseTask = Task { @MainActor in
-                            try? await Task.sleep(for: Self.visionOSBackgroundPauseDelay)
+                            try? await Task.sleep(for: Self.visionOSBackgroundPauseDelay, tolerance: .seconds(1))
                             guard !Task.isCancelled, scenePhase != .active, !session.isSuspended else { return }
                             backgroundPauseTask = nil
                             suspendSessionForBackground()
@@ -407,12 +408,14 @@ public struct ContentView: View {
                 #endif
                 updateVideoRenderingPause()
             }
-            #if os(visionOS)
             .onDisappear {
+                #if os(visionOS)
                 backgroundPauseTask?.cancel()
                 backgroundPauseTask = nil
+                #endif
+                powerProfile.setActiveStream(false)
+                webRTCManager.setStatsPollingEnabled(false)
             }
-            #endif
             // An in-flight login may install a new client while the app is suspended.
             .onChange(of: session.isSuspended && scenePhase == .active && !isConnecting && !session.isReconnecting) { _, ready in
                 guard ready else { return }
@@ -548,16 +551,27 @@ public struct ContentView: View {
     }
     #endif
 
+    private struct ThrottlePolicy: Equatable {
+        let shouldThrottle: Bool
+        let thermalState: ProcessInfo.ThermalState
+        let isLowPowerMode: Bool
+    }
+
     private func powerProfileSync(_ content: some View) -> some View {
-        content
+        let throttlePolicy = ThrottlePolicy(
+            shouldThrottle: powerProfile.shouldThrottleKVM,
+            thermalState: powerProfile.thermalState,
+            isLowPowerMode: powerProfile.isLowPowerModeEnabled
+        )
+        return content
         .onChange(of: powerProfile.statsPollInterval, initial: true) { _, interval in
             webRTCManager.setStatsPollInterval(interval)
         }
         .onChange(of: powerProfile.prefersLowPowerMouseRate, initial: true) { _, lowPower in
             inputManager.setMouseMoveRate(lowPower: lowPower)
         }
-        .onChange(of: powerProfile.shouldThrottleKVM, initial: true) { _, shouldThrottle in
-            session.syncKVMStreamerThrottle(shouldThrottle, context: sessionContext)
+        .onChange(of: throttlePolicy, initial: true) { _, policy in
+            session.syncKVMStreamerThrottle(policy.shouldThrottle, context: sessionContext)
         }
     }
 
@@ -974,6 +988,10 @@ public struct ContentView: View {
     }
 
     private func endSession(showConnectionsOverlay: Bool = true) {
+        #if os(visionOS)
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
+        #endif
         session.endSession(
             showConnectionsOverlay: showConnectionsOverlay,
             context: sessionContext,

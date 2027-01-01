@@ -220,6 +220,7 @@ public final class KVMDeviceManager {
 
     public func requestOpen(_ device: KVMDevice) {
         didCheckStartupConnection = true
+        disconnectRequest = nil
         openRequest = OpenRequest(device: device)
     }
 
@@ -238,6 +239,7 @@ public final class KVMDeviceManager {
     }
 
     public func requestDisconnect(_ device: KVMDevice? = nil) {
+        didCheckStartupConnection = true
         if let pending = openRequest?.device,
            device.map({ pending.matches(host: $0.host, port: $0.port) }) ?? true {
             openRequest = nil

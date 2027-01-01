@@ -265,13 +265,15 @@ extension KVMDeviceManager {
     }
 
     private static func isUnreachableError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
         let nsError = error as NSError
         guard nsError.domain == NSURLErrorDomain else { return false }
         switch nsError.code {
         case NSURLErrorCannotConnectToHost,
              NSURLErrorTimedOut,
              NSURLErrorNetworkConnectionLost,
-             NSURLErrorCannotFindHost:
+             NSURLErrorCannotFindHost,
+             NSURLErrorCancelled:
             return true
         default:
             return false
@@ -320,7 +322,9 @@ extension KVMDeviceManager {
         ]
 
         for scheme in preferredSchemes {
+            guard !Task.isCancelled else { return .unreachable }
             for path in paths {
+                guard !Task.isCancelled else { return .unreachable }
                 guard let url = URL(string: "\(scheme)://\(host):\(port)/\(path)") else { continue }
                 var request = URLRequest(url: url)
                 request.httpMethod = "GET"
@@ -337,7 +341,7 @@ extension KVMDeviceManager {
                         continue
                     }
                 } catch {
-                    if Self.isUnreachableError(error) {
+                    if Task.isCancelled || Self.isUnreachableError(error) {
                         return .unreachable
                     }
                     continue
@@ -352,6 +356,7 @@ extension KVMDeviceManager {
         let preferredSchemes: [String] = (port == 443 || port == 8443) ? ["https", "http"] : ["http", "https"]
 
         for scheme in preferredSchemes {
+            guard !Task.isCancelled else { return false }
             guard let url = URL(string: "\(scheme)://\(host):\(port)/") else { continue }
             var request = URLRequest(url: url)
             request.httpMethod = "GET"
@@ -365,6 +370,7 @@ extension KVMDeviceManager {
                 var data = Data()
                 data.reserveCapacity(4096)
                 for try await byte in bytes {
+                    guard !Task.isCancelled else { return false }
                     data.append(byte)
                     if data.count >= 4096 { break }
                 }
@@ -374,7 +380,7 @@ extension KVMDeviceManager {
                     return true
                 }
             } catch {
-                if Self.isUnreachableError(error) {
+                if Task.isCancelled || Self.isUnreachableError(error) {
                     return false
                 }
                 continue

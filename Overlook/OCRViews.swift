@@ -8,7 +8,7 @@ struct OCRSelectionOverlay: View {
     let videoSize: CGSize?
 
     var body: some View {
-        let contentRect = videoContentRect(viewSize: viewSize, videoSize: videoSize)
+        let contentRect = InputManager.videoContentRect(viewSize: viewSize, videoSize: videoSize)
 
         ZStack {
             ForEach(regions) { region in
@@ -31,29 +31,6 @@ struct OCRSelectionOverlay: View {
         }
         .frame(width: viewSize.width, height: viewSize.height)
         .allowsHitTesting(false)
-    }
-
-    private func videoContentRect(viewSize: CGSize, videoSize: CGSize?) -> CGRect {
-        guard viewSize.width > 0, viewSize.height > 0 else {
-            return CGRect(origin: .zero, size: viewSize)
-        }
-
-        guard let videoSize, videoSize.width > 0, videoSize.height > 0 else {
-            return CGRect(origin: .zero, size: viewSize)
-        }
-
-        let viewAspect = viewSize.width / viewSize.height
-        let videoAspect = videoSize.width / videoSize.height
-
-        if viewAspect > videoAspect {
-            let contentWidth = viewSize.height * videoAspect
-            let xOffset = (viewSize.width - contentWidth) / 2.0
-            return CGRect(x: xOffset, y: 0, width: contentWidth, height: viewSize.height)
-        } else {
-            let contentHeight = viewSize.width / videoAspect
-            let yOffset = (viewSize.height - contentHeight) / 2.0
-            return CGRect(x: 0, y: yOffset, width: viewSize.width, height: contentHeight)
-        }
     }
 
     private func regionRectInView(_ normalizedVisionRect: CGRect, contentRect: CGRect) -> CGRect {

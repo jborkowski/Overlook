@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct RenameConnectionButton: View {
-    @EnvironmentObject private var manager: KVMDeviceManager
+    @Environment(KVMDeviceManager.self) private var manager
     let device: KVMDevice
     @State private var editing: KVMDevice?
 

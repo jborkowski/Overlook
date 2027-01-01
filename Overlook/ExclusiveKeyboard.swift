@@ -41,10 +41,12 @@ final class ExclusiveKeyboard {
             eventsOfInterest: mask, callback: { _, type, event, context in
                 guard let context else { return Unmanaged.passUnretained(event) }
                 // The only source for this port is on the main run loop.
-                return MainActor.assumeIsolated {
+                nonisolated(unsafe) let event = event
+                let shouldConsume = MainActor.assumeIsolated {
                     let owner = Unmanaged<ExclusiveKeyboard>.fromOpaque(context).takeUnretainedValue()
-                    return owner.consume(type, event) ? nil : Unmanaged.passUnretained(event)
+                    return owner.consume(type, event)
                 }
+                return shouldConsume ? nil : Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else { return false }
         guard let source = CFMachPortCreateRunLoopSource(nil, port, 0) else {
@@ -83,9 +85,8 @@ final class ExclusiveKeyboard {
         tap = nil
     }
 
-    deinit {
-        if let tap { CFMachPortInvalidate(tap) }
-        if let source { CFRunLoopSourceInvalidate(source) }
+    isolated deinit {
+        stop()
     }
 }
 

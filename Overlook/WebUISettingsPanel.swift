@@ -62,9 +62,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 }
 
 struct WebUISettingsPanel: View {
-    @EnvironmentObject var webRTCManager: WebRTCManager
-    @EnvironmentObject var inputManager: InputManager
-    @EnvironmentObject var kvmDeviceManager: KVMDeviceManager
+    @Environment(WebRTCManager.self) var webRTCManager
+    @Environment(InputManager.self) var inputManager
+    @Environment(KVMDeviceManager.self) var kvmDeviceManager
 
     @Binding var isPresented: Bool
     @Binding var page: SettingsPage
@@ -359,6 +359,7 @@ struct WebUISettingsPanel: View {
     }
 
     @ViewBuilder private var keyboardPage: some View {
+        @Bindable var inputManager = inputManager
         Section("Control from this Mac") {
             Toggle("Exclusive keyboard capture", isOn: $inputManager.usesExclusiveKeyboard)
             if inputManager.usesExclusiveKeyboard {
@@ -375,10 +376,10 @@ struct WebUISettingsPanel: View {
         }
         remoteControls {
             Section("Remote keyboard") {
-                Toggle("Keyboard control", isOn: bindingBool(
+                Toggle("Keyboard control", isOn: configBinding(
                     get: { $0.keyboardControl }, set: { $0.keyboardControl = $1 }, defaultValue: true
                 ))
-                Picker("KVM keymap", selection: bindingString(
+                Picker("KVM keymap", selection: configBinding(
                     get: { $0.keymap }, set: { $0.keymap = $1 }, defaultValue: "en-us"
                 )) {
                     ForEach(availableKeymaps(), id: \.self) { Text($0).tag($0) }
@@ -444,10 +445,10 @@ struct WebUISettingsPanel: View {
 
     @ViewBuilder private var mousePage: some View {
         Section("Pointer") {
-            Toggle("Mouse control", isOn: bindingBool(
+            Toggle("Mouse control", isOn: configBinding(
                 get: { $0.mouseControl }, set: { $0.mouseControl = $1 }, defaultValue: true
             ))
-            Picker("Tracking mode", selection: bindingBool(
+            Picker("Tracking mode", selection: configBinding(
                 get: { $0.isAbsoluteMouse }, set: { $0.isAbsoluteMouse = $1 }, defaultValue: true
             )) {
                 Text("Absolute").tag(true)
@@ -457,12 +458,12 @@ struct WebUISettingsPanel: View {
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             integerSetting("Sensitivity", \.relativeSense, 10, 1...60)
             integerSetting("Polling rate", \.mousePolling, 10, 1...60)
-            Toggle("Jiggle mouse", isOn: bindingBool(
+            Toggle("Jiggle mouse", isOn: configBinding(
                 get: { $0.mouseJiggle }, set: { $0.mouseJiggle = $1 }, defaultValue: false
             ))
         }
         Section("Scrolling") {
-            Picker("Reverse scrolling", selection: bindingString(
+            Picker("Reverse scrolling", selection: configBinding(
                 get: { $0.reverseScrolling }, set: { $0.reverseScrolling = $1 }, defaultValue: "STANDARD"
             )) {
                 ForEach(reverseScrollingOptions, id: \.0) { value, label in
@@ -475,9 +476,9 @@ struct WebUISettingsPanel: View {
 
     private func integerSetting(_ title: String, _ path: WritableKeyPath<GLKVMSystemConfig, Int>,
                             _ fallback: Int, _ range: ClosedRange<Int>) -> some View {
-        let value = bindingInt(get: { $0[keyPath: path] },
-                               set: { $0[keyPath: path] = min(range.upperBound, max(range.lowerBound, $1)) },
-                               defaultValue: fallback)
+        let value = configBinding(get: { $0[keyPath: path] },
+                                  set: { $0[keyPath: path] = min(range.upperBound, max(range.lowerBound, $1)) },
+                                  defaultValue: fallback)
         return LabeledContent(title) {
             TextField(title, value: value, formatter: integerFormatter)
                 .labelsHidden().textFieldStyle(.roundedBorder)
@@ -488,7 +489,7 @@ struct WebUISettingsPanel: View {
 
     @ViewBuilder private var videoPage: some View {
         Section("Streaming") {
-            Picker("Processing", selection: bindingString(
+            Picker("Processing", selection: configBinding(
                 get: { $0.videoProcessing },
                 set: { $0.videoProcessing = $1; webRTCManager.setPreferLowLatencyPlayout($1 == "low_latency_first") },
                 defaultValue: "low_latency_first"
@@ -519,12 +520,12 @@ struct WebUISettingsPanel: View {
         }
         if selectedVideoQualityPreset == videoQualityCustomTag { customStream }
         Section("Display") {
-            Picker("Orientation", selection: bindingInt(
+            Picker("Orientation", selection: configBinding(
                 get: { $0.orientation }, set: { $0.orientation = $1 }, defaultValue: 0
             )) {
                 ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
             }
-            Toggle("Show cursor", isOn: bindingBool(
+            Toggle("Show cursor", isOn: configBinding(
                 get: { $0.showCursor }, set: { $0.showCursor = $1 }, defaultValue: true
             ))
             HStack(spacing: 12) {
@@ -654,7 +655,7 @@ struct WebUISettingsPanel: View {
         }
         remoteControls {
             Section("KVM web interface") {
-                Picker("Color mode", selection: bindingString(
+                Picker("Color mode", selection: configBinding(
                     get: { $0.themeMode }, set: { $0.themeMode = $1 }, defaultValue: "0"
                 )) {
                     if let mode = config?.themeMode, !themeOptions.contains(where: { $0.0 == mode }) {
@@ -690,7 +691,7 @@ struct WebUISettingsPanel: View {
 
     private func applyVideoQualityPreset(_ preset: Int) async {
         guard preset != videoQualityCustomTag else { return }
-        guard let client = kvmDeviceManager.glkvmClient else { return }
+        guard kvmDeviceManager.glkvmClient != nil else { return }
 
         var params: [String: String] = [:]
         var streamQuality: Int? = nil
@@ -715,29 +716,9 @@ struct WebUISettingsPanel: View {
             return
         }
 
-        await MainActor.run {
-            isApplyingStreamer = true
-        }
-
-        do {
-            try await client.setStreamerParams(params)
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            let st = try? await client.getStreamerState()
-            await MainActor.run {
-                streamerState = st
-                syncStreamerDraft(from: st)
-            }
-        } catch {
-            await MainActor.run {
-                recordError("Failed to apply quality preset: \(error)")
-            }
-        }
-
-        await MainActor.run {
-            isApplyingStreamer = false
-            if let streamQuality {
-                updateConfig { $0.streamQuality = streamQuality }
-            }
+        _ = await sendStreamerParams(params, errorPrefix: "Failed to apply quality preset")
+        if let streamQuality {
+            updateConfig { $0.streamQuality = streamQuality }
         }
     }
 
@@ -946,36 +927,55 @@ struct WebUISettingsPanel: View {
     }
 
     @MainActor
+    private func clampedStreamerValues(fps: Int, quality: Int, bitrate: Int, gop: Int) -> (fps: Int, quality: Int, bitrate: Int, gop: Int) {
+        (
+            fps: clamp(fps, min: streamerLimits?.desiredFps.min ?? 1, max: streamerLimits?.desiredFps.max ?? 60),
+            quality: clamp(quality, min: 0, max: 100),
+            bitrate: clamp(bitrate, min: streamerLimits?.h264Bitrate.min ?? 100, max: streamerLimits?.h264Bitrate.max ?? 20000),
+            gop: clamp(gop, min: streamerLimits?.h264Gop.min ?? 1, max: streamerLimits?.h264Gop.max ?? 300)
+        )
+    }
+
+    @MainActor
+    private func sendStreamerParams(_ params: [String: String], errorPrefix: String) async -> Bool {
+        guard let client = kvmDeviceManager.glkvmClient else { return false }
+        isApplyingStreamer = true
+        defer { isApplyingStreamer = false }
+
+        do {
+            try await client.setStreamerParams(params)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let st = try? await client.getStreamerState()
+            streamerState = st
+            syncStreamerDraft(from: st)
+            return true
+        } catch {
+            recordError("\(errorPrefix): \(error)")
+            return false
+        }
+    }
+
+    @MainActor
     private func applyStreamerParams() async {
-        guard let client = kvmDeviceManager.glkvmClient else { return }
         guard streamerState != nil else { return }
 
-        isApplyingStreamer = true
-
         let features = streamerFeatures
+        let clamped = clampedStreamerValues(
+            fps: streamerDesiredFps,
+            quality: streamerQuality,
+            bitrate: streamerH264Bitrate,
+            gop: streamerH264Gop
+        )
 
-        let desiredFpsMin = streamerLimits?.desiredFps.min ?? 1
-        let desiredFpsMax = streamerLimits?.desiredFps.max ?? 60
-        let bitrateMin = streamerLimits?.h264Bitrate.min ?? 100
-        let bitrateMax = streamerLimits?.h264Bitrate.max ?? 20000
-        let gopMin = streamerLimits?.h264Gop.min ?? 1
-        let gopMax = streamerLimits?.h264Gop.max ?? 300
-
-        let clampedFps = clamp(streamerDesiredFps, min: desiredFpsMin, max: desiredFpsMax)
-        let clampedQuality = clamp(streamerQuality, min: 0, max: 100)
-        let clampedBitrate = clamp(streamerH264Bitrate, min: bitrateMin, max: bitrateMax)
-        let clampedGop = clamp(streamerH264Gop, min: gopMin, max: gopMax)
-
-        var params: [String: String] = [:]
-        params["desired_fps"] = String(clampedFps)
+        var params: [String: String] = ["desired_fps": String(clamped.fps)]
 
         if features?.quality != false {
-            params["quality"] = String(clampedQuality)
+            params["quality"] = String(clamped.quality)
         }
 
         if features?.h264 != false {
-            params["h264_bitrate"] = String(clampedBitrate)
-            params["h264_gop"] = String(clampedGop)
+            params["h264_bitrate"] = String(clamped.bitrate)
+            params["h264_gop"] = String(clamped.gop)
         }
 
         if features?.zeroDelay != false {
@@ -989,44 +989,24 @@ struct WebUISettingsPanel: View {
             }
         }
 
-        do {
-            try await client.setStreamerParams(params)
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            let st = try? await client.getStreamerState()
-            streamerState = st
-            syncStreamerDraft(from: st)
-            isApplyingStreamer = false
-        } catch {
-            isApplyingStreamer = false
-            recordError("Failed to apply streamer params: \(error)")
-        }
+        _ = await sendStreamerParams(params, errorPrefix: "Failed to apply streamer params")
     }
 
     @MainActor
     private func commitStreamerEditsAndApplyIfNeeded() {
-        let desiredFpsMin = streamerLimits?.desiredFps.min ?? 1
-        let desiredFpsMax = streamerLimits?.desiredFps.max ?? 60
-        let bitrateMin = streamerLimits?.h264Bitrate.min ?? 100
-        let bitrateMax = streamerLimits?.h264Bitrate.max ?? 20000
-        let gopMin = streamerLimits?.h264Gop.min ?? 1
-        let gopMax = streamerLimits?.h264Gop.max ?? 300
-
         let parsedFps = Int(streamerDesiredFpsText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? streamerDesiredFps
         let parsedQuality = Int(streamerQualityText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? streamerQuality
         let parsedBitrate = Int(streamerH264BitrateText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? streamerH264Bitrate
         let parsedGop = Int(streamerH264GopText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? streamerH264Gop
 
-        let nextFps = clamp(parsedFps, min: desiredFpsMin, max: desiredFpsMax)
-        let nextQuality = clamp(parsedQuality, min: 0, max: 100)
-        let nextBitrate = clamp(parsedBitrate, min: bitrateMin, max: bitrateMax)
-        let nextGop = clamp(parsedGop, min: gopMin, max: gopMax)
+        let next = clampedStreamerValues(fps: parsedFps, quality: parsedQuality, bitrate: parsedBitrate, gop: parsedGop)
 
-        let changed = nextFps != streamerDesiredFps || nextQuality != streamerQuality ||
-            nextBitrate != streamerH264Bitrate || nextGop != streamerH264Gop || streamerResolution != initialResolution
-        if nextFps != streamerDesiredFps { streamerDesiredFps = nextFps }
-        if nextQuality != streamerQuality { streamerQuality = nextQuality }
-        if nextBitrate != streamerH264Bitrate { streamerH264Bitrate = nextBitrate }
-        if nextGop != streamerH264Gop { streamerH264Gop = nextGop }
+        let changed = next.fps != streamerDesiredFps || next.quality != streamerQuality ||
+            next.bitrate != streamerH264Bitrate || next.gop != streamerH264Gop || streamerResolution != initialResolution
+        streamerDesiredFps = next.fps
+        streamerQuality = next.quality
+        streamerH264Bitrate = next.bitrate
+        streamerH264Gop = next.gop
 
         streamerDesiredFpsText = String(streamerDesiredFps)
         streamerQualityText = String(streamerQuality)
@@ -1168,39 +1148,11 @@ struct WebUISettingsPanel: View {
         }
     }
 
-    private func bindingString(
-        get: @escaping (GLKVMSystemConfig) -> String,
-        set: @escaping (inout GLKVMSystemConfig, String) -> Void,
-        defaultValue: String
-    ) -> Binding<String> {
-        Binding(
-            get: { config.map(get) ?? defaultValue },
-            set: { newValue in
-                guard config != nil, !isLoading, !isApplying else { return }
-                updateConfig { set(&$0, newValue) }
-            }
-        )
-    }
-
-    private func bindingInt(
-        get: @escaping (GLKVMSystemConfig) -> Int,
-        set: @escaping (inout GLKVMSystemConfig, Int) -> Void,
-        defaultValue: Int
-    ) -> Binding<Int> {
-        Binding(
-            get: { config.map(get) ?? defaultValue },
-            set: { newValue in
-                guard config != nil, !isLoading, !isApplying else { return }
-                updateConfig { set(&$0, newValue) }
-            }
-        )
-    }
-
-    private func bindingBool(
-        get: @escaping (GLKVMSystemConfig) -> Bool,
-        set: @escaping (inout GLKVMSystemConfig, Bool) -> Void,
-        defaultValue: Bool
-    ) -> Binding<Bool> {
+    private func configBinding<Value>(
+        get: @escaping (GLKVMSystemConfig) -> Value,
+        set: @escaping (inout GLKVMSystemConfig, Value) -> Void,
+        defaultValue: Value
+    ) -> Binding<Value> {
         Binding(
             get: { config.map(get) ?? defaultValue },
             set: { newValue in
@@ -1213,7 +1165,7 @@ struct WebUISettingsPanel: View {
 }
 
 private struct RemoteKeyboardShortcutRow: View {
-    @EnvironmentObject var inputManager: InputManager
+    @Environment(InputManager.self) var inputManager
 
     let action: RemoteKeyboardAction
     /// Recording stops when the settings panel is hidden.

@@ -1,29 +1,35 @@
 import Foundation
 import Network
-import Combine
+import Observation
+import OSLog
 import CryptoKit
 import Security
+import Synchronization
+
+private let keychainLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook", category: "keychain")
+private let tlsLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook", category: "tls")
 
 @MainActor
-final class KVMDeviceManager: NSObject, ObservableObject {
-    @Published var availableDevices: [KVMDevice] = []
-    @Published var connectedDevice: KVMDevice?
-    @Published private var connectionAttempt: UUID?
+@Observable
+final class KVMDeviceManager {
+    var availableDevices: [KVMDevice] = []
+    var connectedDevice: KVMDevice?
+    private var connectionAttempt: UUID?
     var isStartingConnection: Bool { connectionAttempt != nil }
-    @Published private(set) var automaticConnectionAddress: String?
-    @Published var glkvmClient: GLKVMClient?
-    @Published var isScanning = false
-    @Published var scanProgress: Double = 0.0
-    @Published var autoScanEnabled: Bool = false
+    private(set) var automaticConnectionAddress: String?
+    var glkvmClient: GLKVMClient?
+    var isScanning = false
+    var scanProgress: Double = 0.0
+    var autoScanEnabled: Bool = false
     /// Credential keys (`host:port`) of devices with a password saved in the Keychain.
-    @Published private(set) var savedPasswordDeviceKeys: Set<String> = []
+    private(set) var savedPasswordDeviceKeys: Set<String> = []
     
-    private var networkMonitor: NWPathMonitor?
-    private var scanTimer: Timer?
-    private var deviceDiscoverySessions: [NWBrowser] = []
+    @ObservationIgnored private var networkMonitor: NWPathMonitor?
+    @ObservationIgnored private var scanTimer: Timer?
+    @ObservationIgnored private var deviceDiscoverySessions: [NWBrowser] = []
 
     // Discovery probes send no credentials, so they accept any certificate and pin nothing.
-    private let probeSession: URLSession = {
+    @ObservationIgnored private let probeSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 2
         config.timeoutIntervalForResource = 3
@@ -32,7 +38,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
     private static let savedDevicesKey = "overlook.saved_devices.v1"
     private static let automaticConnectionKey = "overlook.connectOnLaunch.v1"
-    private var didCheckStartupConnection = false
+    @ObservationIgnored private var didCheckStartupConnection = false
 
     private struct PersistedDevice: Codable, Hashable {
         let host: String
@@ -48,18 +54,17 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         var customName: String?
     }
     
-    private let deviceDefaults: UserDefaults
+    @ObservationIgnored private let deviceDefaults: UserDefaults
 
-    private let credentials: any DeviceCredentialStoring
+    @ObservationIgnored private let credentials: any DeviceCredentialStoring
     /// Tests replace this to answer device requests in memory.
-    private let clientConfiguration: URLSessionConfiguration
+    @ObservationIgnored private let clientConfiguration: URLSessionConfiguration
 
     init(deviceDefaults: UserDefaults, credentials: any DeviceCredentialStoring,
          clientConfiguration: URLSessionConfiguration = .default) {
         self.deviceDefaults = deviceDefaults
         self.credentials = credentials
         self.clientConfiguration = clientConfiguration
-        super.init()
         loadPersistedDevices()
         if let address = deviceDefaults.string(forKey: Self.automaticConnectionKey), !address.isEmpty {
             automaticConnectionAddress = address
@@ -67,7 +72,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         applySingleDeviceDefaultIfNeeded()
     }
 
-    override convenience init() {
+    convenience init() {
         self.init(deviceDefaults: .standard, credentials: DeviceCredentialStore())
         setupNetworkMonitoring()
         migratePlaintextTokens()
@@ -148,122 +153,73 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
     }
     
+    private func discoverBonjourDevices(
+        serviceType: String,
+        queueLabel: String,
+        makeDevice: @escaping @Sendable (NWEndpoint) -> KVMDevice
+    ) async -> [KVMDevice] {
+        let collector = Mutex<[KVMDevice]>([])
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: serviceType, domain: nil), using: .tcp)
+        browser.browseResultsChangedHandler = { results, _ in
+            let discovered = results.map { makeDevice($0.endpoint) }
+            collector.withLock { $0.append(contentsOf: discovered) }
+        }
+        browser.start(queue: DispatchQueue(label: queueLabel))
+        try? await Task.sleep(for: .seconds(5))
+        browser.cancel()
+        return collector.withLock { $0 }
+    }
+
     private func discoverGLiNetDevices() async -> [KVMDevice] {
-        actor DeviceCollector {
-            private var devices: [KVMDevice] = []
-            func add(_ device: KVMDevice) {
-                devices.append(device)
-            }
-            func all() -> [KVMDevice] {
-                devices
-            }
+        await discoverBonjourDevices(serviceType: "_comet._tcp", queueLabel: "com.overlook.glinet") { endpoint in
+            Self.createBonjourDevice(
+                from: endpoint,
+                idPrefix: "glinet",
+                defaultName: "GL.iNet Comet",
+                port: 443,
+                type: .glinetComet,
+                capabilities: [.videoStreaming, .keyboardInput, .mouseInput, .virtualMedia, .powerManagement]
+            )
         }
+    }
 
-        let collector = DeviceCollector()
-        
-        // GL.iNet Comet uses mDNS/Bonjour discovery
-        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_comet._tcp", domain: nil), using: .tcp)
-        
-        return await withCheckedContinuation { continuation in
-            browser.browseResultsChangedHandler = { results, changes in
-                for result in results {
-                    let device = Self.createGLiNetDevice(from: result.endpoint)
-                    Task {
-                        await collector.add(device)
-                    }
-                }
-            }
-            
-            browser.start(queue: DispatchQueue(label: "com.overlook.glinet"))
-            
-            // Stop after 5 seconds
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                Task {
-                    let devices = await collector.all()
-                    browser.cancel()
-                    continuation.resume(returning: devices)
-                }
-            }
-        }
-    }
-    
-    nonisolated private static func createGLiNetDevice(from endpoint: NWEndpoint) -> KVMDevice {
-        var name = "GL.iNet Comet"
-        var host = ""
-        let port = 443
-        
-        if case .service(let serviceName, let type, let domain, _) = endpoint {
-            name = serviceName
-            host = "\(serviceName).\(type).\(domain)"
-        }
-        
-        return KVMDevice(
-            id: "glinet-\(UUID().uuidString)",
-            name: name,
-            host: host,
-            port: port,
-            type: .glinetComet,
-            authToken: "",
-            capabilities: [.videoStreaming, .keyboardInput, .mouseInput, .virtualMedia, .powerManagement]
-        )
-    }
-    
     private func discoverGenericKVMDevices() async -> [KVMDevice] {
-        actor DeviceCollector {
-            private var devices: [KVMDevice] = []
-            func add(_ device: KVMDevice) {
-                devices.append(device)
-            }
-            func all() -> [KVMDevice] {
-                devices
-            }
-        }
-
-        let collector = DeviceCollector()
-        
-        // Generic KVM discovery via mDNS
-        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_kvm._tcp", domain: nil), using: .tcp)
-        
-        return await withCheckedContinuation { continuation in
-            browser.browseResultsChangedHandler = { results, changes in
-                for result in results {
-                    let device = Self.createGenericKVMDevice(from: result.endpoint)
-                    Task {
-                        await collector.add(device)
-                    }
-                }
-            }
-            
-            browser.start(queue: DispatchQueue(label: "com.overlook.generic"))
-            
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                Task {
-                    let devices = await collector.all()
-                    browser.cancel()
-                    continuation.resume(returning: devices)
-                }
-            }
+        await discoverBonjourDevices(serviceType: "_kvm._tcp", queueLabel: "com.overlook.generic") { endpoint in
+            Self.createBonjourDevice(
+                from: endpoint,
+                idPrefix: "generic",
+                defaultName: "Generic KVM",
+                port: 8080,
+                type: .generic,
+                capabilities: [.videoStreaming, .keyboardInput, .mouseInput]
+            )
         }
     }
-    
-    nonisolated private static func createGenericKVMDevice(from endpoint: NWEndpoint) -> KVMDevice {
-        var name = "Generic KVM"
+
+    nonisolated private static func createBonjourDevice(
+        from endpoint: NWEndpoint,
+        idPrefix: String,
+        defaultName: String,
+        port: Int,
+        type: KVMDeviceType,
+        capabilities: Set<KVMCapability>
+    ) -> KVMDevice {
+        var name = defaultName
         var host = ""
-        let port = 8080
-        
-        if case .service(let serviceName, let type, let domain, _) = endpoint {
+
+        if case .service(let serviceName, let serviceType, let domain, _) = endpoint {
             name = serviceName
-            host = "\(serviceName).\(type).\(domain)"
+            host = "\(serviceName).\(serviceType).\(domain)"
         }
-        
+
         return KVMDevice(
-            id: "generic-\(UUID().uuidString)",
+            id: "\(idPrefix)-\(UUID().uuidString)",
             name: name,
             host: host,
             port: port,
-            type: .generic,
+            type: type,
             authToken: "",
-            capabilities: [.videoStreaming, .keyboardInput, .mouseInput]
+            capabilities: capabilities
         )
     }
     
@@ -337,7 +293,8 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                     NI_NUMERICHOST
                 )
                 if result != 0 { continue }
-                let ip = String(cString: hostname)
+                let length = hostname.firstIndex(of: 0) ?? hostname.count
+                let ip = String(decoding: hostname.prefix(length).map { UInt8(bitPattern: $0) }, as: UTF8.self)
 
                 let parts = ip.split(separator: ".")
                 guard parts.count == 4 else { continue }
@@ -916,42 +873,36 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             return false
         }
 
-        final class Flag {
-            var value: Bool = false
-        }
-
         let queue = DispatchQueue(label: "com.overlook.validate")
         let connection = NWConnection(host: NWEndpoint.Host(device.host), port: port, using: .tcp)
+        let finished = Mutex(false)
 
         return await withCheckedContinuation { continuation in
-            let finished = Flag()
-
-            let timeoutWorkItem = DispatchWorkItem {
-                if finished.value { return }
-                finished.value = true
+            @Sendable func finish(_ result: Bool) {
+                let shouldResume = finished.withLock { alreadyFinished in
+                    if alreadyFinished { return false }
+                    alreadyFinished = true
+                    return true
+                }
+                guard shouldResume else { return }
                 connection.stateUpdateHandler = nil
                 connection.cancel()
-                continuation.resume(returning: false)
+                continuation.resume(returning: result)
             }
 
-            queue.asyncAfter(deadline: .now() + 5, execute: timeoutWorkItem)
+            let timeout = Task {
+                try? await Task.sleep(for: .seconds(5))
+                finish(false)
+            }
 
-            connection.stateUpdateHandler = { (state: NWConnection.State) in
+            connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    if finished.value { return }
-                    finished.value = true
-                    timeoutWorkItem.cancel()
-                    connection.stateUpdateHandler = nil
-                    connection.cancel()
-                    continuation.resume(returning: true)
+                    timeout.cancel()
+                    finish(true)
                 case .failed, .cancelled:
-                    if finished.value { return }
-                    finished.value = true
-                    timeoutWorkItem.cancel()
-                    connection.stateUpdateHandler = nil
-                    connection.cancel()
-                    continuation.resume(returning: false)
+                    timeout.cancel()
+                    finish(false)
                 default:
                     break
                 }
@@ -968,7 +919,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         glkvmClient = nil
     }
     
-    deinit {
+    isolated deinit {
         networkMonitor?.cancel()
         scanTimer?.invalidate()
         deviceDiscoverySessions.forEach { $0.cancel() }
@@ -976,7 +927,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 }
 
 // MARK: - KVM Device Model
-struct KVMDevice: Identifiable, Codable {
+struct KVMDevice: Identifiable, Codable, Sendable {
     var id: String
     var name: String
     let host: String
@@ -1096,7 +1047,7 @@ struct ConnectionAudioSettings {
     }
 }
 
-enum KVMDeviceType: String, Codable, CaseIterable {
+enum KVMDeviceType: String, Codable, CaseIterable, Sendable {
     case glinetComet = "glinet_comet"
     case generic = "generic"
     case tailscale = "tailscale"
@@ -1116,7 +1067,7 @@ enum KVMDeviceType: String, Codable, CaseIterable {
     }
 }
 
-enum KVMCapability: String, Codable, CaseIterable {
+enum KVMCapability: String, Codable, CaseIterable, Sendable {
     case videoStreaming = "video_streaming"
     case keyboardInput = "keyboard_input"
     case mouseInput = "mouse_input"
@@ -1339,7 +1290,7 @@ actor DeviceCredentialStore: DeviceCredentialStoring {
     }
 
     private func log(_ operation: String, _ kind: Kind, _ status: OSStatus) {
-        NSLog("[Overlook keychain] %@ %@ failed: %@", kind.rawValue, operation, "\(status)")
+        keychainLogger.error("\(kind.rawValue, privacy: .public) \(operation, privacy: .public) failed: \(status)")
     }
 }
 
@@ -1523,7 +1474,7 @@ final class DeviceTLSDelegate: NSObject, URLSessionDelegate, @unchecked Sendable
         if let expected = DeviceCertificatePins.pin(host: host, port: port, defaults: defaults) ?? _observedFingerprint,
            expected != fingerprint {
             _mismatch = DeviceCertificateMismatch(host: host, port: port, pinnedFingerprint: expected, presentedFingerprint: fingerprint)
-            NSLog("[Overlook tls] certificate of %@:%d changed: pinned %@, presented %@; connection stopped", host, port, expected, fingerprint)
+            tlsLogger.warning("certificate of \(host, privacy: .public):\(port) changed: pinned \(expected, privacy: .public), presented \(fingerprint, privacy: .public); connection stopped")
             return false
         }
 

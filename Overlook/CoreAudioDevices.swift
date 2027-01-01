@@ -21,10 +21,12 @@ enum CoreAudioDevices {
         var status = AudioObjectGetPropertyDataSize(objectID, &address, 0, nil, &dataSize)
         guard status == noErr, dataSize > 0 else { return nil }
 
-        var cfString: CFString?
-        status = AudioObjectGetPropertyData(objectID, &address, 0, nil, &dataSize, &cfString)
-        guard status == noErr else { return nil }
-        return cfString as String?
+        var cfString: Unmanaged<CFString>?
+        status = withUnsafeMutablePointer(to: &cfString) { pointer in
+            AudioObjectGetPropertyData(objectID, &address, 0, nil, &dataSize, pointer)
+        }
+        guard status == noErr, let cfString else { return nil }
+        return cfString.takeRetainedValue() as String
     }
 
     private static func deviceHasStreamConfiguration(deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> Bool {

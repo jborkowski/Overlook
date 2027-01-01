@@ -1,9 +1,10 @@
-import Combine
 import Foundation
+import Observation
 
 /// Keeps a single retry loop for the authenticated viewer session.
 @MainActor
-final class SessionRecovery: ObservableObject {
+@Observable
+final class SessionRecovery {
     struct Signal: Equatable {
         let session: ObjectIdentifier?
         let healthy: Bool
@@ -25,12 +26,12 @@ final class SessionRecovery: ObservableObject {
 
     enum Result { case retry, negotiating, attention(String) }
     typealias Sleep = @MainActor (Int) async throws -> Void
-    private let sleep: Sleep
-    private var worker: Task<Void, Never>?
-    private var session: ObjectIdentifier?
-    private var armed = false
-    private var healthy = false
-    @Published private(set) var phase: Phase = .idle
+    @ObservationIgnored private let sleep: Sleep
+    @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var session: ObjectIdentifier?
+    @ObservationIgnored private var armed = false
+    @ObservationIgnored private var healthy = false
+    private(set) var phase: Phase = .idle
 
     init(sleep: @escaping Sleep = { try await Task.sleep(for: .seconds($0)) }) {
         self.sleep = sleep

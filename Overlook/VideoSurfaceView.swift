@@ -8,9 +8,9 @@ import WebRTC
 #endif
 
 struct VideoSurfaceView: View {
-    @EnvironmentObject var webRTCManager: WebRTCManager
-    @EnvironmentObject var inputManager: InputManager
-    @EnvironmentObject var ocrManager: OCRManager
+    @Environment(WebRTCManager.self) var webRTCManager
+    @Environment(InputManager.self) var inputManager
+    @Environment(OCRManager.self) var ocrManager
 
     @Binding var isOCRModeEnabled: Bool
     @Binding var selectedText: String
@@ -221,35 +221,37 @@ struct VideoSurfaceView: View {
         }
     }
 
+    private func indicatorCapsule(_ label: some View) -> some View {
+        label
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.regularMaterial, in: Capsule())
+    }
+
     @ViewBuilder
     private var keyboardCaptureIndicator: some View {
         if inputManager.hasExclusiveControl {
             CaptureFrame()
-            Button {
-                inputManager.releaseExclusiveControl()
-            } label: {
-                Label("Release  \(inputManager.releaseKey.label)", systemImage: "keyboard.chevron.compact.down")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Release control with \(inputManager.releaseKey.keyNames)")
-            .help("Return the keyboard and mouse to this Mac (\(inputManager.releaseKey.keyNames))")
-            .padding(10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        } else {
-            Label("Click video to control · \(inputManager.releaseKey.label) to release", systemImage: "keyboard")
-                .accessibilityLabel("Click the video to take control. Press \(inputManager.releaseKey.keyNames) to return to this Mac.")
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.regularMaterial, in: Capsule())
-                .padding(10)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .allowsHitTesting(false)
         }
+        Group {
+            if inputManager.hasExclusiveControl {
+                Button {
+                    inputManager.releaseExclusiveControl()
+                } label: {
+                    indicatorCapsule(Label("Release  \(inputManager.releaseKey.label)", systemImage: "keyboard.chevron.compact.down"))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Release control with \(inputManager.releaseKey.keyNames)")
+                .help("Return the keyboard and mouse to this Mac (\(inputManager.releaseKey.keyNames))")
+            } else {
+                indicatorCapsule(Label("Click video to control · \(inputManager.releaseKey.label) to release", systemImage: "keyboard"))
+                    .accessibilityLabel("Click the video to take control. Press \(inputManager.releaseKey.keyNames) to return to this Mac.")
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
 
     private func setOCRMode(_ enabled: Bool) {
@@ -477,46 +479,34 @@ final class TrackingContainerView: NSView {
             return
         }
         super.mouseDown(with: event)
-        let p = convert(event.locationInWindow, from: nil)
-        let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
-        onMouseButton?(.left, true, flipped)
+        emitMouseButton(.left, isDown: true, with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
         super.mouseUp(with: event)
-        let p = convert(event.locationInWindow, from: nil)
-        let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
-        onMouseButton?(.left, false, flipped)
+        emitMouseButton(.left, isDown: false, with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {
         super.rightMouseDown(with: event)
-        let p = convert(event.locationInWindow, from: nil)
-        let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
-        onMouseButton?(.right, true, flipped)
+        emitMouseButton(.right, isDown: true, with: event)
     }
 
     override func rightMouseUp(with event: NSEvent) {
         super.rightMouseUp(with: event)
-        let p = convert(event.locationInWindow, from: nil)
-        let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
-        onMouseButton?(.right, false, flipped)
+        emitMouseButton(.right, isDown: false, with: event)
     }
 
     override func otherMouseDown(with event: NSEvent) {
         super.otherMouseDown(with: event)
         guard event.buttonNumber == 2 else { return }
-        let p = convert(event.locationInWindow, from: nil)
-        let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
-        onMouseButton?(.middle, true, flipped)
+        emitMouseButton(.middle, isDown: true, with: event)
     }
 
     override func otherMouseUp(with event: NSEvent) {
         super.otherMouseUp(with: event)
         guard event.buttonNumber == 2 else { return }
-        let p = convert(event.locationInWindow, from: nil)
-        let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
-        onMouseButton?(.middle, false, flipped)
+        emitMouseButton(.middle, isDown: false, with: event)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -549,11 +539,18 @@ final class TrackingContainerView: NSView {
         }
     }
 
-    private func emitMouseMove(with event: NSEvent) {
+    private func flippedPoint(from event: NSEvent) -> CGPoint {
         let p = convert(event.locationInWindow, from: nil)
-        let flipped = CGPoint(x: p.x, y: bounds.height - p.y)
+        return CGPoint(x: p.x, y: bounds.height - p.y)
+    }
+
+    private func emitMouseButton(_ button: MouseButton, isDown: Bool, with event: NSEvent) {
+        onMouseButton?(button, isDown, flippedPoint(from: event))
+    }
+
+    private func emitMouseMove(with event: NSEvent) {
         let delta = CGSize(width: event.deltaX, height: -event.deltaY)
-        onMouseMove?(flipped, delta)
+        onMouseMove?(flippedPoint(from: event), delta)
     }
 }
 #endif

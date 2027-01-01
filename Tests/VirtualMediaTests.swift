@@ -2,18 +2,18 @@ import Foundation
 
 // Every request stays in this process. No device, saved session or user files are used.
 final class MediaFixture: URLProtocol {
-    static var requests: [URLRequest] = []
-    static var files = ["Guide.pdf": 12, "Debian.iso": 806_451_200, "Notes + café.txt": 4]
-    static var usb = false
-    static var cd = false
-    static var selected = ""
-    static var busy = false
-    static var reject = false
-    static var incomplete = false
-    static var disconnectAfterRead: (() -> Void)?
-    static var free = 4_100_000_000
-    static var ready = true
-    static var volume = "demo"
+    nonisolated(unsafe) static var requests: [URLRequest] = []
+    nonisolated(unsafe) static var files = ["Guide.pdf": 12, "Debian.iso": 806_451_200, "Notes + café.txt": 4]
+    nonisolated(unsafe) static var usb = false
+    nonisolated(unsafe) static var cd = false
+    nonisolated(unsafe) static var selected = ""
+    nonisolated(unsafe) static var busy = false
+    nonisolated(unsafe) static var reject = false
+    nonisolated(unsafe) static var incomplete = false
+    nonisolated(unsafe) static var disconnectAfterRead: (() -> Void)?
+    nonisolated(unsafe) static var free = 4_100_000_000
+    nonisolated(unsafe) static var ready = true
+    nonisolated(unsafe) static var volume = "demo"
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

@@ -1,5 +1,5 @@
 import AppKit
-import Combine
+import Observation
 import SwiftUI
 
 /// One entry of Window → Window Size.
@@ -36,21 +36,36 @@ struct WindowSizePreset: Identifiable, Equatable {
 /// resolution, the window size, the window's display (backing scale, visible frame) and
 /// full screen. The menu is unavailable without a video size and while in full screen.
 @MainActor
-final class WindowSizeController: ObservableObject {
-    @Published private(set) var presets: [WindowSizePreset] = []
+@Observable
+final class WindowSizeController {
+    private(set) var presets: [WindowSizePreset] = []
 
     var isAvailable: Bool {
         !presets.isEmpty
     }
 
-    private weak var window: NSWindow?
-    private var videoSize: CGSize?
-    private var observers: Set<AnyCancellable> = []
+    @ObservationIgnored private weak var window: NSWindow?
+    @ObservationIgnored private var videoSize: CGSize?
+    @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
+    @ObservationIgnored private var kvoObservations: [NSKeyValueObservation] = []
+
+    isolated deinit {
+        removeObservers()
+    }
+
+    private func removeObservers() {
+        let center = NotificationCenter.default
+        for token in notificationTokens {
+            center.removeObserver(token)
+        }
+        notificationTokens.removeAll()
+        kvoObservations.removeAll()
+    }
 
     func attach(to window: NSWindow?) {
         guard window !== self.window else { return }
         self.window = window
-        observers.removeAll()
+        removeObservers()
 
         if let window {
             let center = NotificationCenter.default
@@ -64,29 +79,26 @@ final class WindowSizeController: ObservableObject {
                 NSWindow.didExitFullScreenNotification,
             ]
             for name in refreshingNotifications {
-                center.publisher(for: name, object: window)
-                    .sink { [weak self] _ in self?.refresh() }
-                    .store(in: &observers)
+                notificationTokens.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refresh() }
+                })
             }
 
             // Chrome and minimum size changes alter the presets without resizing the window.
-            window.publisher(for: \.styleMask)
-                .sink { [weak self] _ in self?.refresh() }
-                .store(in: &observers)
-            window.publisher(for: \.titlebarAppearsTransparent)
-                .sink { [weak self] _ in self?.refresh() }
-                .store(in: &observers)
-            window.publisher(for: \.minSize)
-                .sink { [weak self] _ in self?.refresh() }
-                .store(in: &observers)
-            window.publisher(for: \.contentMinSize)
-                .sink { [weak self] _ in self?.refresh() }
-                .store(in: &observers)
+            func observe<Value>(_ keyPath: KeyPath<NSWindow, Value>) {
+                kvoObservations.append(window.observe(keyPath, options: [.new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.refresh() }
+                })
+            }
+            observe(\.styleMask)
+            observe(\.titlebarAppearsTransparent)
+            observe(\.minSize)
+            observe(\.contentMinSize)
 
             // Display arrangement, resolution or Dock/menu bar changes alter the visible frame.
-            center.publisher(for: NSApplication.didChangeScreenParametersNotification)
-                .sink { [weak self] _ in self?.refresh() }
-                .store(in: &observers)
+            notificationTokens.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            })
         }
 
         refresh()
@@ -199,21 +211,27 @@ final class WindowSizeController: ObservableObject {
     }
 }
 
-/// Attaches a `WindowSizeController` to the window that hosts this view.
-struct WindowSizeControllerAttacher: NSViewRepresentable {
-    let controller: WindowSizeController
+/// Observes the `NSWindow` that hosts this view and reports changes via `onChange`.
+struct WindowObserver: NSViewRepresentable {
+    var reportInitial: Bool = false
+    let onChange: (NSWindow?) -> Void
 
     func makeNSView(context: Context) -> NSView {
-        let view = WindowChangeObservingView(frame: .zero)
-        view.onWindowChange = { [weak controller] window in
-            controller?.attach(to: window)
-        }
+        let view = ObservingView(frame: .zero)
+        view.onWindowChange = onChange
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let view = nsView as? ObservingView {
+            view.onWindowChange = onChange
+        }
+        if reportInitial {
+            onChange(nsView.window)
+        }
+    }
 
-    private final class WindowChangeObservingView: NSView {
+    private final class ObservingView: NSView {
         var onWindowChange: ((NSWindow?) -> Void)?
 
         override func viewDidMoveToWindow() {
@@ -223,8 +241,19 @@ struct WindowSizeControllerAttacher: NSViewRepresentable {
     }
 }
 
+/// Attaches a `WindowSizeController` to the window that hosts this view.
+struct WindowSizeControllerAttacher: View {
+    let controller: WindowSizeController
+
+    var body: some View {
+        WindowObserver { [weak controller] window in
+            controller?.attach(to: window)
+        }
+    }
+}
+
 struct WindowSizeCommands: Commands {
-    @FocusedObject private var controller: WindowSizeController?
+    @FocusedValue(WindowSizeController.self) private var controller: WindowSizeController?
 
     var body: some Commands {
         CommandGroup(after: .windowSize) {

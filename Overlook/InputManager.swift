@@ -1,7 +1,7 @@
 import Foundation
 import Cocoa
 import CoreGraphics
-import Combine
+import Observation
 import SwiftUI
 
 extension Notification.Name {
@@ -10,29 +10,30 @@ extension Notification.Name {
     static let overlookToggleCleanView = Notification.Name("overlook.toggleCleanView")
 }
 
+@Observable
 @MainActor
-class InputManager: ObservableObject {
-    private var webRTCManager: WebRTCManager?
-    private var glkvmClient: GLKVMClient?
-    private var glkvmWebSocketClient: GLKVMClient.WebSocketClient?
-    private var glkvmWebSocketWatchTask: Task<Void, Never>?
-    private var keyEventMonitor: Any?
-    private var mouseEventMonitor: Any?
-    @Published private var exclusiveKeyboard: ExclusiveKeyboard?
-    @Published var keyboardCaptureError: String?
-    @Published var usesExclusiveKeyboard = UserDefaults.standard.object(forKey: "overlook.exclusiveKeyboard") as? Bool ?? true {
+class InputManager {
+    @ObservationIgnored private var webRTCManager: WebRTCManager?
+    @ObservationIgnored private var glkvmClient: GLKVMClient?
+    @ObservationIgnored private var glkvmWebSocketClient: GLKVMClient.WebSocketClient?
+    @ObservationIgnored private var glkvmWebSocketWatchTask: Task<Void, Never>?
+    @ObservationIgnored private var keyEventMonitor: Any?
+    @ObservationIgnored private var mouseEventMonitor: Any?
+    private var exclusiveKeyboard: ExclusiveKeyboard?
+    var keyboardCaptureError: String?
+    var usesExclusiveKeyboard = UserDefaults.standard.object(forKey: "overlook.exclusiveKeyboard") as? Bool ?? true {
         didSet {
             stopFullInputCapture()
             UserDefaults.standard.set(usesExclusiveKeyboard, forKey: "overlook.exclusiveKeyboard")
         }
     }
-    @Published var releaseKey = KeyboardRelease.selected(in: .standard) {
+    var releaseKey = KeyboardRelease.selected(in: .standard) {
         didSet { UserDefaults.standard.set(releaseKey.rawValue, forKey: KeyboardRelease.preferenceKey) }
     }
     var hasExclusiveControl: Bool { exclusiveKeyboard != nil }
 
-    private var isCapturing = false
-    private var mouseModeRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var isCapturing = false
+    @ObservationIgnored private var mouseModeRefreshTask: Task<Void, Never>?
 
     private struct PendingAbsoluteMouseMove {
         let toX: Int
@@ -44,97 +45,120 @@ class InputManager: ObservableObject {
         var deltaY: Int
     }
 
-    private var pendingAbsoluteMouseMove: PendingAbsoluteMouseMove?
-    private var pendingRelativeMouseMove: PendingRelativeMouseMove?
-    private var mouseMoveSenderTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingAbsoluteMouseMove: PendingAbsoluteMouseMove?
+    @ObservationIgnored private var pendingRelativeMouseMove: PendingRelativeMouseMove?
+    @ObservationIgnored private var mouseMoveSenderTask: Task<Void, Never>?
     private static let mouseMoveSendIntervalNs: UInt64 = 8_333_333
 
-    private var pendingCommandKeyCode: UInt16?
-    private var activeCommandKeyCode: UInt16?
-    private var commandKeySentToRemote: Bool = false
-    private var suppressedKeyUps: Set<UInt16> = []
+    @ObservationIgnored private var pendingCommandKeyCode: UInt16?
+    @ObservationIgnored private var activeCommandKeyCode: UInt16?
+    @ObservationIgnored private var commandKeySentToRemote: Bool = false
+    @ObservationIgnored private var suppressedKeyUps: Set<UInt16> = []
 
     // Keys (in press order) and mouse buttons (with their press position) whose press has
     // been sent to the remote and whose release has not. Used to release them when input
     // can no longer reach us, e.g. on focus loss, capture stop or disconnect.
-    private var heldKeyCodes: [UInt16] = []
-    private var lastHIDTransition: Task<Void, Never>?
-    private var heldMouseButtons: [MouseButton: CGPoint] = [:]
-    private var heldInputReleaseCancellables: Set<AnyCancellable> = []
-    private var webRTCConnectionCancellable: AnyCancellable?
+    @ObservationIgnored private var heldKeyCodes: [UInt16] = []
+    @ObservationIgnored private var lastHIDTransition: Task<Void, Never>?
+    @ObservationIgnored private var heldMouseButtons: [MouseButton: CGPoint] = [:]
+    @ObservationIgnored private var notificationObservers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+    @ObservationIgnored private var webRTCWatchToken: UUID?
+    @ObservationIgnored private var webRTCWasStreamReady = false
 
     /// Keyboard layout for typing pasted text on the remote; `nil` uses the device's keymap.
-    private var pasteKeymap: String?
-    private var pasteTask: Task<Void, Never>?
+    @ObservationIgnored private var pasteKeymap: String?
+    @ObservationIgnored private var pasteTask: Task<Void, Never>?
     var isPasteInProgress: Bool { pasteTask != nil }
-    private var clipboardCapture = ClipboardShortcutCapture()
-    private var shortcutConnection: String?
+    @ObservationIgnored private var clipboardCapture = ClipboardShortcutCapture()
+    @ObservationIgnored private var shortcutConnection: String?
     /// The device answers a print request only after typing it (about 80 characters per second)
     /// and cancels typing if the request times out, so long pastes are sent in chunks.
     private static let pasteChunkLength = 500
     
     /// Set when the device WebSocket closed on its own, e.g. because kvmd restarted. Keyboard and
     /// mouse input cannot reach the device until the socket is rebuilt.
-    @Published private(set) var isGLKVMWebSocketLost = false
-    @Published var isKeyboardCaptureEnabled = false
+    private(set) var isGLKVMWebSocketLost = false
+    var isKeyboardCaptureEnabled = false
     /// View-only gate: while set, keyboard and mouse capture cannot start, so no input
     /// reaches the remote, whichever path tries to start capture.
-    @Published private(set) var isViewOnly = false
-    @Published var isMouseCaptureEnabled = false
+    private(set) var isViewOnly = false
+    var isMouseCaptureEnabled = false
     /// Set once when a paste could not be delivered. The paste is never retried automatically.
-    @Published var pasteErrorMessage: String?
+    var pasteErrorMessage: String?
     /// Progress of the running paste, `nil` when none is running.
-    @Published private(set) var pasteProgress: PasteProgress?
+    private(set) var pasteProgress: PasteProgress?
 
     struct PasteProgress: Equatable {
         let typedCharacters: Int
         let totalCharacters: Int
     }
-    @Published private(set) var remoteKeyboardShortcuts = RemoteKeyboardShortcuts.load()
+    private(set) var remoteKeyboardShortcuts = RemoteKeyboardShortcuts.load()
 
     enum TransportMode: String, CaseIterable {
         case webRTC
         case glkvmWebSocket
     }
 
-    @Published var transportMode: TransportMode = .glkvmWebSocket
-    @Published private(set) var isGLKVMAbsoluteMouseMode = true
+    var transportMode: TransportMode = .glkvmWebSocket
+    private(set) var isGLKVMAbsoluteMouseMode = true
     
     init() {
         // Key and button releases that happen while another window or app is focused never
         // reach Overlook, so release everything still held on the remote when focus leaves.
-        NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)
-            .merge(with: NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification))
-            .merge(with: NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification))
-            .merge(with: NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification))
-            .sink { [weak self] _ in
+        let releaseNotifications: [Notification.Name] = [
+            NSWindow.didResignKeyNotification,
+            NSApplication.willResignActiveNotification,
+            NSApplication.willTerminateNotification,
+            NSMenu.didBeginTrackingNotification,
+        ]
+        for name in releaseNotifications {
+            let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     _ = self?.releaseHeldInput()
                 }
             }
-            .store(in: &heldInputReleaseCancellables)
+            notificationObservers.append((NotificationCenter.default, token))
+        }
 
         let workspace = NSWorkspace.shared.notificationCenter
-        workspace.publisher(for: NSWorkspace.willSleepNotification)
-            .merge(with: workspace.publisher(for: NSWorkspace.sessionDidResignActiveNotification))
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.releaseExclusiveControl() }
-            .store(in: &heldInputReleaseCancellables)
+        let sleepNotifications: [Notification.Name] = [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ]
+        for name in sleepNotifications {
+            let token = workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.releaseExclusiveControl()
+                }
+            }
+            notificationObservers.append((workspace, token))
+        }
     }
 
     func setup(with webRTCManager: WebRTCManager) {
         self.webRTCManager = webRTCManager
         // A lost or restarted stream may swallow releases (the video view is torn down).
-        webRTCConnectionCancellable = webRTCManager.$isConnected
-            .combineLatest(webRTCManager.$isStreamStalled)
-            .map { connected, stalled in connected && !stalled }
-            .removeDuplicates()
-            .filter { !$0 }
-            .sink { [weak self] _ in
-                MainActor.assumeIsolated {
-                    _ = self?.releaseHeldInput(preservingPaste: true)
-                }
+        let token = UUID()
+        webRTCWatchToken = token
+        webRTCWasStreamReady = webRTCManager.isConnected && !webRTCManager.isStreamStalled
+        observeWebRTCConnection(webRTCManager, token: token)
+    }
+
+    private func observeWebRTCConnection(_ webRTCManager: WebRTCManager, token: UUID) {
+        let isReady = withObservationTracking {
+            let connected = webRTCManager.isConnected
+            let stalled = webRTCManager.isStreamStalled
+            return connected && !stalled
+        } onChange: { [weak self, weak webRTCManager] in
+            Task { @MainActor in
+                guard let self, let webRTCManager, self.webRTCWatchToken == token else { return }
+                self.observeWebRTCConnection(webRTCManager, token: token)
             }
+        }
+        if webRTCWasStreamReady && !isReady {
+            releaseHeldInput(preservingPaste: true)
+        }
+        webRTCWasStreamReady = isReady
     }
 
     func setGLKVMClient(_ client: GLKVMClient?) {
@@ -1020,6 +1044,10 @@ class InputManager: ObservableObject {
         return next
     }
 
+    private func sendWebRTCInput(type: String, data: [String: JSONValue]) {
+        webRTCManager?.sendInputEvent(InputEvent(type: type, data: data))
+    }
+
     private func sendKeyEvent(_ event: KeyEvent, tracked: Bool = true) {
         if tracked, !trackKey(event.keyCode, isDown: event.isKeyDown) {
             return
@@ -1034,17 +1062,12 @@ class InputManager: ObservableObject {
             return
         }
 
-        let inputEvent = InputEvent(
-            type: "keyboard",
-            data: [
-                "keyCode": .int(Int(event.keyCode)),
-                "isKeyDown": .bool(event.isKeyDown),
-                "modifiers": .int(Int(event.modifiers.rawValue)),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
+        sendWebRTCInput(type: "keyboard", data: [
+            "keyCode": .int(Int(event.keyCode)),
+            "isKeyDown": .bool(event.isKeyDown),
+            "modifiers": .int(Int(event.modifiers.rawValue)),
+            "timestamp": .double(event.timestamp),
+        ])
     }
     
     private func sendMouseButtonEvent(_ event: MouseButtonEvent, tracked: Bool = true) {
@@ -1075,18 +1098,13 @@ class InputManager: ObservableObject {
             return
         }
 
-        let inputEvent = InputEvent(
-            type: "mouse-button",
-            data: [
-                "button": .int(event.button.rawValue),
-                "isDown": .bool(event.isDown),
-                "x": .double(event.position.x),
-                "y": .double(event.position.y),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
+        sendWebRTCInput(type: "mouse-button", data: [
+            "button": .int(event.button.rawValue),
+            "isDown": .bool(event.isDown),
+            "x": .double(event.position.x),
+            "y": .double(event.position.y),
+            "timestamp": .double(event.timestamp),
+        ])
     }
     
     private func sendMouseMoveEvent(_ event: MouseMoveEvent) {
@@ -1110,16 +1128,11 @@ class InputManager: ObservableObject {
             return
         }
 
-        let inputEvent = InputEvent(
-            type: "mouse-move",
-            data: [
-                "x": .double(event.position.x),
-                "y": .double(event.position.y),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
+        sendWebRTCInput(type: "mouse-move", data: [
+            "x": .double(event.position.x),
+            "y": .double(event.position.y),
+            "timestamp": .double(event.timestamp),
+        ])
     }
     
     private func sendMouseScrollEvent(_ event: MouseScrollEvent) {
@@ -1132,16 +1145,11 @@ class InputManager: ObservableObject {
             return
         }
 
-        let inputEvent = InputEvent(
-            type: "mouse-scroll",
-            data: [
-                "deltaX": .double(event.deltaX),
-                "deltaY": .double(event.deltaY),
-                "timestamp": .double(event.timestamp)
-            ]
-        )
-        
-        webRTCManager?.sendInputEvent(inputEvent)
+        sendWebRTCInput(type: "mouse-scroll", data: [
+            "deltaX": .double(event.deltaX),
+            "deltaY": .double(event.deltaY),
+            "timestamp": .double(event.timestamp),
+        ])
     }
     
     func sendKeyCombination(_ keys: [UInt16], modifiers: NSEvent.ModifierFlags) {
@@ -1238,7 +1246,13 @@ class InputManager: ObservableObject {
         }
     }
     
-    deinit {
+    isolated deinit {
+        for (center, token) in notificationObservers {
+            center.removeObserver(token)
+        }
+        notificationObservers.removeAll()
+        webRTCWatchToken = nil
+
         if let monitor = keyEventMonitor {
             NSEvent.removeMonitor(monitor)
             keyEventMonitor = nil
@@ -1311,31 +1325,32 @@ class InputManager: ObservableObject {
         return (Int(signedX.rounded()), Int(signedY.rounded()))
     }
 
-    func normalizePointInViewToVideo(pointInView: CGPoint, viewSize: CGSize, videoSize: CGSize?) -> CGPoint {
-        guard viewSize.width > 0, viewSize.height > 0 else {
-            return .zero
-        }
-
-        guard let videoSize, videoSize.width > 0, videoSize.height > 0 else {
-            let clampedX = max(0, min(1, pointInView.x / viewSize.width))
-            let clampedY = max(0, min(1, pointInView.y / viewSize.height))
-            return CGPoint(x: clampedX, y: clampedY)
+    nonisolated static func videoContentRect(viewSize: CGSize, videoSize: CGSize?) -> CGRect {
+        guard viewSize.width > 0, viewSize.height > 0,
+              let videoSize, videoSize.width > 0, videoSize.height > 0 else {
+            return CGRect(origin: .zero, size: viewSize)
         }
 
         let viewAspect = viewSize.width / viewSize.height
         let videoAspect = videoSize.width / videoSize.height
 
-        var contentRect = CGRect(origin: .zero, size: viewSize)
-
         if viewAspect > videoAspect {
             let contentWidth = viewSize.height * videoAspect
             let xOffset = (viewSize.width - contentWidth) / 2.0
-            contentRect = CGRect(x: xOffset, y: 0, width: contentWidth, height: viewSize.height)
+            return CGRect(x: xOffset, y: 0, width: contentWidth, height: viewSize.height)
         } else {
             let contentHeight = viewSize.width / videoAspect
             let yOffset = (viewSize.height - contentHeight) / 2.0
-            contentRect = CGRect(x: 0, y: yOffset, width: viewSize.width, height: contentHeight)
+            return CGRect(x: 0, y: yOffset, width: viewSize.width, height: contentHeight)
         }
+    }
+
+    nonisolated static func normalizePointInViewToVideo(pointInView: CGPoint, viewSize: CGSize, videoSize: CGSize?) -> CGPoint {
+        guard viewSize.width > 0, viewSize.height > 0 else {
+            return .zero
+        }
+
+        let contentRect = videoContentRect(viewSize: viewSize, videoSize: videoSize)
 
         let clampedX = max(contentRect.minX, min(contentRect.maxX, pointInView.x))
         let clampedY = max(contentRect.minY, min(contentRect.maxY, pointInView.y))
@@ -1344,6 +1359,10 @@ class InputManager: ObservableObject {
         let normalizedY = (clampedY - contentRect.minY) / contentRect.height
 
         return CGPoint(x: max(0, min(1, normalizedX)), y: max(0, min(1, normalizedY)))
+    }
+
+    func normalizePointInViewToVideo(pointInView: CGPoint, viewSize: CGSize, videoSize: CGSize?) -> CGPoint {
+        Self.normalizePointInViewToVideo(pointInView: pointInView, viewSize: viewSize, videoSize: videoSize)
     }
 
     private func glkvmMouseButtonName(_ button: MouseButton) -> String? {

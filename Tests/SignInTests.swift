@@ -7,9 +7,9 @@ private final class SimulatedLogin: URLProtocol {
         case http(Int, String)
         case failure(URLError.Code)
     }
-    static var status = Reply.http(200, "")
-    static var acceptsLogin = false
-    static var sentPasswords: [String] = []
+    nonisolated(unsafe) static var status = Reply.http(200, "")
+    nonisolated(unsafe) static var acceptsLogin = false
+    nonisolated(unsafe) static var sentPasswords: [String] = []
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

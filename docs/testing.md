@@ -28,7 +28,7 @@ Paste the following into Bash. Each test executable prints its result and exits 
   check() {
     local name="$1"
     shift
-    xcrun swiftc "$@" "Tests/${name}Tests.swift" -o "$out/$name"
+    xcrun swiftc -swift-version 6 "$@" "Tests/${name}Tests.swift" -o "$out/$name"
     "$out/$name"
   }
 
@@ -60,7 +60,7 @@ After the Debug build above, run the session suite again with the pinned WebRTC 
   framework="$PWD/.build/Development/Build/Products/Debug"
   xcrun clang -fobjc-arc -fmodules -Wno-deprecated-declarations -F "$framework" \
     -c Overlook/WebRTCFactoryBuilder.m -o "$out/builder.o"
-  xcrun swiftc -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
+  xcrun swiftc -swift-version 6 -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
     -Xcc -Wno-deprecated-declarations -import-objc-header Overlook/Overlook-Bridging-Header.h \
     Overlook/{ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift \
     Overlook/{CoreAudioDevices,WebRTCAudioDevice,WebRTCManager,ExclusiveKeyboard,InputManager}.swift \

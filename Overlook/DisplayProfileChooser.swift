@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct DisplayProfileChooser: View {
-    @ObservedObject var editor: DisplayProfileEditor
+    @Bindable var editor: DisplayProfileEditor
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

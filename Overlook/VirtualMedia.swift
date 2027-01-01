@@ -1,5 +1,5 @@
 import Foundation
-import Combine
+import Observation
 
 private extension JSONValue {
     var map: GLKVMJSONObject? { if case let .object(v) = self { return v }; return nil }
@@ -114,20 +114,21 @@ enum MediaAction: Equatable {
 }
 
 @MainActor
-final class MediaLibrary: ObservableObject, Identifiable {
+@Observable
+final class MediaLibrary: Identifiable {
     let id = UUID()
     let target: String
-    private let client: GLKVMClient
-    private let isCurrent: () -> Bool
-    @Published private(set) var snapshot: MediaSnapshot?
-    @Published private(set) var activity: String?
-    @Published private(set) var fraction: Double?
-    @Published private(set) var transferring = false
-    @Published private(set) var error: String?
-    @Published private(set) var notice: String?
-    private var job: Task<Void, Never>?
-    private var transferID: UUID?
-    private var closed = false
+    @ObservationIgnored private let client: GLKVMClient
+    @ObservationIgnored private let isCurrent: () -> Bool
+    private(set) var snapshot: MediaSnapshot?
+    private(set) var activity: String?
+    private(set) var fraction: Double?
+    private(set) var transferring = false
+    private(set) var error: String?
+    private(set) var notice: String?
+    @ObservationIgnored private var job: Task<Void, Never>?
+    @ObservationIgnored private var transferID: UUID?
+    @ObservationIgnored private var closed = false
     var active: Bool { !closed && isCurrent() }
     var working: Bool { activity != nil }
     var canManage: Bool { active && !working && snapshot?.canManage == true }

@@ -2,162 +2,151 @@ import Foundation
 import Vision
 import CoreImage
 import AppKit
-import Combine
+import Observation
 
+@Observable
 @MainActor
-class OCRManager: ObservableObject {
-    @Published var isProcessing = false
-    @Published var lastRecognizedText = ""
-    @Published var recognizedRegions: [TextRegion] = []
-    
-    nonisolated private let ciContext = CIContext()
-    nonisolated(unsafe) private var textRecognitionRequest: VNRecognizeTextRequest?
-    nonisolated(unsafe) private var textObservationRequest: VNRecognizeTextRequest?
-    nonisolated(unsafe) private var ocrQueue = DispatchQueue(label: "com.overlook.ocr", qos: .userInitiated)
-    
+class OCRManager {
+    var isProcessing = false
+    var lastRecognizedText = ""
+    var recognizedRegions: [TextRegion] = []
+
+    @ObservationIgnored nonisolated private let ciContext = CIContext()
+    @ObservationIgnored nonisolated(unsafe) private var textRecognitionRequest: VNRecognizeTextRequest?
+    @ObservationIgnored nonisolated(unsafe) private var textObservationRequest: VNRecognizeTextRequest?
+    @ObservationIgnored nonisolated private let ocrQueue = DispatchQueue(label: "com.overlook.ocr", qos: .userInitiated)
+
     init() {
         setupOCRRequests()
     }
-    
+
     private func setupOCRRequests() {
-        // Setup text recognition request for Live Text-style OCR
-        textRecognitionRequest = VNRecognizeTextRequest { [weak self] request, error in
-            Task { @MainActor in
-                self?.handleTextRecognition(request: request, error: error)
-            }
-        }
-        
-        // Configure for high accuracy
-        textRecognitionRequest?.recognitionLevel = .accurate
-        textRecognitionRequest?.usesLanguageCorrection = true
-        textRecognitionRequest?.recognitionLanguages = ["en-US", "en-GB"]
-        textRecognitionRequest?.automaticallyDetectsLanguage = true
-        
-        // Setup text observation request for real-time text detection
-        textObservationRequest = VNRecognizeTextRequest { [weak self] request, error in
-            Task { @MainActor in
-                self?.handleTextObservation(request: request, error: error)
-            }
-        }
-        
-        textObservationRequest?.recognitionLevel = .fast
-        textObservationRequest?.usesLanguageCorrection = false
-        textObservationRequest?.recognitionLanguages = ["en-US", "en-GB"]
-        textObservationRequest?.automaticallyDetectsLanguage = true
+        let recognitionRequest = VNRecognizeTextRequest()
+        recognitionRequest.recognitionLevel = .accurate
+        recognitionRequest.usesLanguageCorrection = true
+        recognitionRequest.recognitionLanguages = ["en-US", "en-GB"]
+        recognitionRequest.automaticallyDetectsLanguage = true
+        textRecognitionRequest = recognitionRequest
+
+        let observationRequest = VNRecognizeTextRequest()
+        observationRequest.recognitionLevel = .fast
+        observationRequest.usesLanguageCorrection = false
+        observationRequest.recognitionLanguages = ["en-US", "en-GB"]
+        observationRequest.automaticallyDetectsLanguage = true
+        textObservationRequest = observationRequest
     }
-    
+
     func recognizeText(at point: CGPoint, in pixelBuffer: CVPixelBuffer?) async throws -> String {
-        guard let pixelBuffer = pixelBuffer else {
+        guard let pixelBuffer else {
             throw OCRError.noVideoFrame
         }
+        let cropRect = createRegionOfInterest(around: point, in: pixelBuffer)
+        return try await recognizeText(inCropRect: cropRect, pixelBuffer: pixelBuffer, requireNonEmpty: true)
+    }
 
-        let pixelBufferBox = PixelBufferBox(pixelBuffer)
-        return try await withCheckedThrowingContinuation { continuation in
+    func recognizeTextInRegion(_ region: CGRect, in pixelBuffer: CVPixelBuffer?) async throws -> String {
+        guard let pixelBuffer else {
+            throw OCRError.noVideoFrame
+        }
+        let bufferSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+        let cropRect = CGRect(
+            x: region.origin.x * bufferSize.width,
+            y: region.origin.y * bufferSize.height,
+            width: region.size.width * bufferSize.width,
+            height: region.size.height * bufferSize.height
+        )
+        return try await recognizeText(inCropRect: cropRect, pixelBuffer: pixelBuffer, requireNonEmpty: false)
+    }
+
+    private func runOnOCRQueue<T: Sendable>(
+        _ operation: @escaping @Sendable (OCRManager) -> Result<T, Error>
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
             ocrQueue.async { [weak self] in
-                self?.performTextRecognition(at: point, in: pixelBufferBox.pixelBuffer) { result in
-                    continuation.resume(with: result)
+                guard let self else {
+                    continuation.resume(throwing: OCRError.processingFailed)
+                    return
                 }
+                continuation.resume(with: operation(self))
             }
         }
     }
-    
-    nonisolated private func performTextRecognition(at point: CGPoint, in pixelBuffer: CVPixelBuffer, completion: @escaping (Result<String, Error>) -> Void) {
+
+    private func recognizeText(inCropRect cropRect: CGRect, pixelBuffer: CVPixelBuffer, requireNonEmpty: Bool) async throws -> String {
+        isProcessing = true
+        defer { isProcessing = false }
+
+        let pixelBufferBox = PixelBufferBox(pixelBuffer)
+        let recognizedText = try await runOnOCRQueue { manager in
+            manager.performTextRecognition(inCropRect: cropRect, pixelBuffer: pixelBufferBox.pixelBuffer)
+        }
+
+        lastRecognizedText = recognizedText
+        if requireNonEmpty && recognizedText.isEmpty {
+            throw OCRError.noTextFound
+        }
+        return recognizedText
+    }
+
+    nonisolated private func performTextRecognition(inCropRect cropRect: CGRect, pixelBuffer: CVPixelBuffer) -> Result<String, Error> {
         guard let request = textRecognitionRequest else {
-            completion(.failure(OCRError.requestNotInitialized))
-            return
+            return .failure(OCRError.requestNotInitialized)
         }
-        
-        // Create a region of interest around the click point
-        let roi = createRegionOfInterest(around: point, in: pixelBuffer)
-        let croppedBuffer = cropPixelBuffer(pixelBuffer, to: roi)
-        
+
+        let croppedBuffer = cropPixelBuffer(pixelBuffer, to: cropRect)
         let handler = VNImageRequestHandler(cvPixelBuffer: croppedBuffer, options: [:])
-        
-        Task { @MainActor in
-            isProcessing = true
-        }
-        
+
         do {
             try handler.perform([request])
-            
-            // Get the recognized text from the request
             guard let observations = request.results else {
-                completion(.failure(OCRError.noTextFound))
-                return
+                return .failure(OCRError.noTextFound)
             }
-            
             let recognizedText = observations.compactMap { observation in
                 observation.topCandidates(1).first?.string
             }.joined(separator: " ")
-            
-            Task { @MainActor in
-                lastRecognizedText = recognizedText
-                isProcessing = false
-            }
-            
-            if recognizedText.isEmpty {
-                completion(.failure(OCRError.noTextFound))
-            } else {
-                completion(.success(recognizedText))
-            }
-            
+            return .success(recognizedText)
         } catch {
-            Task { @MainActor in
-                isProcessing = false
-            }
-            completion(.failure(error))
+            return .failure(error)
         }
     }
-    
+
     func detectTextRegions(in pixelBuffer: CVPixelBuffer?) async throws -> [TextRegion] {
-        guard let pixelBuffer = pixelBuffer else {
+        guard let pixelBuffer else {
             throw OCRError.noVideoFrame
         }
 
         let pixelBufferBox = PixelBufferBox(pixelBuffer)
-        return try await withCheckedThrowingContinuation { continuation in
-            ocrQueue.async { [weak self] in
-                self?.performTextDetection(in: pixelBufferBox.pixelBuffer) { result in
-                    continuation.resume(with: result)
-                }
-            }
+        let textRegions = try await runOnOCRQueue { manager in
+            manager.performTextDetection(in: pixelBufferBox.pixelBuffer)
         }
+
+        recognizedRegions = textRegions
+        return textRegions
     }
-    
-    nonisolated private func performTextDetection(in pixelBuffer: CVPixelBuffer, completion: @escaping (Result<[TextRegion], Error>) -> Void) {
+
+    nonisolated private func performTextDetection(in pixelBuffer: CVPixelBuffer) -> Result<[TextRegion], Error> {
         guard let request = textObservationRequest else {
-            completion(.failure(OCRError.requestNotInitialized))
-            return
+            return .failure(OCRError.requestNotInitialized)
         }
-        
+
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
-        
+
         do {
             try handler.perform([request])
-            
             guard let observations = request.results else {
-                completion(.success([]))
-                return
+                return .success([])
             }
-            
             let textRegions = observations.compactMap { observation -> TextRegion? in
                 guard let candidate = observation.topCandidates(1).first else { return nil }
-                
                 return TextRegion(
                     text: candidate.string,
                     boundingBox: observation.boundingBox,
                     confidence: candidate.confidence
                 )
             }
-            
-            Task { @MainActor in
-                recognizedRegions = textRegions
-            }
-            
-            completion(.success(textRegions))
-            
+            return .success(textRegions)
         } catch {
-            completion(.failure(error))
+            return .failure(error)
         }
     }
     
@@ -216,117 +205,7 @@ class OCRManager: ObservableObject {
         return outputBuffer
     }
     
-    private func handleTextRecognition(request: VNRequest, error: Error?) {
-        if let error = error {
-            print("Text recognition error: \(error)")
-            return
-        }
-        
-        guard let request = request as? VNRecognizeTextRequest,
-              let observations = request.results else {
-            return
-        }
-        
-        let recognizedText = observations.compactMap { observation in
-            observation.topCandidates(1).first?.string
-        }.joined(separator: "\n")
-        
-        Task { @MainActor in
-            lastRecognizedText = recognizedText
-            isProcessing = false
-        }
-    }
-    
-    private func handleTextObservation(request: VNRequest, error: Error?) {
-        if let error = error {
-            print("Text observation error: \(error)")
-            return
-        }
-        
-        guard let request = request as? VNRecognizeTextRequest,
-              let observations = request.results else {
-            return
-        }
-        
-        let regions = observations.compactMap { observation -> TextRegion? in
-            guard let candidate = observation.topCandidates(1).first else { return nil }
-            
-            return TextRegion(
-                text: candidate.string,
-                boundingBox: observation.boundingBox,
-                confidence: candidate.confidence
-            )
-        }
-        
-        Task { @MainActor in
-            recognizedRegions = regions
-        }
-    }
-    
     // MARK: - Advanced OCR Features
-    
-    func recognizeTextInRegion(_ region: CGRect, in pixelBuffer: CVPixelBuffer?) async throws -> String {
-        guard let pixelBuffer = pixelBuffer else {
-            throw OCRError.noVideoFrame
-        }
-        
-        let pixelBufferBox = PixelBufferBox(pixelBuffer)
-        return try await withCheckedThrowingContinuation { continuation in
-            ocrQueue.async { [weak self] in
-                self?.performRegionTextRecognition(region: region, in: pixelBufferBox.pixelBuffer) { result in
-                    continuation.resume(with: result)
-                }
-            }
-        }
-    }
-    
-    nonisolated private func performRegionTextRecognition(region: CGRect, in pixelBuffer: CVPixelBuffer, completion: @escaping (Result<String, Error>) -> Void) {
-        guard let request = textRecognitionRequest else {
-            completion(.failure(OCRError.requestNotInitialized))
-            return
-        }
-        
-        let bufferSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
-        let normalizedRegion = CGRect(
-            x: region.origin.x * bufferSize.width,
-            y: region.origin.y * bufferSize.height,
-            width: region.size.width * bufferSize.width,
-            height: region.size.height * bufferSize.height
-        )
-        
-        let croppedBuffer = cropPixelBuffer(pixelBuffer, to: normalizedRegion)
-        let handler = VNImageRequestHandler(cvPixelBuffer: croppedBuffer, options: [:])
-        
-        Task { @MainActor in
-            isProcessing = true
-        }
-        
-        do {
-            try handler.perform([request])
-            
-            guard let observations = request.results else {
-                completion(.failure(OCRError.noTextFound))
-                return
-            }
-            
-            let recognizedText = observations.compactMap { observation in
-                observation.topCandidates(1).first?.string
-            }.joined(separator: " ")
-            
-            Task { @MainActor in
-                lastRecognizedText = recognizedText
-                isProcessing = false
-            }
-            
-            completion(.success(recognizedText))
-            
-        } catch {
-            Task { @MainActor in
-                isProcessing = false
-            }
-            completion(.failure(error))
-        }
-    }
     
     func copyTextToClipboard(_ text: String) {
         let pasteboard = NSPasteboard.general
@@ -358,7 +237,7 @@ class OCRManager: ObservableObject {
 }
 
 // MARK: - Supporting Types
-struct TextRegion: Identifiable, Codable {
+struct TextRegion: Identifiable, Codable, Sendable {
     let id: UUID
     let text: String
     let boundingBox: CGRect

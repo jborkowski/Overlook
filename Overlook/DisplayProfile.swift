@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 struct DisplayProfile: Identifiable {
     let id: String
@@ -126,22 +126,23 @@ struct EDID {
 }
 
 @MainActor
-final class DisplayProfileEditor: ObservableObject, Identifiable {
+@Observable
+final class DisplayProfileEditor: Identifiable {
     enum Mode: Hashable { case presets, custom }
     let id = UUID()
-    @Published var mode: Mode = .presets
-    @Published var query = ""
-    @Published var selection: String?
-    @Published var draft: String
-    @Published private(set) var current: String
-    @Published private(set) var working = false
-    @Published private(set) var needsRefresh = false
-    @Published private(set) var message: String?
+    var mode: Mode = .presets
+    var query = ""
+    var selection: String?
+    var draft: String
+    private(set) var current: String
+    private(set) var working = false
+    private(set) var needsRefresh = false
+    private(set) var message: String?
 
-    private let read: () async throws -> String
-    private let write: (String) async throws -> Void
-    private let isCurrent: () -> Bool
-    private let didRead: (String) -> Void
+    @ObservationIgnored private let read: () async throws -> String
+    @ObservationIgnored private let write: (String) async throws -> Void
+    @ObservationIgnored private let isCurrent: () -> Bool
+    @ObservationIgnored private let didRead: (String) -> Void
 
     init(current: String, read: @escaping () async throws -> String, write: @escaping (String) async throws -> Void,
          isCurrent: @escaping () -> Bool, didRead: @escaping (String) -> Void) {

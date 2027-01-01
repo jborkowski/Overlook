@@ -71,7 +71,7 @@ jobs:
           check() {
             local name="$1"
             shift
-            xcrun swiftc "$@" "Tests/${name}Tests.swift" -o "$out/$name"
+            xcrun swiftc -swift-version 6 "$@" "Tests/${name}Tests.swift" -o "$out/$name"
             "$out/$name"
           }
 

@@ -2,11 +2,11 @@ import Foundation
 
 // Only this in-memory protocol handles requests for the fictional KVM.
 private final class SimulatedBoard: URLProtocol {
-    static var requests: [String] = []
-    static var status = 200
-    static var accept = true
-    static var loseClickReply = false
-    static var reportedPower = "on"
+    nonisolated(unsafe) static var requests: [String] = []
+    nonisolated(unsafe) static var status = 200
+    nonisolated(unsafe) static var accept = true
+    nonisolated(unsafe) static var loseClickReply = false
+    nonisolated(unsafe) static var reportedPower = "on"
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

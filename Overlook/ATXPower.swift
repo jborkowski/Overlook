@@ -1,8 +1,9 @@
+import Observation
 import SwiftUI
 
 /// The GL-ATXPC driver returns a top-level power string and placeholder LEDs.
 /// Other kvmd drivers only expose a power LED.
-struct ATXState: Decodable, Equatable {
+struct ATXState: Decodable, Equatable, Sendable {
     let enabled: Bool
     let busy: Bool
     let poweredOn: Bool?
@@ -47,7 +48,7 @@ struct ATXState: Decodable, Equatable {
     var readyForCommands: Bool { enabled && !busy }
 }
 
-enum ATXButton: String, CaseIterable, Identifiable {
+enum ATXButton: String, CaseIterable, Identifiable, Sendable {
     case power
     case reset
     case powerLong = "power_long"
@@ -71,23 +72,24 @@ enum ATXButton: String, CaseIterable, Identifiable {
     }
 }
 
-enum ATXError: Error {
+enum ATXError: Error, Sendable {
     case rejected
     case httpStatus(Int)
 }
 
 /// One sheet is bound to the exact KVM session that opened it.
 @MainActor
-final class ATXPower: ObservableObject, Identifiable {
+@Observable
+final class ATXPower: Identifiable {
     let target: String
-    @Published private(set) var state: ATXState?
-    @Published private(set) var working = false
-    @Published private(set) var message: String?
-    private let read: () async throws -> ATXState
-    private let press: (ATXButton) async throws -> Void
-    private let isCurrent: () -> Bool
-    private let pause: (Duration) async throws -> Void
-    private var closed = false
+    private(set) var state: ATXState?
+    private(set) var working = false
+    private(set) var message: String?
+    @ObservationIgnored private let read: () async throws -> ATXState
+    @ObservationIgnored private let press: (ATXButton) async throws -> Void
+    @ObservationIgnored private let isCurrent: () -> Bool
+    @ObservationIgnored private let pause: (Duration) async throws -> Void
+    @ObservationIgnored private var closed = false
 
     init(target: String, read: @escaping () async throws -> ATXState,
          press: @escaping (ATXButton) async throws -> Void, isCurrent: @escaping () -> Bool,
@@ -177,7 +179,7 @@ final class ATXPower: ObservableObject, Identifiable {
 }
 
 struct ATXPowerSheet: View {
-    @ObservedObject var control: ATXPower
+    var control: ATXPower
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

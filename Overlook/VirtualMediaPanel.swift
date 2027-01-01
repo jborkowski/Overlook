@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 struct VirtualMediaPanel: View {
-    @ObservedObject var library: MediaLibrary
+    var library: MediaLibrary
     @Environment(\.dismiss) private var dismiss
     @State private var dropping = false
     @State private var addingLink = false

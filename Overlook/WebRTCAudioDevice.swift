@@ -105,36 +105,22 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
             return true
         }
 
-        guard let unit = createHALOutputUnit(deviceID: resolveOutputDeviceID()) else { return false }
+        guard let unit = createHALUnit(deviceID: resolveOutputDeviceID(), enableInput: false) else { return false }
         outputUnit = unit
 
-        var format = makeLinearPCMFormat(sampleRate: outputSampleRate, channels: outputChannels)
-        var status = AudioUnitSetProperty(
+        let format = makeLinearPCMFormat(sampleRate: outputSampleRate, channels: outputChannels)
+        guard configureAudioUnit(
             unit,
-            kAudioUnitProperty_StreamFormat,
-            kAudioUnitScope_Input,
-            0,
-            &format,
-            UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        )
-        guard status == noErr else { return false }
-
-        var callback = AURenderCallbackStruct(
-            inputProc: playoutRenderCallback,
-            inputProcRefCon: Unmanaged.passUnretained(self).toOpaque()
-        )
-        status = AudioUnitSetProperty(
-            unit,
-            kAudioUnitProperty_SetRenderCallback,
-            kAudioUnitScope_Input,
-            0,
-            &callback,
-            UInt32(MemoryLayout<AURenderCallbackStruct>.size)
-        )
-        guard status == noErr else { return false }
-
-        status = AudioUnitInitialize(unit)
-        guard status == noErr else { return false }
+            format: format,
+            formatScope: kAudioUnitScope_Input,
+            formatBus: 0,
+            callbackProperty: kAudioUnitProperty_SetRenderCallback,
+            callbackScope: kAudioUnitScope_Input,
+            callbackBus: 0,
+            callbackProc: playoutRenderCallback
+        ) else {
+            return false
+        }
 
         _isPlayoutInitialized = true
         return true
@@ -168,40 +154,25 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
             return true
         }
 
-        guard let unit = createHALInputUnit(deviceID: resolveInputDeviceID()) else { return false }
+        guard let unit = createHALUnit(deviceID: resolveInputDeviceID(), enableInput: true) else { return false }
         inputUnit = unit
 
-        var format = makeLinearPCMFormat(sampleRate: inputSampleRate, channels: inputChannels)
-        var status = AudioUnitSetProperty(
-            unit,
-            kAudioUnitProperty_StreamFormat,
-            kAudioUnitScope_Output,
-            1,
-            &format,
-            UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        )
-        guard status == noErr else { return false }
-
-        var callback = AURenderCallbackStruct(
-            inputProc: recordingInputCallback,
-            inputProcRefCon: Unmanaged.passUnretained(self).toOpaque()
-        )
-        status = AudioUnitSetProperty(
-            unit,
-            kAudioOutputUnitProperty_SetInputCallback,
-            kAudioUnitScope_Global,
-            0,
-            &callback,
-            UInt32(MemoryLayout<AURenderCallbackStruct>.size)
-        )
-        guard status == noErr else { return false }
-
+        let format = makeLinearPCMFormat(sampleRate: inputSampleRate, channels: inputChannels)
         if inputBufferList == nil {
             allocateInputBufferIfNeeded(sampleRate: inputSampleRate)
         }
-
-        status = AudioUnitInitialize(unit)
-        guard status == noErr else { return false }
+        guard configureAudioUnit(
+            unit,
+            format: format,
+            formatScope: kAudioUnitScope_Output,
+            formatBus: 1,
+            callbackProperty: kAudioOutputUnitProperty_SetInputCallback,
+            callbackScope: kAudioUnitScope_Global,
+            callbackBus: 0,
+            callbackProc: recordingInputCallback
+        ) else {
+            return false
+        }
 
         _isRecordingInitialized = true
         return true
@@ -270,7 +241,45 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
         )
     }
 
-    private func createHALOutputUnit(deviceID: AudioDeviceID) -> AudioComponentInstance? {
+    private func configureAudioUnit(
+        _ unit: AudioComponentInstance,
+        format: AudioStreamBasicDescription,
+        formatScope: AudioUnitScope,
+        formatBus: AudioUnitElement,
+        callbackProperty: AudioUnitPropertyID,
+        callbackScope: AudioUnitScope,
+        callbackBus: AudioUnitElement,
+        callbackProc: @escaping AURenderCallback
+    ) -> Bool {
+        var mutableFormat = format
+        var status = AudioUnitSetProperty(
+            unit,
+            kAudioUnitProperty_StreamFormat,
+            formatScope,
+            formatBus,
+            &mutableFormat,
+            UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        )
+        guard status == noErr else { return false }
+
+        var callback = AURenderCallbackStruct(
+            inputProc: callbackProc,
+            inputProcRefCon: Unmanaged.passUnretained(self).toOpaque()
+        )
+        status = AudioUnitSetProperty(
+            unit,
+            callbackProperty,
+            callbackScope,
+            callbackBus,
+            &callback,
+            UInt32(MemoryLayout<AURenderCallbackStruct>.size)
+        )
+        guard status == noErr else { return false }
+
+        return AudioUnitInitialize(unit) == noErr
+    }
+
+    private func createHALUnit(deviceID: AudioDeviceID, enableInput: Bool) -> AudioComponentInstance? {
         var desc = AudioComponentDescription(
             componentType: kAudioUnitType_Output,
             componentSubType: kAudioUnitSubType_HALOutput,
@@ -281,51 +290,33 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
         guard let comp = AudioComponentFindNext(nil, &desc) else { return nil }
 
         var unit: AudioComponentInstance?
-        var status = AudioComponentInstanceNew(comp, &unit)
-        guard status == noErr, let unit else { return nil }
+        guard AudioComponentInstanceNew(comp, &unit) == noErr, let unit else { return nil }
 
-        var enableIO: UInt32 = 1
-        status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enableIO, UInt32(MemoryLayout<UInt32>.size))
-        guard status == noErr else { AudioComponentInstanceDispose(unit); return nil }
-
-        var disableInput: UInt32 = 0
-        status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &disableInput, UInt32(MemoryLayout<UInt32>.size))
-        guard status == noErr else { AudioComponentInstanceDispose(unit); return nil }
-
+        var inputFlag: UInt32 = enableInput ? 1 : 0
+        var outputFlag: UInt32 = enableInput ? 0 : 1
         var device = deviceID
-        status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, UInt32(MemoryLayout<AudioDeviceID>.size))
-        guard status == noErr else { AudioComponentInstanceDispose(unit); return nil }
+        let ok = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &inputFlag, UInt32(MemoryLayout<UInt32>.size)) == noErr
+            && AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &outputFlag, UInt32(MemoryLayout<UInt32>.size)) == noErr
+            && AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr
+        guard ok else {
+            AudioComponentInstanceDispose(unit)
+            return nil
+        }
 
         return unit
     }
 
-    private func createHALInputUnit(deviceID: AudioDeviceID) -> AudioComponentInstance? {
-        var desc = AudioComponentDescription(
-            componentType: kAudioUnitType_Output,
-            componentSubType: kAudioUnitSubType_HALOutput,
-            componentManufacturer: kAudioUnitManufacturer_Apple,
-            componentFlags: 0,
-            componentFlagsMask: 0
-        )
-        guard let comp = AudioComponentFindNext(nil, &desc) else { return nil }
-
-        var unit: AudioComponentInstance?
-        var status = AudioComponentInstanceNew(comp, &unit)
-        guard status == noErr, let unit else { return nil }
-
-        var enableInput: UInt32 = 1
-        status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enableInput, UInt32(MemoryLayout<UInt32>.size))
-        guard status == noErr else { AudioComponentInstanceDispose(unit); return nil }
-
-        var disableOutput: UInt32 = 0
-        status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &disableOutput, UInt32(MemoryLayout<UInt32>.size))
-        guard status == noErr else { AudioComponentInstanceDispose(unit); return nil }
-
-        var device = deviceID
-        status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, UInt32(MemoryLayout<AudioDeviceID>.size))
-        guard status == noErr else { AudioComponentInstanceDispose(unit); return nil }
-
-        return unit
+    fileprivate func deliverRecordingData(
+        flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
+        timeStamp: UnsafePointer<AudioTimeStamp>,
+        bus: Int,
+        frames: UInt32
+    ) -> OSStatus {
+        guard let unit = inputUnit, let delegate, let bufferList = inputBufferList else { return noErr }
+        var renderFlags = AudioUnitRenderActionFlags(rawValue: 0)
+        let status = AudioUnitRender(unit, &renderFlags, timeStamp, 1, frames, bufferList)
+        guard status == noErr else { return status }
+        return delegate.deliverRecordedData(flags, timeStamp, bus, frames, UnsafePointer(bufferList), nil, nil)
     }
 
     private func allocateInputBufferIfNeeded(sampleRate: Double) {
@@ -345,34 +336,13 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
     }
 }
 
-private func playoutRenderCallback(
-    inRefCon: UnsafeMutableRawPointer,
-    ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
-    inTimeStamp: UnsafePointer<AudioTimeStamp>,
-    inBusNumber: UInt32,
-    inNumberFrames: UInt32,
-    ioData: UnsafeMutablePointer<AudioBufferList>?
-) -> OSStatus {
-    let device = Unmanaged<WebRTCAudioDevice>.fromOpaque(inRefCon).takeUnretainedValue()
-    guard let delegate = device.delegate, let ioData else { return noErr }
-    return delegate.getPlayoutData(ioActionFlags, inTimeStamp, Int(inBusNumber), inNumberFrames, ioData)
+private let playoutRenderCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, data in
+    let device = Unmanaged<WebRTCAudioDevice>.fromOpaque(refCon).takeUnretainedValue()
+    guard let delegate = device.delegate, let data else { return noErr }
+    return delegate.getPlayoutData(flags, timeStamp, Int(bus), frames, data)
 }
 
-private func recordingInputCallback(
-    inRefCon: UnsafeMutableRawPointer,
-    ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
-    inTimeStamp: UnsafePointer<AudioTimeStamp>,
-    inBusNumber: UInt32,
-    inNumberFrames: UInt32,
-    ioData: UnsafeMutablePointer<AudioBufferList>?
-) -> OSStatus {
-    let device = Unmanaged<WebRTCAudioDevice>.fromOpaque(inRefCon).takeUnretainedValue()
-    guard let unit = device.inputUnit, let delegate = device.delegate, let bufferList = device.inputBufferList else { return noErr }
-
-    var flags = AudioUnitRenderActionFlags(rawValue: 0)
-    let status = AudioUnitRender(unit, &flags, inTimeStamp, 1, inNumberFrames, bufferList)
-    if status != noErr { return status }
-
-    let inputPtr: UnsafePointer<AudioBufferList> = UnsafePointer(bufferList)
-    return delegate.deliverRecordedData(ioActionFlags, inTimeStamp, Int(inBusNumber), inNumberFrames, inputPtr, nil, nil)
+private let recordingInputCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, _ in
+    let device = Unmanaged<WebRTCAudioDevice>.fromOpaque(refCon).takeUnretainedValue()
+    return device.deliverRecordingData(flags: flags, timeStamp: timeStamp, bus: Int(bus), frames: frames)
 }

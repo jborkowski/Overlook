@@ -275,7 +275,7 @@ struct ContentControlBar: View {
 }
 
 struct QuickAudioPanel: View {
-    @ObservedObject var manager: WebRTCManager
+    var manager: WebRTCManager
     let device: KVMDevice
     @Environment(\.dismiss) private var dismiss
 
@@ -304,7 +304,7 @@ struct QuickAudioPanel: View {
 
 struct ConnectionAudioToggle: View {
     let title: String
-    @ObservedObject var manager: WebRTCManager
+    var manager: WebRTCManager
     let device: KVMDevice?
     let microphone: Bool
 
@@ -318,7 +318,7 @@ struct ConnectionAudioToggle: View {
 }
 
 struct PlaybackVolumeControl: View {
-    @ObservedObject var manager: WebRTCManager
+    var manager: WebRTCManager
     let device: KVMDevice?
 
     var body: some View {

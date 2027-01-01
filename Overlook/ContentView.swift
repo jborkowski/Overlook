@@ -3,11 +3,11 @@ import Foundation
 import AppKit
 
 struct ContentView: View {
-    @EnvironmentObject var webRTCManager: WebRTCManager
-    @EnvironmentObject var inputManager: InputManager
-    @EnvironmentObject var ocrManager: OCRManager
-    @EnvironmentObject var sessionRecovery: SessionRecovery
-    @EnvironmentObject var kvmDeviceManager: KVMDeviceManager
+    @Environment(WebRTCManager.self) var webRTCManager
+    @Environment(InputManager.self) var inputManager
+    @Environment(OCRManager.self) var ocrManager
+    @Environment(SessionRecovery.self) var sessionRecovery
+    @Environment(KVMDeviceManager.self) var kvmDeviceManager
     
     @State private var deviceChoice: KVMDevice?
     private var selectedDevice: KVMDevice? {
@@ -57,7 +57,7 @@ struct ContentView: View {
     @State private var showFullscreenControls: Bool = false
     @State private var fullscreenHoverTask: Task<Void, Never>?
 
-    @StateObject private var windowSizeController = WindowSizeController()
+    @State private var windowSizeController = WindowSizeController()
 
     @AppStorage("overlook.appAppearance") private var appAppearance: String = "system"
 
@@ -94,37 +94,21 @@ struct ContentView: View {
 
     private var sessionContent: some View {
         ZStack(alignment: .trailing) {
-            if isFullscreen {
-                VideoSurfaceView(
-                    isOCRModeEnabled: $isOCRModeEnabled,
-                    selectedText: $selectedText,
-                    isShowingOCRResult: $isShowingOCRResult,
-                    isReconnecting: isReconnecting || sessionRecovery.phase == .attempting,
-                    recoveryMessage: sessionRecovery.phase.message,
-                    isViewOnly: isViewOnly,
-                    onReconnect: {
-                        reconnectToConnectedDevice()
-                    }
-                )
-                .ignoresSafeArea()
-                .allowsHitTesting(!showingSettings && !showingConnections)
-            } else {
-                VideoSurfaceView(
-                    isOCRModeEnabled: $isOCRModeEnabled,
-                    selectedText: $selectedText,
-                    isShowingOCRResult: $isShowingOCRResult,
-                    isReconnecting: isReconnecting || sessionRecovery.phase == .attempting,
-                    recoveryMessage: sessionRecovery.phase.message,
-                    isViewOnly: isViewOnly,
-                    onReconnect: {
-                        reconnectToConnectedDevice()
-                    }
-                )
-                // Covers the hidden title bar in clean view. Without clean view the content
-                // starts below the toolbar, so there is no safe area to ignore.
-                .ignoresSafeArea()
-                .allowsHitTesting(!showingSettings && !showingConnections)
-            }
+            VideoSurfaceView(
+                isOCRModeEnabled: $isOCRModeEnabled,
+                selectedText: $selectedText,
+                isShowingOCRResult: $isShowingOCRResult,
+                isReconnecting: isReconnecting || sessionRecovery.phase == .attempting,
+                recoveryMessage: sessionRecovery.phase.message,
+                isViewOnly: isViewOnly,
+                onReconnect: {
+                    reconnectToConnectedDevice()
+                }
+            )
+            // Covers the hidden title bar in clean view. Without clean view the content
+            // starts below the toolbar, so there is no safe area to ignore.
+            .ignoresSafeArea()
+            .allowsHitTesting(!showingSettings && !showingConnections)
 
             if isFullscreen && !showingSettings && !showingConnections {
                 fullscreenToolbar
@@ -211,7 +195,12 @@ struct ContentView: View {
         .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize, isCleanView: $isCleanView))
         .background(WindowTitleSetter(title: windowTitle, isCleanView: isCleanView,
                                       compactTitle: toolbarLayout == .minimal))
-        .background(WindowReferenceSetter(window: $windowRef))
+        .background(WindowObserver(reportInitial: true) { window in
+            guard let window, windowRef !== window else { return }
+            DispatchQueue.main.async {
+                windowRef = window
+            }
+        })
         .focusedSceneValue(\.cleanView, focusedCleanViewBinding)
         .focusedSceneValue(\.viewOnlyMode, focusedViewOnlyBinding)
         .preferredColorScheme(preferredColorScheme)
@@ -302,11 +291,11 @@ struct ContentView: View {
             isFullscreen = false
             showFullscreenControls = false
         }
-        .onReceive(kvmDeviceManager.$glkvmClient) { client in
-            inputManager.setGLKVMClient(client)
+        .onChange(of: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init), initial: true) { _, _ in
+            inputManager.setGLKVMClient(kvmDeviceManager.glkvmClient)
         }
         .background(WindowSizeControllerAttacher(controller: windowSizeController))
-        .focusedSceneObject(windowSizeController)
+        .focusedSceneValue(windowSizeController)
         .onChange(of: webRTCManager.videoSize, initial: true) { _, size in
             windowSizeController.setVideoSize(size)
         }
@@ -451,12 +440,8 @@ struct ContentView: View {
         if !isFullscreen {
             // AppKit can leave the old, wider item in overflow until the next resize.
             // Recreate it only when crossing a layout breakpoint.
-            let item = ToolbarItem(id: "viewer.\(toolbarLayout.rawValue)", placement: .automatic) { viewerToolbar }
-            if #available(macOS 26.0, *) {
-                item.sharedBackgroundVisibility(.hidden)
-            } else {
-                item
-            }
+            ToolbarItem(id: "viewer.\(toolbarLayout.rawValue)", placement: .automatic) { viewerToolbar }
+                .sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -940,7 +925,7 @@ private struct CertificateChangeAlert: ViewModifier {
 /// Shows the running paste with a Cancel button. It appears after a short delay, so a short
 /// paste that finishes quickly does not flash it.
 private struct PasteProgressIndicator: View {
-    @EnvironmentObject var inputManager: InputManager
+    @Environment(InputManager.self) var inputManager
     let isCleanView: Bool
 
     @State private var isShown = false
@@ -987,40 +972,6 @@ private struct PasteProgressIndicator: View {
             withAnimation(.easeInOut(duration: 0.15)) {
                 isShown = true
             }
-        }
-    }
-}
-
-private struct WindowReferenceSetter: NSViewRepresentable {
-    @Binding var window: NSWindow?
-
-    func makeNSView(context: Context) -> NSView {
-        let view = WindowChangeObservingView(frame: .zero)
-        view.onWindowChange = { [binding = $window] w in
-            report(w, to: binding)
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        report(nsView.window, to: $window)
-    }
-
-    /// The first update runs before the view is in a window, and later updates are not
-    /// guaranteed, so the window is also reported when the view moves into one.
-    private func report(_ w: NSWindow?, to binding: Binding<NSWindow?>) {
-        guard let w, binding.wrappedValue !== w else { return }
-        DispatchQueue.main.async {
-            binding.wrappedValue = w
-        }
-    }
-
-    private final class WindowChangeObservingView: NSView {
-        var onWindowChange: ((NSWindow?) -> Void)?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            onWindowChange?(window)
         }
     }
 }
@@ -1111,13 +1062,13 @@ private struct WindowAspectRatioSetter: NSViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject {
         var lastAspect: NSSize?
         var didInitialResizeForAspect: Bool = false
         var didConfigureWindow: Bool = false
 
         weak var window: NSWindow?
-        weak var forwardedDelegate: NSWindowDelegate?
+        nonisolated(unsafe) weak var forwardedDelegate: NSWindowDelegate?
         var videoAspect: Double?
 
         private var storedWindowedTitlebarAppearsTransparent: Bool?
@@ -1173,9 +1124,7 @@ private struct WindowAspectRatioSetter: NSViewRepresentable {
             window.titleVisibility = .hidden
             window.styleMask.insert(.fullSizeContentView)
             window.toolbar?.isVisible = false
-            if #available(macOS 11.0, *) {
-                window.titlebarSeparatorStyle = .none
-            }
+            window.titlebarSeparatorStyle = .none
         }
 
         private func restoreWindowedChrome(window: NSWindow) {
@@ -1195,9 +1144,7 @@ private struct WindowAspectRatioSetter: NSViewRepresentable {
             if let stored = storedWindowedToolbarIsVisible {
                 window.toolbar?.isVisible = stored
             }
-            if #available(macOS 11.0, *) {
-                window.titlebarSeparatorStyle = .automatic
-            }
+            window.titlebarSeparatorStyle = .automatic
         }
 
         /// Clean view hides all window chrome so only the video is visible: title bar, title,
@@ -1237,9 +1184,7 @@ private struct WindowAspectRatioSetter: NSViewRepresentable {
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.styleMask.insert(.fullSizeContentView)
-            if #available(macOS 11.0, *) {
-                window.titlebarSeparatorStyle = .none
-            }
+            window.titlebarSeparatorStyle = .none
             setStandardWindowButtonsHidden(true, window: window)
             window.hasShadow = false
             // The hidden title bar still moves the window when dragged, even where the video
@@ -1262,9 +1207,7 @@ private struct WindowAspectRatioSetter: NSViewRepresentable {
             }
             window.titleVisibility = state.titleVisibility
             window.titlebarAppearsTransparent = state.titlebarAppearsTransparent
-            if #available(macOS 11.0, *) {
-                window.titlebarSeparatorStyle = .automatic
-            }
+            window.titlebarSeparatorStyle = .automatic
             if let visible = state.toolbarIsVisible {
                 window.toolbar?.isVisible = visible
             }
@@ -1391,23 +1334,21 @@ extension WindowAspectRatioSetter.Coordinator: NSWindowDelegate {
     }
 }
 
-private struct WindowTitleSetter: NSViewRepresentable {
+private struct WindowTitleSetter: View {
     let title: String
     let isCleanView: Bool
     let compactTitle: Bool
 
-    func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let window = nsView.window else { return }
-        DispatchQueue.main.async {
-            if window.title != title {
-                window.title = title
-            }
-            if !window.styleMask.contains(.fullScreen), !isCleanView {
-                window.titleVisibility = compactTitle ? .hidden : .visible
+    var body: some View {
+        WindowObserver(reportInitial: true) { window in
+            guard let window else { return }
+            DispatchQueue.main.async {
+                if window.title != title {
+                    window.title = title
+                }
+                if !window.styleMask.contains(.fullScreen), !isCleanView {
+                    window.titleVisibility = compactTitle ? .hidden : .visible
+                }
             }
         }
     }
@@ -1654,9 +1595,9 @@ struct ConnectionsPopoverView: View {
 
 #Preview {
     ContentView()
-        .environmentObject(WebRTCManager())
-        .environmentObject(InputManager())
-        .environmentObject(OCRManager())
-        .environmentObject(KVMDeviceManager())
-        .environmentObject(SessionRecovery())
+        .environment(WebRTCManager())
+        .environment(InputManager())
+        .environment(OCRManager())
+        .environment(KVMDeviceManager())
+        .environment(SessionRecovery())
 }

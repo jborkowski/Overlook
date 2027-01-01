@@ -1,4 +1,8 @@
 import Foundation
+import OSLog
+import Synchronization
+
+private let glkvmLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook", category: "glkvm")
 
 typealias GLKVMJSONObject = [String: JSONValue]
 
@@ -7,9 +11,11 @@ struct GLKVMResponse<Result: Decodable>: Decodable {
     let result: Result
 }
 
-struct GLKVMEmptyResult: Decodable {}
+extension GLKVMResponse: Sendable where Result: Sendable {}
 
-struct GLKVMInitStatus: Decodable {
+struct GLKVMEmptyResult: Decodable, Sendable {}
+
+struct GLKVMInitStatus: Decodable, Sendable {
     let countryCode: String
     let isInited: Bool
 
@@ -19,21 +25,21 @@ struct GLKVMInitStatus: Decodable {
     }
 }
 
-struct GLKVMSystemGetConfigResult: Decodable {
+struct GLKVMSystemGetConfigResult: Decodable, Sendable {
     let config: GLKVMSystemConfig
 }
 
 /// The settings object exactly as the device stores it, with the keys Overlook has no field for.
-struct GLKVMSystemStoredConfigResult: Decodable {
+struct GLKVMSystemStoredConfigResult: Decodable, Sendable {
     let config: GLKVMJSONObject
 }
 
-struct GLKVMSystemConfigShortcut: Codable, Hashable {
+struct GLKVMSystemConfigShortcut: Codable, Hashable, Sendable {
     let keys: [String]
     let label: String
 }
 
-struct GLKVMSystemConfig: Codable, Hashable {
+struct GLKVMSystemConfig: Codable, Hashable, Sendable {
     var shortcuts: [GLKVMSystemConfigShortcut]
     var orientation: Int
     var streamQuality: Int
@@ -114,15 +120,15 @@ struct GLKVMSystemConfig: Codable, Hashable {
     }
 }
 
-struct GLKVMTurnCredentials: Decodable {
+struct GLKVMTurnCredentials: Decodable, Sendable {
     let password: String
     let ttl: Int
     let uris: [String]
     let username: String
 }
 
-struct GLKVMHidKeymapsState: Decodable, Hashable {
-    struct Keymaps: Decodable, Hashable {
+struct GLKVMHidKeymapsState: Decodable, Hashable, Sendable {
+    struct Keymaps: Decodable, Hashable, Sendable {
         let `default`: String
         let available: [String]
     }
@@ -130,8 +136,8 @@ struct GLKVMHidKeymapsState: Decodable, Hashable {
     let keymaps: Keymaps
 }
 
-struct GLKVMStreamerState: Decodable, Hashable {
-    struct Features: Decodable, Hashable {
+struct GLKVMStreamerState: Decodable, Hashable, Sendable {
+    struct Features: Decodable, Hashable, Sendable {
         let quality: Bool
         let resolution: Bool
         let h264: Bool
@@ -145,8 +151,8 @@ struct GLKVMStreamerState: Decodable, Hashable {
         }
     }
 
-    struct Limits: Decodable, Hashable {
-        struct MinMax: Decodable, Hashable {
+    struct Limits: Decodable, Hashable, Sendable {
+        struct MinMax: Decodable, Hashable, Sendable {
             let min: Int
             let max: Int
         }
@@ -162,7 +168,7 @@ struct GLKVMStreamerState: Decodable, Hashable {
         }
     }
 
-    struct Params: Decodable, Hashable {
+    struct Params: Decodable, Hashable, Sendable {
         let desiredFps: Int?
         let quality: Int?
         let h264Bitrate: Int?
@@ -185,7 +191,7 @@ struct GLKVMStreamerState: Decodable, Hashable {
     let params: Params?
 }
 
-struct GLKVMMSDPartitionDevice: Decodable, Hashable {
+struct GLKVMMSDPartitionDevice: Decodable, Hashable, Sendable {
     let path: String
     let size: Int
     let uuid: String
@@ -203,21 +209,21 @@ struct GLKVMMSDPartitionDevice: Decodable, Hashable {
     }
 }
 
-struct GLKVMMSDPartitionShowResult: Decodable, Hashable {
+struct GLKVMMSDPartitionShowResult: Decodable, Hashable, Sendable {
     let devices: [String: GLKVMMSDPartitionDevice]
 }
 
-struct GLKVMMSDWriteImageInfo: Decodable, Hashable {
+struct GLKVMMSDWriteImageInfo: Decodable, Hashable, Sendable {
     let name: String
     let size: Int
     let written: Int
 }
 
-struct GLKVMMSDWriteResult: Decodable, Hashable {
+struct GLKVMMSDWriteResult: Decodable, Hashable, Sendable {
     let image: GLKVMMSDWriteImageInfo
 }
 
-struct GLKVMWebSocketEvent: Decodable, Hashable {
+struct GLKVMWebSocketEvent: Decodable, Hashable, Sendable {
     let eventType: String
     let event: JSONValue?
 
@@ -227,7 +233,7 @@ struct GLKVMWebSocketEvent: Decodable, Hashable {
     }
 }
 
-struct GLKVMWebSocketSend: Encodable {
+struct GLKVMWebSocketSend: Encodable, Sendable {
     let eventType: String
     let event: JSONValue
 
@@ -237,7 +243,7 @@ struct GLKVMWebSocketSend: Encodable {
     }
 }
 
-struct GLKVMAuthLoginResult: Decodable {
+struct GLKVMAuthLoginResult: Decodable, Sendable {
     let token: String?
 
     enum CodingKeys: String, CodingKey {
@@ -252,12 +258,12 @@ struct GLKVMAuthLoginResult: Decodable {
     }
 }
 
-struct GLKVMTwoFactorStatus: Decodable {
+struct GLKVMTwoFactorStatus: Decodable, Sendable {
     let enabled: Bool
 }
 
-final class GLKVMClient {
-    enum ClientError: Error {
+final class GLKVMClient: @unchecked Sendable {
+    enum ClientError: Error, Sendable {
         case invalidBaseURL
         case invalidURL
         case httpError(statusCode: Int, body: String?)
@@ -265,7 +271,12 @@ final class GLKVMClient {
     }
 
     let baseURL: URL
-    var authToken: String?
+    private let _authToken: Mutex<String?>
+
+    var authToken: String? {
+        get { _authToken.withLock { $0 } }
+        set { _authToken.withLock { $0 = newValue } }
+    }
 
     private let session: URLSession
     private let trustDelegate: DeviceTLSDelegate?
@@ -280,7 +291,7 @@ final class GLKVMClient {
         }
 
         self.baseURL = url
-        self.authToken = authToken
+        self._authToken = Mutex(authToken)
 
         let config = configuration.copy() as! URLSessionConfiguration
         config.timeoutIntervalForRequest = 15
@@ -359,15 +370,40 @@ final class GLKVMClient {
         return url
     }
 
-    private func request<Response: Decodable>(
-        method: String,
-        path: String,
-        query: [URLQueryItem] = [],
-        body: Data? = nil,
-        contentType: String? = nil,
-        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
-        responseType: Response.Type
-    ) async throws -> Response {
+    private static func httpError(statusCode: Int, data: Data, extractMessage: Bool) -> ClientError {
+        let bodyString = String(data: data, encoding: .utf8)
+        guard extractMessage,
+              let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) else {
+            return .httpError(statusCode: statusCode, body: bodyString)
+        }
+        if case .string(let s) = wrapped.result["error_msg"] {
+            return .httpError(statusCode: statusCode, body: s)
+        }
+        if case .string(let s) = wrapped.result["message"] {
+            return .httpError(statusCode: statusCode, body: s)
+        }
+        return .httpError(statusCode: statusCode, body: bodyString)
+    }
+
+    private func performValidated(_ request: URLRequest, extractErrorMessage: Bool = true) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await perform(request)
+        guard let http = response as? HTTPURLResponse else {
+            throw ClientError.decodingFailed
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw Self.httpError(statusCode: http.statusCode, data: data, extractMessage: extractErrorMessage)
+        }
+        return (data, http)
+    }
+
+    private func send(
+        _ method: String,
+        _ path: String,
+        query: [URLQueryItem],
+        body: Data?,
+        contentType: String?,
+        cachePolicy: URLRequest.CachePolicy
+    ) async throws -> (Data, HTTPURLResponse, URL) {
         let url = try makeURL(path: path, queryItems: query)
 
         var request = URLRequest(url: url, cachePolicy: cachePolicy)
@@ -382,31 +418,41 @@ final class GLKVMClient {
             request.setValue("auth_token=\(authToken)", forHTTPHeaderField: "Cookie")
         }
 
-        let (data, response) = try await perform(request)
-        guard let http = response as? HTTPURLResponse else {
-            throw ClientError.decodingFailed
-        }
+        let (data, http) = try await performValidated(request)
+        return (data, http, url)
+    }
 
-        guard (200...299).contains(http.statusCode) else {
-            let bodyString = String(data: data, encoding: .utf8)
-            var errorMessage: String? = nil
-            if let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) {
-                if case .string(let s) = wrapped.result["error_msg"] {
-                    errorMessage = s
-                } else if case .string(let s) = wrapped.result["message"] {
-                    errorMessage = s
-                }
-            }
-            throw ClientError.httpError(statusCode: http.statusCode, body: errorMessage ?? bodyString)
-        }
+    private func request<Response: Decodable>(
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        contentType: String? = nil,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
+        responseType: Response.Type
+    ) async throws -> Response {
+        let (data, http, url) = try await send(
+            method, path, query: query, body: body, contentType: contentType, cachePolicy: cachePolicy
+        )
 
         let decoder = JSONDecoder()
         do {
             return try decoder.decode(Response.self, from: data)
         } catch {
-            NSLog("[Overlook glkvm] decode failed for %@ (status=%d, bytes=%d): %@", url.path, http.statusCode, data.count, "\(error)")
+            glkvmLogger.error("decode failed for \(url.path, privacy: .public) (status=\(http.statusCode), bytes=\(data.count)): \(String(describing: error), privacy: .public)")
             throw ClientError.decodingFailed
         }
+    }
+
+    private func postFormQuery(path: String, query: [URLQueryItem]) async throws {
+        _ = try await request(
+            method: "POST",
+            path: path,
+            query: query,
+            body: Data(),
+            contentType: "application/x-www-form-urlencoded",
+            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+        )
     }
 
     func isInited() async throws -> GLKVMInitStatus {
@@ -466,15 +512,7 @@ final class GLKVMClient {
         request.httpBody = body
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-        let (data, response) = try await perform(request)
-        guard let http = response as? HTTPURLResponse else {
-            throw ClientError.decodingFailed
-        }
-
-        guard (200...299).contains(http.statusCode) else {
-            let bodyString = String(data: data, encoding: .utf8)
-            throw ClientError.httpError(statusCode: http.statusCode, body: bodyString)
-        }
+        let (data, http) = try await performValidated(request, extractErrorMessage: false)
 
         if let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMAuthLoginResult>.self, from: data) {
             if let token = wrapped.result.token, !token.isEmpty {
@@ -490,7 +528,7 @@ final class GLKVMClient {
             return token
         }
 
-        NSLog("[Overlook glkvm] login succeeded but no auth token was found for %@ (status=%d, bytes=%d)", url.path, http.statusCode, data.count)
+        glkvmLogger.error("login succeeded but no auth token was found for \(url.path, privacy: .public) (status=\(http.statusCode), bytes=\(data.count))")
         throw ClientError.decodingFailed
     }
 
@@ -544,26 +582,16 @@ final class GLKVMClient {
     }
 
     func setStreamerParams(_ params: [String: String]) async throws {
-        let queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
-        _ = try await request(
-            method: "POST",
+        try await postFormQuery(
             path: "api/streamer/set_params",
-            query: queryItems,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            query: params.map { URLQueryItem(name: $0.key, value: $0.value) }
         )
     }
 
     func setHIDParams(_ params: [String: String]) async throws {
-        let queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
-        _ = try await request(
-            method: "POST",
+        try await postFormQuery(
             path: "api/hid/set_params",
-            query: queryItems,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            query: params.map { URLQueryItem(name: $0.key, value: $0.value) }
         )
     }
 
@@ -628,38 +656,9 @@ extension GLKVMClient {
         body: Data? = nil,
         contentType: String? = nil
     ) async throws -> Data {
-        let url = try makeURL(path: path, queryItems: query)
-
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.httpBody = body
-
-        if let contentType {
-            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
-        }
-
-        if let authToken, !authToken.isEmpty {
-            request.setValue("auth_token=\(authToken)", forHTTPHeaderField: "Cookie")
-        }
-
-        let (data, response) = try await perform(request)
-        guard let http = response as? HTTPURLResponse else {
-            throw ClientError.decodingFailed
-        }
-
-        guard (200...299).contains(http.statusCode) else {
-            let bodyString = String(data: data, encoding: .utf8)
-            var errorMessage: String? = nil
-            if let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) {
-                if case .string(let s) = wrapped.result["error_msg"] {
-                    errorMessage = s
-                } else if case .string(let s) = wrapped.result["message"] {
-                    errorMessage = s
-                }
-            }
-            throw ClientError.httpError(statusCode: http.statusCode, body: errorMessage ?? bodyString)
-        }
-
+        let (data, _, _) = try await send(
+            method, path, query: query, body: body, contentType: contentType, cachePolicy: .useProtocolCachePolicy
+        )
         return data
     }
 }
@@ -722,13 +721,9 @@ extension GLKVMClient {
     }
 
     func setHidConnected(_ connected: Bool) async throws {
-        _ = try await request(
-            method: "POST",
+        try await postFormQuery(
             path: "api/hid/set_connected",
-            query: [URLQueryItem(name: "connected", value: connected ? "true" : "false")],
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            query: [URLQueryItem(name: "connected", value: connected ? "true" : "false")]
         )
     }
 
@@ -772,13 +767,9 @@ extension GLKVMClient {
     }
 
     func sendHidShortcut(keys: [String]) async throws {
-        _ = try await request(
-            method: "POST",
+        try await postFormQuery(
             path: "api/hid/events/send_shortcut",
-            query: [URLQueryItem(name: "keys", value: keys.joined(separator: ","))],
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            query: [URLQueryItem(name: "keys", value: keys.joined(separator: ","))]
         )
     }
 
@@ -790,14 +781,7 @@ extension GLKVMClient {
         if let finish {
             query.append(URLQueryItem(name: "finish", value: finish ? "true" : "false"))
         }
-        _ = try await request(
-            method: "POST",
-            path: "api/hid/events/send_key",
-            query: query,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
-        )
+        try await postFormQuery(path: "api/hid/events/send_key", query: query)
     }
 
     func sendHidMouseButton(button: String, state: Bool? = nil) async throws {
@@ -805,55 +789,36 @@ extension GLKVMClient {
         if let state {
             query.append(URLQueryItem(name: "state", value: state ? "true" : "false"))
         }
-        _ = try await request(
-            method: "POST",
-            path: "api/hid/events/send_mouse_button",
-            query: query,
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
-        )
+        try await postFormQuery(path: "api/hid/events/send_mouse_button", query: query)
     }
 
     func sendHidMouseMove(toX: Int, toY: Int) async throws {
-        _ = try await request(
-            method: "POST",
+        try await postFormQuery(
             path: "api/hid/events/send_mouse_move",
             query: [
                 URLQueryItem(name: "to_x", value: String(toX)),
                 URLQueryItem(name: "to_y", value: String(toY)),
-            ],
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            ]
         )
     }
 
     func sendHidMouseRelative(deltaX: Int, deltaY: Int) async throws {
-        _ = try await request(
-            method: "POST",
+        try await postFormQuery(
             path: "api/hid/events/send_mouse_relative",
             query: [
                 URLQueryItem(name: "delta_x", value: String(deltaX)),
                 URLQueryItem(name: "delta_y", value: String(deltaY)),
-            ],
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            ]
         )
     }
 
     func sendHidMouseWheel(deltaX: Int, deltaY: Int) async throws {
-        _ = try await request(
-            method: "POST",
+        try await postFormQuery(
             path: "api/hid/events/send_mouse_wheel",
             query: [
                 URLQueryItem(name: "delta_x", value: String(deltaX)),
                 URLQueryItem(name: "delta_y", value: String(deltaY)),
-            ],
-            body: Data(),
-            contentType: "application/x-www-form-urlencoded",
-            responseType: GLKVMResponse<GLKVMEmptyResult>.self
+            ]
         )
     }
 }
@@ -1147,11 +1112,9 @@ extension GLKVMClient {
             self.session = session
             self.request = request
 
-            var c: AsyncStream<GLKVMWebSocketEvent>.Continuation!
-            self.events = AsyncStream { continuation in
-                c = continuation
-            }
-            self.continuation = c
+            let (events, continuation) = AsyncStream<GLKVMWebSocketEvent>.makeStream()
+            self.events = events
+            self.continuation = continuation
         }
 
         func connect() {
@@ -1273,28 +1236,18 @@ extension GLKVMClient {
             try await sendBinary(payload)
         }
 
-        func sendHidMouseRelative(deltaX: Int, deltaY: Int, squash: Bool = false) async throws {
+        private func sendHidDelta(opcode: UInt8, deltaX: Int, deltaY: Int, squash: Bool) async throws {
             let dx = UInt8(bitPattern: Int8(clamping: deltaX))
             let dy = UInt8(bitPattern: Int8(clamping: deltaY))
-            let payload = Data([
-                0x04,
-                squash ? 0x01 : 0x00,
-                dx,
-                dy,
-            ])
-            try await sendBinary(payload)
+            try await sendBinary(Data([opcode, squash ? 0x01 : 0x00, dx, dy]))
+        }
+
+        func sendHidMouseRelative(deltaX: Int, deltaY: Int, squash: Bool = false) async throws {
+            try await sendHidDelta(opcode: 0x04, deltaX: deltaX, deltaY: deltaY, squash: squash)
         }
 
         func sendHidMouseWheel(deltaX: Int, deltaY: Int, squash: Bool = false) async throws {
-            let dx = UInt8(bitPattern: Int8(clamping: deltaX))
-            let dy = UInt8(bitPattern: Int8(clamping: deltaY))
-            let payload = Data([
-                0x05,
-                squash ? 0x01 : 0x00,
-                dx,
-                dy,
-            ])
-            try await sendBinary(payload)
+            try await sendHidDelta(opcode: 0x05, deltaX: deltaX, deltaY: deltaY, squash: squash)
         }
 
         private func receiveLoop(_ ws: URLSessionWebSocketTask) async {

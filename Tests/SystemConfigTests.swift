@@ -2,9 +2,9 @@ import Foundation
 
 /// Keeps one settings object and replaces it with each POST body, as the device does.
 private final class SimulatedSettingsStore: URLProtocol {
-    static var stored = Data("{}".utf8)
-    static var requests: [String] = []
-    static var failReads = false
+    nonisolated(unsafe) static var stored = Data("{}".utf8)
+    nonisolated(unsafe) static var requests: [String] = []
+    nonisolated(unsafe) static var failReads = false
 
     static func store(_ json: String) { stored = Data(json.utf8) }
 

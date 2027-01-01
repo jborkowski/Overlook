@@ -12,11 +12,11 @@ struct OverlookApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environmentObject(appDelegate.webRTCManager)
-                .environmentObject(appDelegate.inputManager)
-                .environmentObject(appDelegate.ocrManager)
-                .environmentObject(appDelegate.kvmDeviceManager)
-                .environmentObject(appDelegate.sessionRecovery)
+                .environment(appDelegate.webRTCManager)
+                .environment(appDelegate.inputManager)
+                .environment(appDelegate.ocrManager)
+                .environment(appDelegate.kvmDeviceManager)
+                .environment(appDelegate.sessionRecovery)
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unifiedCompact)

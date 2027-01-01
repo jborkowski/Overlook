@@ -12,9 +12,10 @@ import CoreAudio
 import AVFoundation
 #endif
 import Network
-import Combine
+import Observation
+import Synchronization
 
-struct InputEvent: Codable {
+struct InputEvent: Codable, Sendable {
     let type: String
     let data: [String: JSONValue]
     
@@ -42,109 +43,136 @@ struct InputEvent: Codable {
 }
 
 #if canImport(WebRTC)
+private struct SendableBox<T>: @unchecked Sendable {
+    let value: T
+}
+
+private struct StreamHealthState: Sendable {
+    var lastVideoFrameTime: CFTimeInterval?
+    var fpsWindowStartTime: CFTimeInterval = 0
+    var fpsFrameCount: Int = 0
+    var lastFpsPublishTime: CFTimeInterval = 0
+    var isFrameCaptureEnabled: Bool = false
+    var lastFrameCaptureTime: CFTimeInterval = 0
+
+    mutating func reset() {
+        lastVideoFrameTime = nil
+        fpsWindowStartTime = 0
+        fpsFrameCount = 0
+        lastFpsPublishTime = 0
+    }
+}
+
+private struct InboundRTPTracker {
+    var lastBytesReceived: Int64?
+    var lastBytesTimestamp: TimeInterval?
+    var lastJitterBufferDelaySeconds: Double?
+    var lastJitterBufferEmittedCount: Double?
+
+    mutating func reset() {
+        lastBytesReceived = nil
+        lastBytesTimestamp = nil
+        lastJitterBufferDelaySeconds = nil
+        lastJitterBufferEmittedCount = nil
+    }
+}
+
+private struct InboundRTPStats {
+    let kbps: Int?
+    let playoutDelayMs: Int?
+    let jitterMs: Int?
+    let decodeMs: Int?
+    let packetsLost: Int?
+    let roundTripTimeMs: Int?
+}
+
+@Observable
 @MainActor
-class WebRTCManager: NSObject, ObservableObject {
-    @Published var videoView: RTCMTLNSVideoView?
-    @Published var isConnected = false
-    @Published var latency: Int = 0
+class WebRTCManager: NSObject {
+    var videoView: RTCMTLNSVideoView?
+    var isConnected = false
+    var latency: Int = 0
     // OCR reads this on demand. Publishing every sample redraws unrelated SwiftUI views.
-    private(set) var currentFrame: CVPixelBuffer?
-    @Published var videoSize: CGSize?
-    @Published var inboundVideoKbps: Int?
-    @Published var inboundFps: Double?
-    @Published var inboundVideoPlayoutDelayMs: Int?
-    @Published var inboundVideoJitterMs: Int?
-    @Published var inboundVideoDecodeMs: Int?
-    @Published var inboundVideoPacketsLost: Int?
-    @Published var iceCurrentRoundTripTimeMs: Int?
-    @Published var inboundAudioKbps: Int?
-    @Published var inboundAudioPlayoutDelayMs: Int?
-    @Published var inboundAudioJitterMs: Int?
-    @Published var inboundAudioPacketsLost: Int?
-    @Published var audioIceCurrentRoundTripTimeMs: Int?
-    @Published private(set) var audioEnabled = false
-    @Published private(set) var micEnabled = false
-    @Published private(set) var updatingAudio = false
-    @Published private(set) var audioNotice: String?
-    @Published private var audioSettings: ConnectionAudioSettings
+    @ObservationIgnored private(set) var currentFrame: CVPixelBuffer?
+    var videoSize: CGSize?
+    var inboundVideoKbps: Int?
+    var inboundFps: Double?
+    var inboundVideoPlayoutDelayMs: Int?
+    var inboundVideoJitterMs: Int?
+    var inboundVideoDecodeMs: Int?
+    var inboundVideoPacketsLost: Int?
+    var iceCurrentRoundTripTimeMs: Int?
+    var inboundAudioKbps: Int?
+    var inboundAudioPlayoutDelayMs: Int?
+    var inboundAudioJitterMs: Int?
+    var inboundAudioPacketsLost: Int?
+    var audioIceCurrentRoundTripTimeMs: Int?
+    private(set) var audioEnabled = false
+    private(set) var micEnabled = false
+    private(set) var updatingAudio = false
+    private(set) var audioNotice: String?
+    private var audioSettings: ConnectionAudioSettings
     private var preferredAudio: ConnectionAudioPreferences { audioPreferences(for: lastConnectedDevice) }
     var playbackVolume: Double {
         get { audioPreferences(for: lastConnectedDevice).volume }
         set { setPlaybackVolume(newValue, for: lastConnectedDevice) }
     }
-    private let audioDefaults: UserDefaults
-    private var streamGeneration = UUID()
-    @Published var preferLowLatencyPlayout = true
-    @Published var isConnecting = false
-    @Published var hasEverConnectedToStream = false
-    @Published var isStreamStalled = false
-    @Published private(set) var signalingLost = false
-    @Published var lastDisconnectReason: String?
-    @Published var lastVideoFrameAgeSeconds: Int?
+    @ObservationIgnored private let audioDefaults: UserDefaults
+    @ObservationIgnored private var streamGeneration = UUID()
+    var preferLowLatencyPlayout = true
+    var isConnecting = false
+    var hasEverConnectedToStream = false
+    var isStreamStalled = false
+    private(set) var signalingLost = false
+    var lastDisconnectReason: String?
+    var lastVideoFrameAgeSeconds: Int?
     /// Set when the last connect attempt failed before any video arrived; shown in place of the video.
-    @Published var connectFailureMessage: String?
+    var connectFailureMessage: String?
 
-    private var peerConnection: RTCPeerConnection?
-    private var audioPeerConnection: RTCPeerConnection?
-    private var videoTrack: RTCVideoTrack?
-    private var localAudioTrack: RTCAudioTrack?
-    private var localAudioSender: RTCRtpSender?
-    private var dataChannel: RTCDataChannel?
-    private var factory: RTCPeerConnectionFactory?
-    private var customAudioDevice: WebRTCAudioDevice?
-    private var connectionTimer: Timer?
-    private var latencyMeasurementStart: Date?
+    @ObservationIgnored private var peerConnection: RTCPeerConnection?
+    @ObservationIgnored private var audioPeerConnection: RTCPeerConnection?
+    @ObservationIgnored private var videoTrack: RTCVideoTrack?
+    @ObservationIgnored private var localAudioTrack: RTCAudioTrack?
+    @ObservationIgnored private var localAudioSender: RTCRtpSender?
+    @ObservationIgnored private var dataChannel: RTCDataChannel?
+    @ObservationIgnored private var factory: RTCPeerConnectionFactory?
+    @ObservationIgnored private var customAudioDevice: WebRTCAudioDevice?
+    @ObservationIgnored private var connectionTimer: Timer?
+    @ObservationIgnored private var latencyMeasurementStart: Date?
 
-    private var lastConnectedDevice: KVMDevice?
+    @ObservationIgnored private var lastConnectedDevice: KVMDevice?
 
-    private let audioDevicesListenerQueue = DispatchQueue(label: "com.overlook.audio-device-change")
-    private var audioDevicesListenerBlock: AudioObjectPropertyListenerBlock?
-    private var audioDeviceChangeDebounceTask: Task<Void, Never>?
-    private var isAutoReconnectInProgress: Bool = false
-    private var lastAutoReconnectAt: Date?
+    @ObservationIgnored private let audioDevicesListenerQueue = DispatchQueue(label: "com.overlook.audio-device-change")
+    @ObservationIgnored private var audioDevicesListenerBlock: AudioObjectPropertyListenerBlock?
+    @ObservationIgnored private var audioDeviceChangeDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var isAutoReconnectInProgress: Bool = false
+    @ObservationIgnored private var lastAutoReconnectAt: Date?
 
-    private var lastInboundVideoBytesReceived: Int64?
-    private var lastInboundVideoBytesTimestamp: TimeInterval?
+    @ObservationIgnored private var videoRTPTracker = InboundRTPTracker()
+    @ObservationIgnored private var audioRTPTracker = InboundRTPTracker()
 
-    private var lastInboundAudioBytesReceived: Int64?
-    private var lastInboundAudioBytesTimestamp: TimeInterval?
+    @ObservationIgnored private var lastPlayoutHintApplyTime: TimeInterval?
 
-    private var lastJitterBufferDelaySeconds: Double?
-    private var lastJitterBufferEmittedCount: Double?
+    @ObservationIgnored private let audioInputDeviceUIDDefaultsKey = "overlook.audio.inputDeviceUID"
+    @ObservationIgnored private let audioOutputDeviceUIDDefaultsKey = "overlook.audio.outputDeviceUID"
 
-    private var lastAudioJitterBufferDelaySeconds: Double?
-    private var lastAudioJitterBufferEmittedCount: Double?
+    @ObservationIgnored nonisolated private let streamHealthState = Mutex(StreamHealthState())
+    @ObservationIgnored private var connectedIceTime: CFTimeInterval?
+    @ObservationIgnored private var streamHealthTimer: Timer?
 
-    private var lastPlayoutHintApplyTime: TimeInterval?
-
-    private let audioInputDeviceUIDDefaultsKey = "overlook.audio.inputDeviceUID"
-    private let audioOutputDeviceUIDDefaultsKey = "overlook.audio.outputDeviceUID"
-
-    private var fpsWindowStartTime: CFTimeInterval = 0
-    private var fpsFrameCount: Int = 0
-    private var lastFpsPublishTime: CFTimeInterval = 0
-
-    private let streamHealthQueue = DispatchQueue(label: "com.overlook.stream-health")
-    private var lastVideoFrameTime: CFTimeInterval?
-    private var connectedIceTime: CFTimeInterval?
-    private var streamHealthTimer: Timer?
-
-    private let streamStallThresholdSeconds: CFTimeInterval = 3.0
-    private let initialFrameTimeoutSeconds: CFTimeInterval = 5.0
+    @ObservationIgnored private let streamStallThresholdSeconds: CFTimeInterval = 3.0
+    @ObservationIgnored private let initialFrameTimeoutSeconds: CFTimeInterval = 5.0
     
-    nonisolated(unsafe) private var signalingSession: URLSession?
-    private var webSocketTask: URLSessionWebSocketTask?
+    @ObservationIgnored private var signalingSession: URLSession?
+    @ObservationIgnored private var webSocketTask: URLSessionWebSocketTask?
 
-    private var janusSessionId: Int?
-    private var janusHandleId: Int?
-    private var janusAudioHandleId: Int?
-    private var janusKeepAliveTimer: Timer?
-    private var janusWaiters: [String: CheckedContinuation<[String: Any], Error>] = [:]
-
-    private var isFrameCaptureEnabled: Bool = false
-    private var lastFrameCaptureTime: CFTimeInterval = 0
+    @ObservationIgnored private var janusSessionId: Int?
+    @ObservationIgnored private var janusHandleId: Int?
+    @ObservationIgnored private var janusAudioHandleId: Int?
+    @ObservationIgnored private var janusKeepAliveTimer: Timer?
+    @ObservationIgnored private var janusWaiters: [String: CheckedContinuation<SendableBox<[String: Any]>, Error>] = [:]
     
-    private let requestMicrophoneAccess: () async -> Bool
+    @ObservationIgnored private let requestMicrophoneAccess: () async -> Bool
 
     override convenience init() {
         self.init(requestMicrophoneAccess: Self.ensureMicrophoneAccess)
@@ -159,40 +187,18 @@ class WebRTCManager: NSObject, ObservableObject {
         startAudioDeviceChangeMonitoring()
     }
 
-    deinit {
+    isolated deinit {
         signalingSession?.invalidateAndCancel()
         signalingSession = nil
-
-        if let block = audioDevicesListenerBlock {
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioHardwarePropertyDevices,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-
-            _ = AudioObjectRemovePropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                audioDevicesListenerQueue,
-                block
-            )
-        }
-
-        audioDevicesListenerBlock = nil
-        audioDeviceChangeDebounceTask?.cancel()
-        audioDeviceChangeDebounceTask = nil
+        stopAudioDeviceChangeMonitoring()
     }
 
     private func setLastVideoFrameTime(_ time: CFTimeInterval?) {
-        streamHealthQueue.sync {
-            lastVideoFrameTime = time
-        }
+        streamHealthState.withLock { $0.lastVideoFrameTime = time }
     }
 
     private func getLastVideoFrameTime() -> CFTimeInterval? {
-        streamHealthQueue.sync {
-            lastVideoFrameTime
-        }
+        streamHealthState.withLock { $0.lastVideoFrameTime }
     }
     
     private func setupWebRTC() {
@@ -389,7 +395,7 @@ class WebRTCManager: NSObject, ObservableObject {
     }
 
     func setFrameCaptureEnabled(_ enabled: Bool) {
-        isFrameCaptureEnabled = enabled
+        streamHealthState.withLock { $0.isFrameCaptureEnabled = enabled }
 
         if enabled == false {
             currentFrame = nil
@@ -667,7 +673,17 @@ class WebRTCManager: NSObject, ObservableObject {
         ])
     }
 
-    private func sendJanusTrickleCandidate(_ candidate: RTCIceCandidate, handleId: Int) async throws {
+    private func janusHandleID(forPeerConnectionID pcID: ObjectIdentifier) -> Int? {
+        if let audioPC = audioPeerConnection, pcID == ObjectIdentifier(audioPC) {
+            return janusAudioHandleId
+        }
+        if let videoPC = peerConnection, pcID == ObjectIdentifier(videoPC) {
+            return janusHandleId
+        }
+        return nil
+    }
+
+    private func sendJanusTrickleCandidate(sdp: String, sdpMid: String?, sdpMLineIndex: Int32, handleId: Int) async throws {
         guard let sessionId = janusSessionId else {
             return
         }
@@ -675,9 +691,9 @@ class WebRTCManager: NSObject, ObservableObject {
         try await sendJanusMessage([
             "janus": "trickle",
             "candidate": [
-                "candidate": candidate.sdp,
-                "sdpMid": candidate.sdpMid ?? "0",
-                "sdpMLineIndex": Int(candidate.sdpMLineIndex),
+                "candidate": sdp,
+                "sdpMid": sdpMid ?? "0",
+                "sdpMLineIndex": Int(sdpMLineIndex),
             ],
             "transaction": makeJanusTransaction(),
             "session_id": sessionId,
@@ -713,13 +729,14 @@ class WebRTCManager: NSObject, ObservableObject {
             janusWaiters.removeValue(forKey: id)?.resume(throwing: URLError(.timedOut))
         }
         defer { timeout.cancel() }
-        return try await withCheckedThrowingContinuation { continuation in
+        let payload: SendableBox<[String: Any]> = try await withCheckedThrowingContinuation { continuation in
             janusWaiters[id] = continuation
             Task {
                 do { try await socket.send(.string(text)) }
                 catch { janusWaiters.removeValue(forKey: id)?.resume(throwing: error) }
             }
         }
+        return payload.value
     }
 
     private func sendJanusMessage(_ message: [String: Any]) async throws {
@@ -794,7 +811,7 @@ class WebRTCManager: NSObject, ObservableObject {
     private func handleJanusMessage(_ message: [String: Any]) async {
         if let transaction = message["transaction"] as? String,
            let waiter = janusWaiters.removeValue(forKey: transaction) {
-            waiter.resume(returning: message)
+            waiter.resume(returning: SendableBox(value: message))
             return
         }
 
@@ -921,8 +938,9 @@ class WebRTCManager: NSObject, ObservableObject {
     }
     
     private func startLatencyMonitoring() {
-        connectionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-            Task {
+        connectionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
                 await self.measureLatency()
                 await self.measureStreamStats()
             }
@@ -976,21 +994,121 @@ class WebRTCManager: NSObject, ObservableObject {
         }
     }
 
+    private func parseInboundRTPStats(
+        from report: RTCStatisticsReport,
+        mediaKind: String,
+        now: TimeInterval,
+        tracker: inout InboundRTPTracker
+    ) -> InboundRTPStats? {
+        var bytesReceived: Int64?
+        var jitterSeconds: Double?
+        var jitterBufferDelaySeconds: Double?
+        var jitterBufferEmittedCount: Double?
+        var totalDecodeTimeSeconds: Double?
+        var framesDecoded: Double?
+        var packetsLost: Int?
+        var currentRoundTripTimeSeconds: Double?
+
+        for statistic in report.statistics.values {
+            if statistic.type == "candidate-pair" {
+                let selected = (statistic.values["selected"] as? Bool)
+                    ?? ((statistic.values["selected"] as? NSNumber)?.boolValue)
+                    ?? false
+                guard selected else { continue }
+                if let rtt = (statistic.values["currentRoundTripTime"] as? NSNumber)?.doubleValue {
+                    currentRoundTripTimeSeconds = rtt
+                }
+                continue
+            }
+
+            guard statistic.type == "inbound-rtp" else { continue }
+            if let kind = statistic.values["kind"] as? String, kind != mediaKind { continue }
+            if let mediaType = statistic.values["mediaType"] as? String, mediaType != mediaKind { continue }
+
+            bytesReceived = (statistic.values["bytesReceived"] as? NSNumber)?.int64Value
+            jitterSeconds = (statistic.values["jitter"] as? NSNumber)?.doubleValue
+            jitterBufferDelaySeconds = (statistic.values["jitterBufferDelay"] as? NSNumber)?.doubleValue
+            jitterBufferEmittedCount = (statistic.values["jitterBufferEmittedCount"] as? NSNumber)?.doubleValue
+            totalDecodeTimeSeconds = (statistic.values["totalDecodeTime"] as? NSNumber)?.doubleValue
+            framesDecoded = (statistic.values["framesDecoded"] as? NSNumber)?.doubleValue
+            packetsLost = (statistic.values["packetsLost"] as? NSNumber)?.intValue
+            break
+        }
+
+        guard let bytesReceived else {
+            tracker.reset()
+            return nil
+        }
+
+        var kbps: Int?
+        if let lastBytes = tracker.lastBytesReceived, let lastTs = tracker.lastBytesTimestamp {
+            let dt = now - lastTs
+            let db = Double(bytesReceived - lastBytes)
+            if dt > 0, db >= 0 {
+                kbps = Int((db * 8.0 / dt) / 1000.0)
+            }
+        }
+
+        let playoutDelayMs: Int? = {
+            guard let jitterBufferDelaySeconds,
+                  let jitterBufferEmittedCount,
+                  jitterBufferEmittedCount > 0 else {
+                return nil
+            }
+            if let lastDelay = tracker.lastJitterBufferDelaySeconds,
+               let lastEmitted = tracker.lastJitterBufferEmittedCount {
+                let dDelay = jitterBufferDelaySeconds - lastDelay
+                let dEmit = jitterBufferEmittedCount - lastEmitted
+                if dDelay >= 0, dEmit > 0 {
+                    return Int(((dDelay / dEmit) * 1000.0).rounded())
+                }
+            }
+            return Int(((jitterBufferDelaySeconds / jitterBufferEmittedCount) * 1000.0).rounded())
+        }()
+
+        let decodeMs: Int? = {
+            guard let totalDecodeTimeSeconds, let framesDecoded, framesDecoded > 0 else { return nil }
+            return Int(((totalDecodeTimeSeconds / framesDecoded) * 1000.0).rounded())
+        }()
+
+        tracker.lastBytesReceived = bytesReceived
+        tracker.lastBytesTimestamp = now
+        tracker.lastJitterBufferDelaySeconds = jitterBufferDelaySeconds
+        tracker.lastJitterBufferEmittedCount = jitterBufferEmittedCount
+
+        return InboundRTPStats(
+            kbps: kbps,
+            playoutDelayMs: playoutDelayMs,
+            jitterMs: jitterSeconds.map { Int(($0 * 1000.0).rounded()) },
+            decodeMs: decodeMs,
+            packetsLost: packetsLost,
+            roundTripTimeMs: currentRoundTripTimeSeconds.map { Int(($0 * 1000.0).rounded()) }
+        )
+    }
+
+    private func resetVideoStats() {
+        videoRTPTracker.reset()
+        inboundVideoKbps = nil
+        inboundVideoPlayoutDelayMs = nil
+        inboundVideoJitterMs = nil
+        inboundVideoDecodeMs = nil
+        inboundVideoPacketsLost = nil
+        iceCurrentRoundTripTimeMs = nil
+    }
+
+    private func resetAudioStats() {
+        audioRTPTracker.reset()
+        inboundAudioKbps = nil
+        inboundAudioPlayoutDelayMs = nil
+        inboundAudioJitterMs = nil
+        inboundAudioPacketsLost = nil
+        audioIceCurrentRoundTripTimeMs = nil
+    }
+
     private func measureStreamStats() async {
         guard let peerConnection else {
-            await MainActor.run {
-                inboundVideoKbps = nil
-                inboundVideoPlayoutDelayMs = nil
-                inboundVideoJitterMs = nil
-                inboundVideoDecodeMs = nil
-                inboundVideoPacketsLost = nil
-                iceCurrentRoundTripTimeMs = nil
-                inboundAudioKbps = nil
-                inboundAudioPlayoutDelayMs = nil
-                inboundAudioJitterMs = nil
-                inboundAudioPacketsLost = nil
-                audioIceCurrentRoundTripTimeMs = nil
-            }
+            resetVideoStats()
+            resetAudioStats()
             return
         }
 
@@ -1002,283 +1120,33 @@ class WebRTCManager: NSObject, ObservableObject {
             }
         }
 
-        let lastBytes = lastInboundVideoBytesReceived
-        let lastTs = lastInboundVideoBytesTimestamp
-
-        let report = await peerConnection.statistics()
-        func numberValue(_ any: Any?) -> NSNumber? {
-            any as? NSNumber
-        }
-
-        var bytesReceived: Int64?
-        var jitterSeconds: Double?
-        var jitterBufferDelaySeconds: Double?
-        var jitterBufferEmittedCount: Double?
-        var totalDecodeTimeSeconds: Double?
-        var framesDecoded: Double?
-        var packetsLost: Int?
-
-        var currentRoundTripTimeSeconds: Double?
-
-        for statistic in report.statistics.values {
-            if statistic.type == "candidate-pair" {
-                let selected = (statistic.values["selected"] as? Bool)
-                    ?? (numberValue(statistic.values["selected"])?.boolValue)
-                    ?? false
-                guard selected else { continue }
-
-                if let rtt = numberValue(statistic.values["currentRoundTripTime"])?.doubleValue {
-                    currentRoundTripTimeSeconds = rtt
-                }
-                continue
-            }
-
-            guard statistic.type == "inbound-rtp" else { continue }
-
-            if let kind = statistic.values["kind"] as? String, kind != "video" { continue }
-            if let mediaType = statistic.values["mediaType"] as? String, mediaType != "video" { continue }
-
-            if let n = numberValue(statistic.values["bytesReceived"]) {
-                bytesReceived = n.int64Value
-            }
-            if let n = numberValue(statistic.values["jitter"]) {
-                jitterSeconds = n.doubleValue
-            }
-            if let n = numberValue(statistic.values["jitterBufferDelay"]) {
-                jitterBufferDelaySeconds = n.doubleValue
-            }
-            if let n = numberValue(statistic.values["jitterBufferEmittedCount"]) {
-                jitterBufferEmittedCount = n.doubleValue
-            }
-            if let n = numberValue(statistic.values["totalDecodeTime"]) {
-                totalDecodeTimeSeconds = n.doubleValue
-            }
-            if let n = numberValue(statistic.values["framesDecoded"]) {
-                framesDecoded = n.doubleValue
-            }
-            if let n = numberValue(statistic.values["packetsLost"]) {
-                packetsLost = n.intValue
-            }
-
-            break
-        }
-
-        let now = Date().timeIntervalSince1970
-
-        guard let bytesReceived else {
-            await MainActor.run {
-                self.lastInboundVideoBytesReceived = nil
-                self.lastInboundVideoBytesTimestamp = nil
-                self.inboundVideoKbps = nil
-                self.inboundVideoPlayoutDelayMs = nil
-                self.inboundVideoJitterMs = nil
-                self.inboundVideoDecodeMs = nil
-                self.inboundVideoPacketsLost = nil
-                self.iceCurrentRoundTripTimeMs = nil
-            }
+        let videoReport = await peerConnection.statistics()
+        if let stats = parseInboundRTPStats(from: videoReport, mediaKind: "video", now: Date().timeIntervalSince1970, tracker: &videoRTPTracker) {
+            inboundVideoKbps = stats.kbps
+            inboundVideoPlayoutDelayMs = stats.playoutDelayMs
+            inboundVideoJitterMs = stats.jitterMs
+            inboundVideoDecodeMs = stats.decodeMs
+            inboundVideoPacketsLost = stats.packetsLost
+            iceCurrentRoundTripTimeMs = stats.roundTripTimeMs
+        } else {
+            resetVideoStats()
             return
-        }
-
-        var kbps: Int?
-        if let lastBytes, let lastTs {
-            let dt = now - lastTs
-            let db = Double(bytesReceived - lastBytes)
-            if dt > 0, db >= 0 {
-                kbps = Int((db * 8.0 / dt) / 1000.0)
-            }
-        }
-
-        let jitterMs: Int?
-        if let jitterSeconds {
-            jitterMs = Int((jitterSeconds * 1000.0).rounded())
-        } else {
-            jitterMs = nil
-        }
-
-        let playoutDelayMs: Int? = {
-            guard let jitterBufferDelaySeconds,
-                  let jitterBufferEmittedCount,
-                  jitterBufferEmittedCount > 0 else {
-                return nil
-            }
-
-            if let lastDelay = lastJitterBufferDelaySeconds,
-               let lastEmitted = lastJitterBufferEmittedCount {
-                let dDelay = jitterBufferDelaySeconds - lastDelay
-                let dEmit = jitterBufferEmittedCount - lastEmitted
-                if dDelay >= 0, dEmit > 0 {
-                    return Int(((dDelay / dEmit) * 1000.0).rounded())
-                }
-            }
-
-            return Int(((jitterBufferDelaySeconds / jitterBufferEmittedCount) * 1000.0).rounded())
-        }()
-
-        let decodeMs: Int?
-        if let totalDecodeTimeSeconds,
-           let framesDecoded,
-           framesDecoded > 0 {
-            decodeMs = Int(((totalDecodeTimeSeconds / framesDecoded) * 1000.0).rounded())
-        } else {
-            decodeMs = nil
-        }
-
-        let rttMs: Int?
-        if let currentRoundTripTimeSeconds {
-            rttMs = Int((currentRoundTripTimeSeconds * 1000.0).rounded())
-        } else {
-            rttMs = nil
-        }
-
-        await MainActor.run {
-            self.lastInboundVideoBytesReceived = bytesReceived
-            self.lastInboundVideoBytesTimestamp = now
-            self.lastJitterBufferDelaySeconds = jitterBufferDelaySeconds
-            self.lastJitterBufferEmittedCount = jitterBufferEmittedCount
-            self.inboundVideoKbps = kbps
-            self.inboundVideoPlayoutDelayMs = playoutDelayMs
-            self.inboundVideoJitterMs = jitterMs
-            self.inboundVideoDecodeMs = decodeMs
-            self.inboundVideoPacketsLost = packetsLost
-            self.iceCurrentRoundTripTimeMs = rttMs
         }
 
         guard let audioPeerConnection else {
-            await MainActor.run {
-                self.lastInboundAudioBytesReceived = nil
-                self.lastInboundAudioBytesTimestamp = nil
-                self.lastAudioJitterBufferDelaySeconds = nil
-                self.lastAudioJitterBufferEmittedCount = nil
-                self.inboundAudioKbps = nil
-                self.inboundAudioPlayoutDelayMs = nil
-                self.inboundAudioJitterMs = nil
-                self.inboundAudioPacketsLost = nil
-                self.audioIceCurrentRoundTripTimeMs = nil
-            }
+            resetAudioStats()
             return
         }
-
-        let lastAudioBytes = lastInboundAudioBytesReceived
-        let lastAudioTs = lastInboundAudioBytesTimestamp
 
         let audioReport = await audioPeerConnection.statistics()
-        func audioNumberValue(_ any: Any?) -> NSNumber? {
-            any as? NSNumber
-        }
-
-        var audioBytesReceived: Int64?
-        var audioJitterSeconds: Double?
-        var audioJitterBufferDelaySeconds: Double?
-        var audioJitterBufferEmittedCount: Double?
-        var audioPacketsLost: Int?
-        var audioCurrentRoundTripTimeSeconds: Double?
-
-        for statistic in audioReport.statistics.values {
-            if statistic.type == "candidate-pair" {
-                let selected = (statistic.values["selected"] as? Bool)
-                    ?? (audioNumberValue(statistic.values["selected"])?.boolValue)
-                    ?? false
-                guard selected else { continue }
-
-                if let rtt = audioNumberValue(statistic.values["currentRoundTripTime"])?.doubleValue {
-                    audioCurrentRoundTripTimeSeconds = rtt
-                }
-                continue
-            }
-
-            guard statistic.type == "inbound-rtp" else { continue }
-
-            if let kind = statistic.values["kind"] as? String, kind != "audio" { continue }
-            if let mediaType = statistic.values["mediaType"] as? String, mediaType != "audio" { continue }
-
-            if let n = audioNumberValue(statistic.values["bytesReceived"]) {
-                audioBytesReceived = n.int64Value
-            }
-            if let n = audioNumberValue(statistic.values["jitter"]) {
-                audioJitterSeconds = n.doubleValue
-            }
-            if let n = audioNumberValue(statistic.values["jitterBufferDelay"]) {
-                audioJitterBufferDelaySeconds = n.doubleValue
-            }
-            if let n = audioNumberValue(statistic.values["jitterBufferEmittedCount"]) {
-                audioJitterBufferEmittedCount = n.doubleValue
-            }
-            if let n = audioNumberValue(statistic.values["packetsLost"]) {
-                audioPacketsLost = n.intValue
-            }
-
-            break
-        }
-
-        let audioNow = Date().timeIntervalSince1970
-
-        guard let audioBytesReceived else {
-            await MainActor.run {
-                self.lastInboundAudioBytesReceived = nil
-                self.lastInboundAudioBytesTimestamp = nil
-                self.lastAudioJitterBufferDelaySeconds = nil
-                self.lastAudioJitterBufferEmittedCount = nil
-                self.inboundAudioKbps = nil
-                self.inboundAudioPlayoutDelayMs = nil
-                self.inboundAudioJitterMs = nil
-                self.inboundAudioPacketsLost = nil
-                self.audioIceCurrentRoundTripTimeMs = nil
-            }
-            return
-        }
-
-        var audioKbps: Int?
-        if let lastAudioBytes, let lastAudioTs {
-            let dt = audioNow - lastAudioTs
-            let db = Double(audioBytesReceived - lastAudioBytes)
-            if dt > 0, db >= 0 {
-                audioKbps = Int((db * 8.0 / dt) / 1000.0)
-            }
-        }
-
-        let audioJitterMs: Int?
-        if let audioJitterSeconds {
-            audioJitterMs = Int((audioJitterSeconds * 1000.0).rounded())
+        if let stats = parseInboundRTPStats(from: audioReport, mediaKind: "audio", now: Date().timeIntervalSince1970, tracker: &audioRTPTracker) {
+            inboundAudioKbps = stats.kbps
+            inboundAudioPlayoutDelayMs = stats.playoutDelayMs
+            inboundAudioJitterMs = stats.jitterMs
+            inboundAudioPacketsLost = stats.packetsLost
+            audioIceCurrentRoundTripTimeMs = stats.roundTripTimeMs
         } else {
-            audioJitterMs = nil
-        }
-
-        let audioPlayoutDelayMs: Int? = {
-            guard let audioJitterBufferDelaySeconds,
-                  let audioJitterBufferEmittedCount,
-                  audioJitterBufferEmittedCount > 0 else {
-                return nil
-            }
-
-            if let lastDelay = lastAudioJitterBufferDelaySeconds,
-               let lastEmitted = lastAudioJitterBufferEmittedCount {
-                let dDelay = audioJitterBufferDelaySeconds - lastDelay
-                let dEmit = audioJitterBufferEmittedCount - lastEmitted
-                if dDelay >= 0, dEmit > 0 {
-                    return Int(((dDelay / dEmit) * 1000.0).rounded())
-                }
-            }
-
-            return Int(((audioJitterBufferDelaySeconds / audioJitterBufferEmittedCount) * 1000.0).rounded())
-        }()
-
-        let audioRttMs: Int?
-        if let audioCurrentRoundTripTimeSeconds {
-            audioRttMs = Int((audioCurrentRoundTripTimeSeconds * 1000.0).rounded())
-        } else {
-            audioRttMs = nil
-        }
-
-        await MainActor.run {
-            self.lastInboundAudioBytesReceived = audioBytesReceived
-            self.lastInboundAudioBytesTimestamp = audioNow
-            self.lastAudioJitterBufferDelaySeconds = audioJitterBufferDelaySeconds
-            self.lastAudioJitterBufferEmittedCount = audioJitterBufferEmittedCount
-            self.inboundAudioKbps = audioKbps
-            self.inboundAudioPlayoutDelayMs = audioPlayoutDelayMs
-            self.inboundAudioJitterMs = audioJitterMs
-            self.inboundAudioPacketsLost = audioPacketsLost
-            self.audioIceCurrentRoundTripTimeMs = audioRttMs
+            resetAudioStats()
         }
     }
     
@@ -1362,30 +1230,10 @@ class WebRTCManager: NSObject, ObservableObject {
         latency = 0
         videoSize = nil
         setFrameCaptureEnabled(false)
-        inboundVideoKbps = nil
         inboundFps = nil
-        inboundVideoPlayoutDelayMs = nil
-        inboundVideoJitterMs = nil
-        inboundVideoDecodeMs = nil
-        inboundVideoPacketsLost = nil
-        iceCurrentRoundTripTimeMs = nil
-        inboundAudioKbps = nil
-        inboundAudioPlayoutDelayMs = nil
-        inboundAudioJitterMs = nil
-        inboundAudioPacketsLost = nil
-        audioIceCurrentRoundTripTimeMs = nil
-        lastInboundVideoBytesReceived = nil
-        lastInboundVideoBytesTimestamp = nil
-        lastInboundAudioBytesReceived = nil
-        lastInboundAudioBytesTimestamp = nil
-        lastAudioJitterBufferDelaySeconds = nil
-        lastAudioJitterBufferEmittedCount = nil
-        streamHealthQueue.sync {
-            lastVideoFrameTime = nil
-            fpsWindowStartTime = 0
-            fpsFrameCount = 0
-            lastFpsPublishTime = 0
-        }
+        resetVideoStats()
+        resetAudioStats()
+        streamHealthState.withLock { $0.reset() }
     }
 
     private static func ensureMicrophoneAccess() async -> Bool {
@@ -1419,149 +1267,139 @@ class WebRTCManager: NSObject, ObservableObject {
 }
 
 // MARK: - RTCPeerConnectionDelegate
-extension WebRTCManager: @preconcurrency RTCPeerConnectionDelegate {
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {
+extension WebRTCManager: RTCPeerConnectionDelegate {
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {
         Task { @MainActor in
             print("Signaling state changed: \(stateChanged)")
         }
     }
-    
-    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
         Task { @MainActor in
             print("Media stream added")
         }
     }
-    
-    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
         Task { @MainActor in
             print("Media stream removed")
         }
     }
-    
-    func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
+
+    nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
         Task { @MainActor in
             print("Should negotiate")
         }
     }
-    
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCIceConnectionState) {
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCIceConnectionState) {
+        let pcID = ObjectIdentifier(peerConnection)
         Task { @MainActor in
             // Drive UI connection state from the video peer connection only.
             // Audio may connect/disconnect independently when split into a separate PeerConnection.
-            guard peerConnection === self.peerConnection else {
+            guard let videoPC = self.peerConnection, pcID == ObjectIdentifier(videoPC) else {
                 print("(audio) ICE connection state changed: \(stateChanged)")
                 return
             }
 
-            isConnected = (stateChanged == .connected || stateChanged == .completed)
-            if isConnected {
-                isConnecting = false
-                hasEverConnectedToStream = true
-                connectedIceTime = CACurrentMediaTime()
-                lastDisconnectReason = nil
+            self.isConnected = (stateChanged == .connected || stateChanged == .completed)
+            if self.isConnected {
+                self.isConnecting = false
+                self.hasEverConnectedToStream = true
+                self.connectedIceTime = CACurrentMediaTime()
+                self.lastDisconnectReason = nil
             } else {
                 if stateChanged == .disconnected {
-                    lastDisconnectReason = "Video connection lost"
-                    isConnecting = false
+                    self.lastDisconnectReason = "Video connection lost"
+                    self.isConnecting = false
                 } else if stateChanged == .failed {
-                    lastDisconnectReason = "Video connection failed"
-                    isConnecting = false
+                    self.lastDisconnectReason = "Video connection failed"
+                    self.isConnecting = false
                 } else if stateChanged == .closed {
-                    lastDisconnectReason = "Video connection closed"
-                    isConnecting = false
+                    self.lastDisconnectReason = "Video connection closed"
+                    self.isConnecting = false
                 }
             }
             print("ICE connection state changed: \(stateChanged)")
         }
     }
-    
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCIceGatheringState) {
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCIceGatheringState) {
+        let pcID = ObjectIdentifier(peerConnection)
         Task { @MainActor in
             print("ICE gathering state changed: \(stateChanged)")
-
-            guard peerConnection === self.peerConnection || peerConnection === self.audioPeerConnection else { return }
-            if stateChanged == .complete {
-                do {
-                    if peerConnection === self.audioPeerConnection {
-                        if let handleId = self.janusAudioHandleId {
-                            try await sendJanusTrickleCompleted(handleId: handleId)
-                        }
-                    } else {
-                        if let handleId = self.janusHandleId {
-                            try await sendJanusTrickleCompleted(handleId: handleId)
-                        }
-                    }
-                } catch {
-                    // ignore
-                }
-            }
+            guard stateChanged == .complete, let handleId = self.janusHandleID(forPeerConnectionID: pcID) else { return }
+            try? await self.sendJanusTrickleCompleted(handleId: handleId)
         }
     }
-    
-    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        let pcID = ObjectIdentifier(peerConnection)
+        let sdp = candidate.sdp
+        let sdpMid = candidate.sdpMid
+        let sdpMLineIndex = candidate.sdpMLineIndex
         Task { @MainActor in
+            guard let handleId = self.janusHandleID(forPeerConnectionID: pcID) else { return }
             do {
-                guard peerConnection === self.peerConnection || peerConnection === self.audioPeerConnection else { return }
-                if peerConnection === self.audioPeerConnection {
-                    if let handleId = self.janusAudioHandleId {
-                        try await sendJanusTrickleCandidate(candidate, handleId: handleId)
-                    }
-                } else {
-                    if let handleId = self.janusHandleId {
-                        try await sendJanusTrickleCandidate(candidate, handleId: handleId)
-                    }
-                }
+                try await self.sendJanusTrickleCandidate(sdp: sdp, sdpMid: sdpMid, sdpMLineIndex: sdpMLineIndex, handleId: handleId)
             } catch {
                 print("Failed to send Janus ICE candidate: \(error)")
             }
         }
     }
-    
-    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {
         Task { @MainActor in
             print("ICE candidates removed")
         }
     }
-    
-    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         Task { @MainActor in
             print("Data channel opened")
         }
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams: [RTCMediaStream]) {
-        if peerConnection === audioPeerConnection, let track = rtpReceiver.track as? RTCAudioTrack {
-            track.isEnabled = audioEnabled
-            track.source.volume = playbackVolume
-            return
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams: [RTCMediaStream]) {
+        let pcID = ObjectIdentifier(peerConnection)
+        let trackBox = SendableBox(value: rtpReceiver.track)
+        Task { @MainActor in
+            if let audioPC = self.audioPeerConnection,
+               pcID == ObjectIdentifier(audioPC),
+               let track = trackBox.value as? RTCAudioTrack {
+                track.isEnabled = self.audioEnabled
+                track.source.volume = self.playbackVolume
+                return
+            }
+            guard let videoPC = self.peerConnection, pcID == ObjectIdentifier(videoPC) else { return }
+            self.applyPlayoutDelayHintIfPossible()
+            guard let track = trackBox.value as? RTCVideoTrack else { return }
+            self.videoTrack = track
+            if let videoView = self.videoView {
+                track.add(videoView)
+            }
+            track.add(self)
         }
-        guard peerConnection === self.peerConnection else { return }
-        applyPlayoutDelayHintIfPossible()
-        guard let track = rtpReceiver.track as? RTCVideoTrack else { return }
-        videoTrack = track
-        if let videoView {
-            track.add(videoView)
-        }
-        track.add(self)
     }
 }
 
 // MARK: - RTCDataChannelDelegate
-extension WebRTCManager: @preconcurrency RTCDataChannelDelegate {
-    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+extension WebRTCManager: RTCDataChannelDelegate {
+    nonisolated func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+        let readyState = dataChannel.readyState
         Task { @MainActor in
-            print("Data channel state changed: \(dataChannel.readyState)")
+            print("Data channel state changed: \(readyState)")
         }
     }
-    
-    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+
+    nonisolated func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         guard buffer.isBinary,
               let message = try? JSONDecoder().decode(InputMessage.self, from: buffer.data) else {
             return
         }
-        
+
         Task { @MainActor in
-            await handleDataChannelMessage(message)
+            await self.handleDataChannelMessage(message)
         }
     }
     
@@ -1582,62 +1420,64 @@ extension WebRTCManager: @preconcurrency RTCDataChannelDelegate {
  }
 
 // MARK: - RTCVideoRenderer
-extension WebRTCManager: @preconcurrency RTCVideoRenderer {
-    func renderFrame(_ frame: RTCVideoFrame?) {
+extension WebRTCManager: RTCVideoRenderer {
+    nonisolated func renderFrame(_ frame: RTCVideoFrame?) {
         guard let frame else { return }
 
         let now = CACurrentMediaTime()
+        let minInterval: CFTimeInterval = 1.0 / 12.0
 
-        let fpsToPublish: Double? = streamHealthQueue.sync {
-            lastVideoFrameTime = now
+        let (fpsToPublish, shouldCapture): (Double?, Bool) = streamHealthState.withLock { state in
+            state.lastVideoFrameTime = now
 
-            if fpsWindowStartTime == 0 {
-                fpsWindowStartTime = now
-                lastFpsPublishTime = now
+            if state.fpsWindowStartTime == 0 {
+                state.fpsWindowStartTime = now
+                state.lastFpsPublishTime = now
             }
 
-            fpsFrameCount += 1
+            state.fpsFrameCount += 1
 
-            if now - lastFpsPublishTime >= 0.5 {
-                let dt = now - fpsWindowStartTime
+            let fps: Double?
+            if now - state.lastFpsPublishTime >= 0.5 {
+                let dt = now - state.fpsWindowStartTime
                 // Both the title and the statistics panel display whole frames per second.
-                let fps: Double? = dt > 0 ? (Double(fpsFrameCount) / dt).rounded() : nil
-                fpsWindowStartTime = now
-                fpsFrameCount = 0
-                lastFpsPublishTime = now
-                return fps
+                fps = dt > 0 ? (Double(state.fpsFrameCount) / dt).rounded() : nil
+                state.fpsWindowStartTime = now
+                state.fpsFrameCount = 0
+                state.lastFpsPublishTime = now
+            } else {
+                fps = nil
             }
-            return nil
+
+            let capture: Bool
+            if state.isFrameCaptureEnabled, now - state.lastFrameCaptureTime >= minInterval {
+                state.lastFrameCaptureTime = now
+                capture = true
+            } else {
+                capture = false
+            }
+
+            return (fps, capture)
         }
 
         if let fpsToPublish {
             Task { @MainActor in
-                if inboundFps != fpsToPublish { inboundFps = fpsToPublish }
+                if self.inboundFps != fpsToPublish { self.inboundFps = fpsToPublish }
             }
         }
 
-        guard isFrameCaptureEnabled else { return }
-
-        let minInterval: CFTimeInterval = 1.0 / 12.0
-        if now - lastFrameCaptureTime < minInterval {
-            return
-        }
-        lastFrameCaptureTime = now
-
-        if let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
-            let pb = cvBuffer.pixelBuffer
-            Task { @MainActor in
-                guard isFrameCaptureEnabled else { return }
-                currentFrame = pb
-            }
+        guard shouldCapture, let cvBuffer = frame.buffer as? RTCCVPixelBuffer else { return }
+        let box = SendableBox(value: cvBuffer.pixelBuffer)
+        Task { @MainActor in
+            guard self.streamHealthState.withLock({ $0.isFrameCaptureEnabled }) else { return }
+            self.currentFrame = box.value
         }
     }
-    
-    func setSize(_ size: CGSize) {
+
+    nonisolated func setSize(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
         Task { @MainActor in
-            if size.width > 0, size.height > 0 {
-                videoSize = size
-            }
+            self.videoSize = size
         }
     }
 }
@@ -1663,25 +1503,26 @@ enum WebRTCError: Error {
     }
 }
 
-struct InputMessage: Codable {
+struct InputMessage: Codable, Sendable {
     let type: String
     let timestamp: TimeInterval?
 }
 
 #else
 
+@Observable
 @MainActor
-final class WebRTCManager: NSObject, ObservableObject {
-    @Published var isConnected = false
-    @Published var isConnecting = false
-    @Published var hasEverConnectedToStream = false
-    @Published var isStreamStalled = false
-    @Published var lastDisconnectReason: String?
-    @Published var lastVideoFrameAgeSeconds: Int?
-    @Published var latency: Int = 0
-    @Published var currentFrame: CVPixelBuffer?
-    @Published var audioEnabled = false
-    @Published var micEnabled = false
+final class WebRTCManager: NSObject {
+    var isConnected = false
+    var isConnecting = false
+    var hasEverConnectedToStream = false
+    var isStreamStalled = false
+    var lastDisconnectReason: String?
+    var lastVideoFrameAgeSeconds: Int?
+    var latency: Int = 0
+    var currentFrame: CVPixelBuffer?
+    var audioEnabled = false
+    var micEnabled = false
     
     func connect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async throws {
         isConnected = false

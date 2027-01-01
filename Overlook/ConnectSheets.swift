@@ -59,7 +59,7 @@ struct ConnectionDevicePicker: NSViewRepresentable {
 }
 
 struct AutomaticConnectionToggle: View {
-    @EnvironmentObject private var manager: KVMDeviceManager
+    @Environment(KVMDeviceManager.self) private var manager
     let device: KVMDevice
 
     var body: some View {

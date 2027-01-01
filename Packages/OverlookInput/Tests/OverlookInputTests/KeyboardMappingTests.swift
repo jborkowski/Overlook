@@ -42,6 +42,9 @@ private final class SimulatedPasteBoard: URLProtocol {
             let payload = String(decoding: readBody(from: request), as: UTF8.self)
             Self.appendPrintRequest(PrintRequest(query: url.query ?? "", body: payload))
             bodyData = Data(#"{"ok":true,"result":{}}"#.utf8)
+        case ("POST", "/api/hid/events/send_shortcut"):
+            Self.appendPrintRequest(PrintRequest(query: url.query?.removingPercentEncoding ?? "", body: ""))
+            bodyData = Data(#"{"ok":true,"result":{}}"#.utf8)
         case ("GET", "/api/ws"):
             client!.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
@@ -331,6 +334,16 @@ struct KeyboardMappingTests {
         #expect(KeyboardLayoutMapper.hidStrokes(for: "abc", layout: .deviceKeymap("fr")) == nil)
     }
 
+    @Test func polishColemak() {
+        let keys = ["KeyA", "KeyC", "KeyK", "KeyU", "KeyJ", "Semicolon", "KeyD", "KeyX", "KeyZ"]
+        let lower = "ąćęłńóśźż"
+        #expect(KeyboardLayoutMapper.hidStrokes(for: lower, layout: .colemakPL)?.map(\.keys) ==
+                keys.map { ["AltRight", $0] })
+        #expect(KeyboardLayoutMapper.hidStrokes(for: lower.uppercased(), layout: .colemakPL)?.map(\.keys) ==
+                keys.map { ["AltRight", "ShiftLeft", $0] })
+        #expect(KeyboardLayoutMapper.hidStrokes(for: lower, layout: .colemak) == nil)
+    }
+
     @Test func hidPrintPayload() {
         let cases: [(input: String, keymap: String?, expectedText: String, expectedKeymap: String?)] = [
             ("hello", "colemak", "hkuu;", "en-us"),
@@ -513,17 +526,40 @@ struct KeyboardMappingTests {
             SimulatedPasteBoard.PrintRequest(query: "keymap=en-us&limit=0", body: ":sgksP 123!\nhkuu;")
         ])
 
+        var matching = device
+        matching.pasteKeymap = nil
+        input.localKeyboardLayout = .colemakPL
+        input.setKeyboardDevice(matching)
+        input.setDeviceKeymap("en-us")
+        SimulatedPasteBoard.printRequests = []
+        input.startPaste(client: client, keymap: nil, releases: nil,
+                         readText: { "eŁźo" }, stillActive: { true })
+        while input.isPasteInProgress { await Task.yield() }
+        #expect(SimulatedPasteBoard.printRequests == [
+            .init(query: "keymap=en-us&limit=0", body: "k"),
+            .init(query: "keys=AltRight,ShiftLeft,KeyU", body: ""),
+            .init(query: "keys=AltRight,KeyX", body: ""),
+            .init(query: "keymap=en-us&limit=0", body: ";"),
+        ])
+
         // Live key event symmetry: changing local layout between keyDown and releaseHeldInput / keyUp
         // still releases the exact HID key name sent when the key was pressed.
         if let server = await LocalHIDWebSocketServer() {
             defer { server.stop() }
             let wsClient = try GLKVMClient(host: "127.0.0.1", port: 8080, allowInsecureTLS: false)
             let wsInput = InputManager()
-            wsInput.localKeyboardLayout = .colemak
-            wsInput.setDeviceKeymap("en-us")
+            wsInput.localKeyboardLayout = .colemakPL
+            wsInput.setKeyboardDevice(matching)
             wsInput.setGLKVMClient(wsClient)
             await server.waitForConnection()
 
+            wsInput.sendKeyCombination([UInt16(kVK_ANSI_K)], modifiers: [])
+            let matched = await server.waitForFrames(count: 2)
+            #expect(matched == [.init(key: "KeyK", isDown: true), .init(key: "KeyK", isDown: false)])
+            server.clearFrames()
+            var different = matching
+            different.pasteKeymap = "en-us"
+            wsInput.setKeyboardDevice(different)
             wsInput.sendKeyCombination([UInt16(kVK_ANSI_K)], modifiers: [])
             // Immediately flip local layout before the 50ms delayed keyUp fires.
             wsInput.localKeyboardLayout = .qwertyUS

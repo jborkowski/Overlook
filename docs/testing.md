@@ -91,6 +91,7 @@ Use a signed build (`just vision`) on Apple Vision Pro (visionOS 26+) or run in 
 4. Connect locally and over a VPN. Verify default **Direct Touch** eye-gaze + pinch (`.indirect`) alignment in all four corners, the one-shot **Next Pinch Right-Click** arm and auto-disarm behavior, two-hand pinch-hold right-drag (red hold ring), and **Trackpad** mode / paired mouse or trackpad input with drag, right-click, and two-finger scroll.
    - Click a small target repeatedly with the trackpad, both stationary and immediately after moving. Each click should release before the next, without starting a drag. Pinch the same target with slight hand drift; the click should land where the pinch started. Check that a larger motion still pans and a hold still drags.
 5. Test a Bluetooth keyboard and the `SpatialVirtualKeyBar` (modifiers, function keys, Ctrl-Alt-Delete). Verify **View Only** blocks keyboard, pointer, and touch input while leaving OCR text selection available.
+   - With Polish Colemak active on the remote Mac, select **Colemak (PL)** in Overlook. Type and paste `Zażółć gęślą jaźń ĄĆĘŁŃÓŚŹŻ` and check for stuck Option or Shift. Enable **Use a different remote layout** for a QWERTY connection and confirm the override stays with that connection.
 6. Confirm mouse move throttling drops to `30 Hz` under Low Power Mode or thermal pressure.
 7. Briefly go `.inactive` for less than `5 s` and return to verify the stream stays active; exceed the `5 s` grace or move immediately to `.background` and confirm video, audio, and input suspend and recover cleanly on return.
 

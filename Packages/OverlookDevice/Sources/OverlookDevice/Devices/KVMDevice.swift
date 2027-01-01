@@ -8,7 +8,7 @@ public struct KVMDevice: Identifiable, Codable, Sendable {
     public var type: KVMDeviceType
     public var authToken: String
     public let capabilities: Set<KVMCapability>
-    /// Keyboard layout (kvmd keymap name) used to type pasted text; `nil` uses the device's keymap.
+    /// Remote layout override for typing and pasting. Keep the original persisted field name.
     public var pasteKeymap: String?
     public var customName: String?
     public var displayName: String { customName ?? name }

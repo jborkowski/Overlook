@@ -21,7 +21,7 @@ extension WebUISettingsPanel {
                 CaptureFrameColorControl()
             }
             #endif
-            Picker("Local keyboard", selection: $inputManager.localKeyboardLayout) {
+            Picker("Keyboard layout", selection: $inputManager.localKeyboardLayout) {
                 ForEach(LocalKeyboardLayout.allCases) { layout in
                     Text(layout.displayName).tag(layout)
                 }
@@ -35,57 +35,47 @@ extension WebUISettingsPanel {
             Text("Control from this Mac")
             #endif
         } footer: {
-            #if os(visionOS)
-            sectionFooter("visionOS reserves some keyboard shortcuts. Choose which commands to send in Shortcuts and match the local keyboard layout to your physical keyboard.")
-            #elseif os(iOS)
-            sectionFooter("iPadOS reserves some keyboard shortcuts. Choose which commands to send in Shortcuts and match the local keyboard layout to your physical keyboard.")
-            #elseif os(macOS)
+            #if os(macOS)
             sectionFooter(
                 (inputManager.usesExclusiveKeyboard
                     ? "Click the video to send shortcuts to the remote computer. Press \(inputManager.releaseKey.keyNames) to return control to this Mac."
                     : "Standard control keeps macOS shortcuts on this Mac. Choose which commands to send in Shortcuts.")
-                + " Choose your Mac’s physical keyboard layout so live typing maps accurately to the remote KVM keymap."
+                + " Overlook uses the same layout on both computers by default."
             )
+            #else
+            sectionFooter("Overlook uses the same layout on both devices by default. For Polish letters, select Colemak (PL) on both systems and here.")
             #endif
         }
-        Section {
-            if let device = liveSettingsDevice {
-                LabeledContent("Connection", value: device.displayName)
-                Picker("Paste layout", selection: Binding(
-                    get: { device.pasteKeymap ?? "" },
-                    set: { newValue in
-                        let normalized = newValue.isEmpty ? nil : newValue
-                        kvmDeviceManager.setPasteKeymap(normalized, for: device)
-                        if kvmDeviceManager.connectedDevice?.matches(host: device.host, port: device.port) == true {
-                            inputManager.setKeyboardDevice(liveSettingsDevice ?? device)
+        if let device = liveSettingsDevice {
+            Section {
+                Toggle("Use a different remote layout", isOn: Binding(
+                    get: { device.pasteKeymap != nil },
+                    set: { enabled in
+                        setRemoteLayout(enabled ? (config?.keymap ?? "en-us") : nil, for: device)
+                    }
+                ))
+                if let current = device.pasteKeymap {
+                    Picker("Remote keyboard", selection: Binding(
+                        get: { current },
+                        set: { setRemoteLayout($0, for: device) }
+                    )) {
+                        ForEach(remoteKeymaps(current: current), id: \.self) { keymap in
+                            Text(KeyboardLayoutKind(identifier: keymap).displayName).tag(keymap)
                         }
                     }
-                )) {
-                    Text(automaticPasteKeymapLabel()).tag("")
-                    ForEach(availablePasteKeymaps(current: device.pasteKeymap), id: \.self) { keymap in
-                        Text(KeyboardLayoutKind(identifier: keymap).displayName).tag(keymap)
-                    }
                 }
-            } else {
-                Text("Select a connection to customize its paste layout.")
-                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Advanced · \(device.displayName)")
+            } footer: {
+                sectionFooter("The remote layout applies to typing, pasted text and saved login passwords for this connection.")
             }
-        } header: {
-            Text("Paste layout")
-        } footer: {
-            sectionFooter("If pasted characters look wrong, match the paste layout to the remote computer’s keyboard. This choice is saved per device.")
         }
-        remoteControls {
-            Section("Remote keyboard") {
-                Toggle("Keyboard control", isOn: configBinding(
-                    get: { $0.keyboardControl }, set: { $0.keyboardControl = $1 }, defaultValue: true
-                ))
-                Picker("KVM keymap", selection: configBinding(
-                    get: { $0.keymap }, set: { $0.keymap = $1 }, defaultValue: "en-us"
-                )) {
-                    ForEach(availableKeymaps(), id: \.self) { Text($0).tag($0) }
-                }
-            }
+    }
+
+    private func setRemoteLayout(_ keymap: String?, for device: KVMDevice) {
+        kvmDeviceManager.setPasteKeymap(keymap, for: device)
+        if let connected = kvmDeviceManager.connectedDevice, connected.matches(host: device.host, port: device.port) {
+            inputManager.setKeyboardDevice(connected)
         }
     }
 
@@ -197,7 +187,7 @@ extension WebUISettingsPanel {
         }
     }
 
-    private func availableKeymaps() -> [String] {
+    func availableKeymaps() -> [String] {
         if let keymaps {
             let list = keymaps.keymaps.available
             if let current = config?.keymap, !current.isEmpty, !list.contains(current) {
@@ -212,35 +202,23 @@ extension WebUISettingsPanel {
     }
 
     /// Common kvmd keymap names, used when the device does not report its own list.
-    private static let fallbackPasteKeymaps: [String] = [
+    private static let fallbackKeymaps: [String] = [
         "en-us", "en-gb", "de", "de-ch", "fr", "fr-be", "fr-ch", "es", "it",
         "nl", "pt", "pt-br", "da", "fi", "no", "sv", "pl", "ja",
     ]
 
-    private func availablePasteKeymaps(current: String?) -> [String] {
+    private func remoteKeymaps(current: String) -> [String] {
         var list = keymaps?.keymaps.available ?? []
         if list.isEmpty {
-            list = Self.fallbackPasteKeymaps
+            list = Self.fallbackKeymaps
         }
-        if !list.contains(where: { $0.caseInsensitiveCompare("colemak") == .orderedSame }) {
-            if let enUSIndex = list.firstIndex(where: { $0.caseInsensitiveCompare("en-us") == .orderedSame }) {
-                list.insert("colemak", at: enUSIndex + 1)
-            } else {
-                list.insert("colemak", at: 0)
-            }
+        let builtIn: [KeyboardLayoutKind] = [.qwertyUS, .colemak, .colemakPL]
+        var seen = Set<KeyboardLayoutKind>()
+        return (builtIn.map(\.identifier) + list + [current]).compactMap { keymap in
+            let layout = KeyboardLayoutKind(identifier: keymap)
+            guard seen.insert(layout).inserted else { return nil }
+            return layout == KeyboardLayoutKind(identifier: current) ? current : keymap
         }
-        // Keep a saved layout selectable even if the device no longer lists it.
-        if let current, !current.isEmpty, !list.contains(current) {
-            list.insert(current, at: 0)
-        }
-        return list
-    }
-
-    private func automaticPasteKeymapLabel() -> String {
-        if let current = config?.keymap, !current.isEmpty {
-            return "Automatic (\(current))"
-        }
-        return "Automatic"
     }
 }
 

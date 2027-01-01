@@ -8,10 +8,20 @@ import UIKit
 public struct HIDKeyStroke: Equatable, Hashable, Sendable {
     public let key: String
     public let shift: Bool
+    public let option: Bool
 
-    public init(key: String, shift: Bool = false) {
+    public init(key: String, shift: Bool = false, option: Bool = false) {
         self.key = key
         self.shift = shift
+        self.option = option
+    }
+
+    public var keys: [String] {
+        var keys: [String] = []
+        if option { keys.append("AltRight") }
+        if shift { keys.append("ShiftLeft") }
+        keys.append(key)
+        return keys
     }
 }
 
@@ -41,6 +51,17 @@ public enum KeyboardLayoutMapper {
     private static let qwertyToColemakPhysical: [String: String] = Dictionary(
         uniqueKeysWithValues: colemakPhysicalToQWERTY.map { ($0.value, $0.key) }
     )
+
+    // PolishColemakCapital uses Option with the Colemak letter (X for ź).
+    private static let polishStrokes: [Character: HIDKeyStroke] = {
+        var strokes: [Character: HIDKeyStroke] = [:]
+        for (letter, base) in zip("ąćęłńóśźż", "ACELNOSXZ") {
+            let key = qwertyToColemakPhysical["Key\(base)"] ?? "Key\(base)"
+            strokes[letter] = HIDKeyStroke(key: key, option: true)
+            strokes[Character(letter.uppercased())] = HIDKeyStroke(key: key, shift: true, option: true)
+        }
+        return strokes
+    }()
 
     private static let qwertyCharToStroke: [Character: HIDKeyStroke] = {
         var map: [Character: HIDKeyStroke] = [
@@ -85,6 +106,9 @@ public enum KeyboardLayoutMapper {
             guard let pointer = TISGetInputSourceProperty(source, property) else { continue }
             let value = Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
             if value.localizedCaseInsensitiveContains("colemak") {
+                if value.localizedCaseInsensitiveContains("polish") || value.localizedCaseInsensitiveContains("colemak-pl") {
+                    return .colemakPL
+                }
                 return .colemak
             }
         }
@@ -93,11 +117,12 @@ public enum KeyboardLayoutMapper {
     }
 
     public static func hidStroke(for character: Character, layout: KeyboardLayoutKind) -> HIDKeyStroke? {
+        if layout == .colemakPL, let stroke = polishStrokes[character] { return stroke }
         guard let qwertyStroke = qwertyCharToStroke[character] else { return nil }
         switch layout {
         case .qwertyUS:
             return qwertyStroke
-        case .colemak:
+        case .colemak, .colemakPL:
             let physicalKey = qwertyToColemakPhysical[qwertyStroke.key] ?? qwertyStroke.key
             return HIDKeyStroke(key: physicalKey, shift: qwertyStroke.shift)
         case .deviceKeymap:
@@ -116,7 +141,8 @@ public enum KeyboardLayoutMapper {
     }
 
     public static func hidPrintPayload(for text: String, remoteKeymap: String?) -> (text: String, keymap: String?) {
-        guard let remoteKeymap, KeyboardLayoutKind(identifier: remoteKeymap) == .colemak else {
+        let layout = KeyboardLayoutKind(identifier: remoteKeymap)
+        guard layout == .colemak || layout == .colemakPL else {
             return (text, remoteKeymap)
         }
         var mapped = String()
@@ -148,9 +174,9 @@ public enum KeyboardLayoutMapper {
     ) -> String {
         guard localLayout != remoteLayout else { return physicalHIDKey }
         switch (localLayout, remoteLayout) {
-        case (.colemak, .qwertyUS):
+        case (.colemak, .qwertyUS), (.colemakPL, .qwertyUS):
             return colemakPhysicalToQWERTY[physicalHIDKey] ?? physicalHIDKey
-        case (.qwertyUS, .colemak):
+        case (.qwertyUS, .colemak), (.qwertyUS, .colemakPL):
             return qwertyToColemakPhysical[physicalHIDKey] ?? physicalHIDKey
         default:
             return physicalHIDKey

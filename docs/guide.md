@@ -50,7 +50,9 @@ Transfers from the Mac type plain text through the KVM. The remote clipboard kee
 
 Press **Escape** without modifiers or click **Cancel** on the progress bar to stop typing, even within a chunk. The progress bar appears after a short delay. It stays hidden in Clean View, where Escape still works. Releasing control, entering View Only, disconnecting, or signing in again also cancels the paste. A video reconnect within the same session can continue the paste. Text already typed remains on the remote. Canceling is silent and sends no further chunks.
 
-If symbols or letters come out wrong, select the remote keyboard layout under **Settings → Keyboard → Paste layout**. **Automatic** uses the KVM keymap. Selecting a layout can skip a network request on each paste.
+Choose your layout under **Settings → Keyboard → Keyboard layout**. Overlook assumes both computers use the same layout and forwards physical keys unchanged. For Polish Colemak, select **Colemak (PL)** and make sure the remote computer uses Polish Colemak. **Colemak (EN)** uses the same letter positions without the Polish Option combinations.
+
+If a remote computer uses another layout, enable **Use a different remote layout** and choose **Remote keyboard** for that connection. This affects typing, pasting and saved login passwords. Existing paste layout selections are preserved as overrides. **Hardware → KVM keymap** changes the KVM itself. With **Automatic**, Overlook falls back to that keymap for generated text when it can't identify a more specific layout.
 
 Both text-transfer shortcuts are configurable per KVM under **Settings → Shortcuts → Clipboard**. Clear a shortcut to use its menu item only. Screen-text copying starts as a menu action and also works in **View Only**. OCR runs on the Mac. Larger text and a sharper stream generally produce better results. Insert and Ctrl+Alt+Delete can have separate shortcuts in standard capture mode.
 
@@ -104,5 +106,5 @@ Each click sends one command after Overlook checks that the same KVM session is 
 | Video is blank or unstable | Open the device’s own console and check **Settings → Connections → Stream details** in Overlook. Use **Reconnect** when the stream has stopped. |
 | The video connection reports HTTP 502 at `/janus/ws` | On affected firmware, open the device’s web console and change **Video → Transfer** from **WebRTC (Native)** to **WebRTC**, then reconnect. |
 | The Mac launcher still opens | Click the video, look for the capture frame and check Accessibility permission for the installed copy. |
-| Typed paste produces the wrong characters | Give the remote field focus and match **Paste layout** to the remote computer’s keyboard. |
+| Typed paste produces the wrong characters | Check **Settings → Keyboard** and match the layout to the remote computer. Check for a per-connection override. |
 | Screen text is hard to recognize | Increase the remote text size or stream quality, then select a smaller region. |

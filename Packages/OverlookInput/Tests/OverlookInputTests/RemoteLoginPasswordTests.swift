@@ -256,6 +256,13 @@ struct RemoteLoginPasswordTests {
             KeyAction(key: "Enter", state: true), KeyAction(key: "Enter", state: false),
         ])
 
+        let polishActions = await runDispatch("Ś", layout: .colemakPL, pressReturn: false)
+        #expect(polishActions == [
+            KeyAction(key: "AltRight", state: true), KeyAction(key: "ShiftLeft", state: true),
+            KeyAction(key: "KeyD", state: true), KeyAction(key: "KeyD", state: false),
+            KeyAction(key: "ShiftLeft", state: false), KeyAction(key: "AltRight", state: false),
+        ])
+
         // 3. Unmapped characters reject with non-secret error and send zero keystrokes.
         let secretWithEmoji = "secret🔒pw"
         let emojiActions = await runDispatch(secretWithEmoji, layout: .qwertyUS, pressReturn: true)

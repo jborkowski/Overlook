@@ -112,8 +112,7 @@ public final class InputManager {
     @ObservationIgnored private var transportWatchToken: UUID?
     @ObservationIgnored private var transportWasStreamReady = false
 
-    /// Keyboard layout for typing pasted text on the remote; `nil` uses the device's keymap.
-    @ObservationIgnored var pasteKeymap: String?
+    @ObservationIgnored var remoteLayoutOverride: String?
     @ObservationIgnored var deviceKeymap: String?
     @ObservationIgnored var pasteTask: Task<Void, Never>?
     @ObservationIgnored var activeTypingTaskID: UUID?
@@ -123,7 +122,15 @@ public final class InputManager {
     public var isTypingPassword: Bool { typingSource == .password }
 
     public var effectiveLocalLayout: KeyboardLayoutKind { localKeyboardLayout.resolvedLayout() }
-    public var effectiveRemoteLayout: KeyboardLayoutKind { KeyboardLayoutKind(identifier: pasteKeymap ?? deviceKeymap) }
+    var remoteTypingKeymap: String? {
+        if let remoteLayoutOverride { return remoteLayoutOverride }
+        let local = effectiveLocalLayout
+        // Automatic reports QWERTY even for unidentified layouts. Keep the KVM's
+        // locale for generated text when there is no more specific local choice.
+        if localKeyboardLayout == .automatic, local == .qwertyUS { return deviceKeymap }
+        return local.identifier
+    }
+    public var effectiveRemoteLayout: KeyboardLayoutKind { KeyboardLayoutKind(identifier: remoteTypingKeymap) }
     @ObservationIgnored var clipboardCapture = ClipboardShortcutCapture()
     @ObservationIgnored var shortcutConnection: String?
     /// The device answers a print request only after typing it (about 80 characters per second)
@@ -286,7 +293,7 @@ public final class InputManager {
 
     public func setKeyboardDevice(_ device: KVMDevice?) {
         let rawKeymap = device?.pasteKeymap?.trimmingCharacters(in: .whitespacesAndNewlines)
-        pasteKeymap = (rawKeymap?.isEmpty == false) ? rawKeymap : nil
+        remoteLayoutOverride = (rawKeymap?.isEmpty == false) ? rawKeymap : nil
         let address = device?.connectionString.lowercased()
         if shortcutConnection != address {
             shortcutConnection = address

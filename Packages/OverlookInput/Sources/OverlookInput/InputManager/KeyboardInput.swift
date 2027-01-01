@@ -23,7 +23,7 @@ extension InputManager {
     func resolvedHIDKeyOnDown(for event: KeyEvent) -> String? {
         guard let physicalKey = KeyboardHID.hidName(forKeyCode: event.keyCode) else { return nil }
         let isShortcutChord = !event.modifiers.intersection([.command, .control, .option]).isEmpty
-        if isShortcutChord {
+        if remoteLayoutOverride == nil || isShortcutChord {
             return physicalKey
         }
         let localLayout: KeyboardLayoutKind
@@ -553,24 +553,18 @@ extension InputManager {
 
     static func sendHIDStroke(
         _ stroke: HIDKeyStroke,
-        pressedKey: inout String?,
-        shiftHeld: inout Bool,
+        pressed: inout [String],
         checkPress: @MainActor () throws -> Void = {},
         via sendKey: @MainActor (String, Bool) async throws -> Void
     ) async throws {
-        if stroke.shift {
+        for key in stroke.keys {
             try checkPress()
-            shiftHeld = true
-            try await sendKey("ShiftLeft", true)
+            pressed.append(key)
+            try await sendKey(key, true)
         }
-        try checkPress()
-        pressedKey = stroke.key
-        try await sendKey(stroke.key, true)
-        try await sendKey(stroke.key, false)
-        pressedKey = nil
-        if stroke.shift {
-            try await sendKey("ShiftLeft", false)
-            shiftHeld = false
+        while let key = pressed.last {
+            try await sendKey(key, false)
+            pressed.removeLast()
         }
     }
 
@@ -656,17 +650,15 @@ extension InputManager {
     private func sendTextStrokes(_ strokes: [HIDKeyStroke]) {
         if transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient {
             enqueueHIDTransition { [weak self] in
-                var pressedKey: String?
-                var shiftHeld = false
+                var pressed: [String] = []
                 for stroke in strokes {
                     guard let self, !self.isViewOnly, !self.isTypingPassword, self.glkvmWebSocketClient === ws else { return }
                     do {
-                        try await Self.sendHIDStroke(stroke, pressedKey: &pressedKey, shiftHeld: &shiftHeld) { key, state in
+                        try await Self.sendHIDStroke(stroke, pressed: &pressed) { key, state in
                             try await ws.sendHidKey(key: key, state: state)
                         }
                     } catch {
-                        if let pressedKey { try? await ws.sendHidKey(key: pressedKey, state: false) }
-                        if shiftHeld { try? await ws.sendHidKey(key: "ShiftLeft", state: false) }
+                    for key in pressed.reversed() { try? await ws.sendHidKey(key: key, state: false) }
                         return
                     }
                 }
@@ -675,32 +667,21 @@ extension InputManager {
         }
 
         for stroke in strokes {
-            guard let keyCode = KeyboardHID.macKeyCode(forHIDName: stroke.key) else { continue }
-            let modifiers: KeyboardModifierFlags = stroke.shift ? .shift : []
-            if stroke.shift {
-                sendWebRTCInput(type: "keyboard", data: [
-                    "keyCode": .int(56),
-                    "isKeyDown": .bool(true),
-                    "modifiers": .int(Int(modifiers.rawValue)),
-                    "timestamp": .double(CACurrentMediaTime()),
-                ])
-            }
-            for isDown in [true, false] {
-                sendWebRTCInput(type: "keyboard", data: [
-                    "keyCode": .int(Int(keyCode)),
-                    "isKeyDown": .bool(isDown),
-                    "modifiers": .int(Int(modifiers.rawValue)),
-                    "timestamp": .double(CACurrentMediaTime()),
-                ])
-            }
-            if stroke.shift {
-                sendWebRTCInput(type: "keyboard", data: [
-                    "keyCode": .int(56),
-                    "isKeyDown": .bool(false),
-                    "modifiers": .int(0),
-                    "timestamp": .double(CACurrentMediaTime()),
-                ])
-            }
+            sendWebRTCChord(stroke.keys)
+        }
+    }
+
+    func sendWebRTCChord(_ keys: [String]) {
+        let codes = keys.compactMap(KeyboardHID.macKeyCode(forHIDName:))
+        guard codes.count == keys.count else { return }
+        var flags: KeyboardModifierFlags = []
+        for code in codes {
+            if let modifier = KeyboardHID.modifier(forKeyCode: code) { flags.insert(modifier) }
+            sendWebRTCKey(code: code, isDown: true, modifiers: flags, timestamp: CACurrentMediaTime())
+        }
+        for code in codes.reversed() {
+            if let modifier = KeyboardHID.modifier(forKeyCode: code) { flags.remove(modifier) }
+            sendWebRTCKey(code: code, isDown: false, modifiers: flags, timestamp: CACurrentMediaTime())
         }
     }
 

@@ -2,7 +2,6 @@
 import Foundation
 import OverlookDevice
 import OverlookFoundation
-import QuartzCore
 import UIKit
 
 extension InputManager {
@@ -51,7 +50,7 @@ extension InputManager {
                         if let strokes = KeyboardLayoutMapper.hidStrokes(for: text, layout: layout) {
                             await self.sendSoftwareStrokes(strokes, modifiers: modifiers, stillActive: stillActive)
                         } else if !isShortcut && !modifiers.contains(.shift) {
-                            await self.typePastedText(text, client: client, keymap: self.pasteKeymap, releases: nil,
+                            await self.typePastedText(text, client: client, keymap: self.remoteTypingKeymap, releases: nil,
                                                       stillActive: stillActive, fromClipboard: false)
                             if self.pasteErrorMessage != nil { return }
                         }
@@ -68,15 +67,17 @@ extension InputManager {
         let modifierKeys: [(UIKeyModifierFlags, String)] = [
             (.control, "ControlLeft"), (.alternate, "AltLeft"), (.command, "MetaLeft"), (.shift, "ShiftLeft"),
         ]
-        func chord(for stroke: HIDKeyStroke) -> [(UIKeyModifierFlags, String)] {
-            let flags = stroke.shift ? modifiers.union(.shift) : modifiers
-            return modifierKeys.filter { flags.contains($0.0) && $0.1 != stroke.key } + [(UIKeyModifierFlags(), stroke.key)]
+        func chord(for stroke: HIDKeyStroke) -> [String] {
+            let keys = stroke.keys
+            return modifierKeys.compactMap { flag, key in
+                modifiers.contains(flag) && !keys.contains(key) ? key : nil
+            } + keys
         }
         if transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient {
             let transition = enqueueHIDTransition { [weak self] in
                 for stroke in strokes {
                     var pressed: [String] = []
-                    for (_, key) in chord(for: stroke) {
+                    for key in chord(for: stroke) {
                         guard stillActive(), self?.glkvmWebSocketClient === ws else { break }
                         pressed.append(key)
                         do {
@@ -93,23 +94,9 @@ extension InputManager {
             }
             await transition.value
         } else if transportMode == .webRTC {
-            let timestamp = CACurrentMediaTime()
             for stroke in strokes {
                 guard stillActive() else { return }
-                let keys = chord(for: stroke)
-                var flags: UIKeyModifierFlags = []
-                for (modifier, key) in keys {
-                    flags.formUnion(modifier)
-                    if let code = KeyboardHID.macKeyCode(forHIDName: key) {
-                        sendWebRTCKey(code: code, isDown: true, modifiers: flags, timestamp: timestamp)
-                    }
-                }
-                for (modifier, key) in keys.reversed() {
-                    flags.subtract(modifier)
-                    if let code = KeyboardHID.macKeyCode(forHIDName: key) {
-                        sendWebRTCKey(code: code, isDown: false, modifiers: flags, timestamp: timestamp)
-                    }
-                }
+                sendWebRTCChord(chord(for: stroke))
             }
         }
     }

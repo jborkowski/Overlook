@@ -22,7 +22,7 @@ extension InputManager {
     func pasteClipboardToRemote(in window: NSWindow, requiresCapture: Bool) {
         guard canTypeMacClipboard, let client = glkvmClient else { return }
         let releases = lastHIDTransition
-        let configuredKeymap = pasteKeymap
+        let configuredKeymap = remoteTypingKeymap
         startPaste(client: client, keymap: configuredKeymap, releases: releases, readText: {
             NSPasteboard.general.string(forType: .string)
         }, stillActive: { [weak self] in
@@ -41,7 +41,7 @@ extension InputManager {
 
     func pasteClipboardToRemote(requiresCapture: Bool) {
         guard canTypeMacClipboard, let client = glkvmClient else { return }
-        startPaste(client: client, keymap: pasteKeymap, releases: lastHIDTransition, readText: {
+        startPaste(client: client, keymap: remoteTypingKeymap, releases: lastHIDTransition, readText: {
             UIPasteboard.general.string
         }, stillActive: { [weak self] in
             guard let self else { return false }
@@ -86,10 +86,8 @@ extension InputManager {
         let keymap: String?
         if let explicit = Self.nonEmptyKeymap(configuredKeymap) {
             keymap = explicit
-        } else if let devicePasteKeymap = Self.nonEmptyKeymap(pasteKeymap) {
-            keymap = devicePasteKeymap
-        } else if let cachedDeviceKeymap = Self.nonEmptyKeymap(deviceKeymap) {
-            keymap = cachedDeviceKeymap
+        } else if let resolved = remoteTypingKeymap {
+            keymap = resolved
         } else {
             keymap = try? await client.getSystemConfig().keymap
         }
@@ -128,8 +126,7 @@ extension InputManager {
             for chunk in Self.chunksForRemotePaste(content, maxLength: Self.pasteChunkLength) {
                 try Task.checkCancellation()
                 guard fromClipboard || stillActive() else { return }
-                let payload = KeyboardLayoutMapper.hidPrintPayload(for: chunk, remoteKeymap: effectiveKeymap)
-                try await client.hidPrint(text: payload.text, keymap: payload.keymap, limit: 0)
+                try await sendPasteChunk(chunk, keymap: effectiveKeymap, client: client)
                 try Task.checkCancellation()
                 typedCharacters += chunk.count
                 pasteProgress = PasteProgress(typedCharacters: typedCharacters, totalCharacters: total)
@@ -143,6 +140,29 @@ extension InputManager {
         pasteProgress = nil
     }
 
+    private func sendPasteChunk(_ chunk: String, keymap: String?, client: GLKVMClient) async throws {
+        func sendText(_ text: Substring) async throws {
+            guard !text.isEmpty else { return }
+            try Task.checkCancellation()
+            let payload = KeyboardLayoutMapper.hidPrintPayload(for: String(text), remoteKeymap: keymap)
+            try await client.hidPrint(text: payload.text, keymap: payload.keymap, limit: 0)
+        }
+
+        var start = chunk.startIndex
+        if KeyboardLayoutKind(identifier: keymap) == .colemakPL {
+            // The KVM's en-us print map can't express Option chords.
+            for index in chunk.indices {
+                guard let stroke = KeyboardLayoutMapper.hidStroke(for: chunk[index], layout: .colemakPL),
+                      stroke.option else { continue }
+                try await sendText(chunk[start..<index])
+                try Task.checkCancellation()
+                try await client.sendHidShortcut(keys: stroke.keys)
+                start = chunk.index(after: index)
+            }
+        }
+        try await sendText(chunk[start...])
+    }
+
     public func typeRemoteLoginPassword(
         for device: KVMDevice,
         password: String,
@@ -154,7 +174,7 @@ extension InputManager {
               pasteTask == nil, !isViewOnly, pasteErrorMessage == nil else {
             return
         }
-        let configuredKeymap = Self.nonEmptyKeymap(device.pasteKeymap) ?? pasteKeymap
+        let configuredKeymap = Self.nonEmptyKeymap(device.pasteKeymap) ?? remoteTypingKeymap
         let explicitLayout = configuredKeymap.map { KeyboardLayoutKind(identifier: $0) }
         startTypingPassword(
             password,
@@ -221,28 +241,20 @@ extension InputManager {
                     }
                 }
 
-                var pressedKey: String?
-                var shiftHeld = false
+                var pressed: [String] = []
                 do {
                     for stroke in strokes {
                         try Task.checkCancellation()
                         guard !self.isViewOnly, stillActive() else { return }
-                        try await Self.sendHIDStroke(stroke, pressedKey: &pressedKey, shiftHeld: &shiftHeld, checkPress: {
+                        try await Self.sendHIDStroke(stroke, pressed: &pressed, checkPress: {
                             try Task.checkCancellation()
                             guard !self.isViewOnly, stillActive() else { throw CancellationError() }
                         }, via: sendKey)
                     }
                 } catch {
-                    let keyToRelease = pressedKey
-                    let shouldReleaseShift = shiftHeld
-                    if (keyToRelease != nil || shouldReleaseShift), canRelease() {
-                        let cleanup = Task { @MainActor in
-                            if let keyToRelease {
-                                try? await sendKey(keyToRelease, false)
-                            }
-                            if shouldReleaseShift {
-                                try? await sendKey("ShiftLeft", false)
-                            }
+                    if !pressed.isEmpty, canRelease() {
+                        let cleanup = Task { @MainActor [pressed] in
+                            for key in pressed.reversed() { try? await sendKey(key, false) }
                         }
                         await cleanup.value
                     }

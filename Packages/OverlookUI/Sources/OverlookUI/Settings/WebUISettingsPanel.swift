@@ -50,7 +50,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     private var keywords: String {
         switch self {
         case .connections: "device devices network saved add scan rename name address host port password forget startup automatically launch connect disconnect"
-        case .keyboard: "capture exclusive control release escape accessibility paste layout keymap input frame border outline color colour opacity transparency"
+        case .keyboard: "capture exclusive control release escape accessibility paste layout colemak polish qwerty input frame border outline color colour opacity transparency"
         case .shortcuts: "copy clipboard paste record hotkey command insert delete keyboard actions"
         case .mouse:
             #if os(macOS)
@@ -61,7 +61,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .video: "screen display quality latency fps bitrate frame rate gop resolution orientation cursor edid hdmi streamer delay power low power thermal"
         case .audio: "sound speaker microphone mic input output playback reconnect"
         case .appearance: "theme light dark system color mode"
-        case .hardware: "device info platform model temperature fan hid led outputs jiggler video mode streamer msd virtual storage atx power gpio fingerbot strength reset restart troubleshooting maintenance errors history"
+        case .hardware: "device info platform model temperature fan hid led outputs keyboard control keymap jiggler video mode streamer msd virtual storage atx power gpio fingerbot strength reset restart troubleshooting maintenance errors history"
         }
     }
 

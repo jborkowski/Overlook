@@ -88,6 +88,16 @@ extension WebUISettingsPanel {
             }
         }
         remoteControls {
+            Section("KVM keyboard") {
+                Toggle("Keyboard control", isOn: configBinding(
+                    get: { $0.keyboardControl }, set: { $0.keyboardControl = $1 }, defaultValue: true
+                ))
+                Picker("KVM keymap", selection: configBinding(
+                    get: { $0.keymap }, set: { $0.keymap = $1 }, defaultValue: "en-us"
+                )) {
+                    ForEach(availableKeymaps(), id: \.self) { Text($0).tag($0) }
+                }
+            }
             Section("USB HID Hardware") {
                 if let hid = hidState {
                     let status = hidStatusDisplay(hid)

@@ -3,6 +3,7 @@ import Foundation
 public enum KeyboardLayoutKind: Equatable, Hashable, Sendable {
     case qwertyUS
     case colemak
+    case colemakPL
     case deviceKeymap(String)
 
     public init(identifier: String?) {
@@ -12,6 +13,8 @@ public enum KeyboardLayoutKind: Equatable, Hashable, Sendable {
             self = .qwertyUS
         case "colemak", "en-us-colemak":
             self = .colemak
+        case "colemak-pl", "pl-colemak":
+            self = .colemakPL
         default:
             self = .deviceKeymap(trimmed)
         }
@@ -21,6 +24,7 @@ public enum KeyboardLayoutKind: Equatable, Hashable, Sendable {
         switch self {
         case .qwertyUS: "en-us"
         case .colemak: "colemak"
+        case .colemakPL: "colemak-pl"
         case .deviceKeymap(let keymap): keymap
         }
     }
@@ -28,7 +32,8 @@ public enum KeyboardLayoutKind: Equatable, Hashable, Sendable {
     public var displayName: String {
         switch self {
         case .qwertyUS: "QWERTY (en-us)"
-        case .colemak: "Colemak (US)"
+        case .colemak: "Colemak (EN)"
+        case .colemakPL: "Colemak (PL)"
         case .deviceKeymap(let keymap): keymap
         }
     }
@@ -38,17 +43,14 @@ public enum LocalKeyboardLayout: String, CaseIterable, Identifiable, Sendable {
     case automatic
     case qwertyUS = "en-us"
     case colemak
+    case colemakPL = "colemak-pl"
 
     public static let preferenceKey = "overlook.localKeyboardLayout"
 
     public var id: String { rawValue }
 
     public var displayName: String {
-        switch self {
-        case .automatic: "Automatic (System)"
-        case .qwertyUS: KeyboardLayoutKind.qwertyUS.displayName
-        case .colemak: KeyboardLayoutKind.colemak.displayName
-        }
+        self == .automatic ? "Automatic (System)" : KeyboardLayoutKind(identifier: rawValue).displayName
     }
 
     public static func selected(in defaults: UserDefaults = .standard) -> Self {
@@ -57,10 +59,6 @@ public enum LocalKeyboardLayout: String, CaseIterable, Identifiable, Sendable {
 
     @MainActor
     public func resolvedLayout() -> KeyboardLayoutKind {
-        switch self {
-        case .automatic: KeyboardLayoutMapper.detectSystemLocalLayout()
-        case .qwertyUS: .qwertyUS
-        case .colemak: .colemak
-        }
+        self == .automatic ? KeyboardLayoutMapper.detectSystemLocalLayout() : KeyboardLayoutKind(identifier: rawValue)
     }
 }

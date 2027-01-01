@@ -678,8 +678,7 @@ public final class KVMDeviceManager {
         }
     }
 
-    /// Sets the keyboard layout used to type pasted text on the remote computer.
-    /// `nil` means Automatic: the keymap configured on the device itself.
+    /// Sets the remote layout override. `nil` matches the local keyboard.
     public func setPasteKeymap(_ keymap: String?, for device: KVMDevice) {
         let host = device.host
         let port = device.port

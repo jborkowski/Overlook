@@ -18,6 +18,23 @@ struct AppIntentsTests {
             let url = URL(string: raw)!
             let actual = OverlookURL.target(from: url)
             precondition(actual == expected, "Expected \(expected) for \(raw), got \(String(describing: actual))")
+            precondition(OverlookURL.action(from: url) == .connect(expected), "Expected .connect(\(expected)) for \(raw)")
+        }
+
+        let validDisconnectURLs: [(String, String?)] = [
+            ("overlook://disconnect", nil),
+            ("overlook://disconnect/", nil),
+            ("overlook://disconnect/RizoKVM", "RizoKVM"),
+            ("overlook://disconnect?target=RizoKVM", "RizoKVM"),
+            ("overlook://disconnect?host=solkvm.rhinoceros-ray.ts.net:443", "solkvm.rhinoceros-ray.ts.net:443"),
+            ("overlook://disconnect?device=Office%20PC", "Office PC"),
+            ("OVERLOOK://DISCONNECT/RizoKVM", "RizoKVM"),
+        ]
+        for (raw, expected) in validDisconnectURLs {
+            let url = URL(string: raw)!
+            let action = OverlookURL.action(from: url)
+            precondition(action == .disconnect(expected), "Expected .disconnect(\(String(describing: expected))) for \(raw), got \(String(describing: action))")
+            precondition(OverlookURL.target(from: url) == nil, "Expected nil connect target for \(raw)")
         }
 
         let invalidURLs = [
@@ -27,11 +44,15 @@ struct AppIntentsTests {
             "overlook://connect?target=%20%20",
             "overlook://connect/a/b",
             "overlook://foo/bar",
+            "overlook://disconnect?target=%20%20",
+            "overlook://disconnect/a/b",
+            "https://disconnect/RizoKVM",
         ]
         for raw in invalidURLs {
             let url = URL(string: raw)!
             let actual = OverlookURL.target(from: url)
             precondition(actual == nil, "Expected nil for \(raw), got \(String(describing: actual))")
+            precondition(OverlookURL.action(from: url) == nil, "Expected nil action for \(raw)")
         }
 
         // Device lookup & open request precedence
@@ -77,6 +98,39 @@ struct AppIntentsTests {
         precondition(attrs.keywords?.contains("RizoKVM") == true)
         precondition(attrs.keywords?.contains("rizokvm.rhinoceros-ray.ts.net") == true)
 
-        print("AppIntents URL parsing, device matching, open-request precedence and Spotlight entity passed.")
+        // Disconnect URL routing, open-request cancellation, and targeting
+        precondition(!manager.shouldDisconnect(for: nil))
+        precondition(!manager.shouldDisconnect(for: rizo))
+        manager.connectedDevice = rizo
+        precondition(manager.shouldDisconnect(for: nil))
+        precondition(manager.shouldDisconnect(for: rizo))
+        precondition(!manager.shouldDisconnect(for: sol))
+        manager.connectedDevice = nil
+
+        precondition(manager.handleURL(URL(string: "overlook://disconnect")!))
+        let anyDisconnect = manager.takeDisconnectRequest()
+        precondition(anyDisconnect != nil && anyDisconnect?.target == nil)
+        precondition(manager.takeDisconnectRequest() == nil)
+
+        precondition(manager.handleURL(URL(string: "overlook://disconnect/SolKVM")!))
+        let solDisconnect = manager.disconnectRequest
+        precondition(solDisconnect?.target?.id == sol.id)
+        precondition(!manager.handleURL(URL(string: "overlook://disconnect/NonExistent")!))
+        precondition(manager.disconnectRequest == solDisconnect)
+        precondition(manager.takeDisconnectRequest()?.target?.id == sol.id)
+
+        precondition(manager.handleURL(URL(string: "overlook://connect/SolKVM")!))
+        precondition(manager.handleURL(URL(string: "overlook://disconnect/RizoKVM")!))
+        precondition(manager.openRequest?.device.id == sol.id)
+        precondition(manager.takeDisconnectRequest()?.target?.id == rizo.id)
+        precondition(manager.handleURL(URL(string: "overlook://disconnect/SolKVM")!))
+        precondition(manager.openRequest == nil)
+        precondition(manager.takeDisconnectRequest()?.target?.id == sol.id)
+        precondition(manager.handleURL(URL(string: "overlook://connect/RizoKVM")!))
+        precondition(manager.handleURL(URL(string: "overlook://disconnect")!))
+        precondition(manager.openRequest == nil)
+        precondition(manager.takeDisconnectRequest()?.target == nil)
+
+        print("AppIntents URL parsing, device matching, open/disconnect routing and Spotlight entity passed.")
     }
 }

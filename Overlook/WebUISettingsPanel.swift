@@ -69,8 +69,21 @@ struct WebUISettingsPanel: View {
     @Binding var isPresented: Bool
     @Binding var page: SettingsPage
     let settingsDevice: KVMDevice?
+    @Binding var selectedDevice: KVMDevice?
+    let isConnected: Bool
+    let isConnecting: Bool
+    let isRenderingPaused: Bool
+    let savedDeviceAddress: String?
+    let onConnect: (KVMDevice) -> Void
+    let onDisconnect: () -> Void
+    let onSaveManualDevice: (KVMAddress, String) -> Void
+    let onForgetDevice: (KVMDevice) -> Void
+
     @State private var recordingShortcut: RemoteKeyboardAction?
-    let onOpenConnections: () -> Void
+    @State private var showingAddDevice = false
+    @State private var addHostPort = ""
+    @State private var addPort = "443"
+    @State private var addPassword = ""
 
     @AppStorage("overlook.appAppearance") private var appAppearance: String = "system"
 
@@ -201,11 +214,7 @@ struct WebUISettingsPanel: View {
                         .padding(.bottom, 4)
                         Form {
                             switch currentPage {
-                            case .connections:
-                                Section {
-                                    Text("Add or rename a KVM, manage saved passwords, or choose which connection opens on launch.")
-                                    Button("Open Connections", action: onOpenConnections)
-                                }
+                            case .connections: connectionsPage
                             case .keyboard: keyboardPage
                             case .shortcuts: shortcutsPage
                             case .mouse: remoteControls { mousePage }
@@ -250,6 +259,18 @@ struct WebUISettingsPanel: View {
         .sheet(isPresented: $showingErrorHistory) {
             ErrorHistorySheet(entries: errorHistory)
         }
+        .sheet(isPresented: $showingAddDevice) {
+            ManualConnectSheet(
+                isPresented: $showingAddDevice,
+                hostPort: $addHostPort,
+                port: $addPort,
+                password: $addPassword,
+                savingOnly: true
+            ) { customName in
+                guard let address = KVMAddress(addHostPort, port: addPort) else { return }
+                onSaveManualDevice(address, customName)
+            }
+        }
         .alert("Reset input and video?", isPresented: $confirmReset) {
             Button("Cancel", role: .cancel) {}
             Button("Reset", role: .destructive) { Task { await resetKVM() } }
@@ -283,11 +304,7 @@ struct WebUISettingsPanel: View {
                 VStack(spacing: 4) {
                     ForEach(matchingPages) { item in
                         Button {
-                            if item == .connections {
-                                onOpenConnections()
-                            } else {
-                                page = item
-                            }
+                            page = item
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: item.symbol)
@@ -298,10 +315,6 @@ struct WebUISettingsPanel: View {
                                 Text(item.rawValue)
                                     .fontWeight(item == currentPage ? .semibold : .regular)
                                 Spacer()
-                                if item == .connections {
-                                    Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
-                                        .accessibilityHidden(true)
-                                }
                             }
                             .padding(8)
                             .background(item == currentPage ? Color.accentColor.opacity(0.18) : Color.clear,
@@ -331,7 +344,7 @@ struct WebUISettingsPanel: View {
                 if connected {
                     Button("Try Again") { Task { await load() } }
                 } else {
-                    Button("Open Connections", action: onOpenConnections)
+                    Button("Connections") { search = ""; page = .connections }
                 }
             }
         }
@@ -356,6 +369,81 @@ struct WebUISettingsPanel: View {
                 .buttonStyle(.plain).accessibilityLabel("Dismiss error")
         }
         .padding(14).background(.orange.opacity(0.1))
+    }
+
+    private var otherActiveDevice: KVMDevice? {
+        guard let active = kvmDeviceManager.connectedDevice, active.id != selectedDevice?.id else { return nil }
+        return active
+    }
+
+    @ViewBuilder private var connectionsPage: some View {
+        Section("Connection") {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(isConnected ? Color.green : Color.secondary)
+                    .frame(width: 7, height: 7)
+                Text(isConnected ? (kvmDeviceManager.connectedDevice?.displayName ?? "Connected") : isConnecting ? "Connecting…" : "Disconnected")
+                    .foregroundStyle(isConnected ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if isConnected {
+                    Button(otherActiveDevice.map { "Disconnect from \($0.displayName)" } ?? "Disconnect") {
+                        onDisconnect()
+                    }
+                } else if let device = selectedDevice {
+                    Button(isConnecting ? "Connecting…" : "Connect") {
+                        isPresented = false
+                        onConnect(device)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isConnecting)
+                }
+            }
+        }
+        Section("Devices") {
+            HStack {
+                Button {
+                    kvmDeviceManager.scanForDevices()
+                } label: {
+                    Label(kvmDeviceManager.isScanning ? "Scanning…" : "Scan", systemImage: "arrow.clockwise")
+                }
+                .disabled(kvmDeviceManager.isScanning || isConnecting)
+                Button {
+                    addHostPort = ""
+                    addPort = "443"
+                    addPassword = ""
+                    showingAddDevice = true
+                } label: {
+                    Label("Add Device…", systemImage: "plus")
+                }
+                .disabled(isConnecting)
+                Spacer()
+            }
+            if let savedDeviceAddress {
+                Label("Saved \(savedDeviceAddress)", systemImage: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            ConnectionsDeviceControls(
+                selectedDevice: $selectedDevice,
+                devices: kvmDeviceManager.availableDevices,
+                connectedDevice: kvmDeviceManager.connectedDevice,
+                isScanning: kvmDeviceManager.isScanning,
+                isConnecting: isConnecting,
+                selectedDeviceHasSavedPassword: selectedDevice.map { kvmDeviceManager.hasSavedPassword(for: $0) } ?? false,
+                onForgetSelectedDevice: onForgetDevice,
+                onForgetSelectedPassword: { device in
+                    kvmDeviceManager.forgetSavedPassword(for: device)
+                }
+            )
+        }
+        if isConnected {
+            Section("Stream") {
+                ConnectionStatisticsView(isRenderingPaused: isRenderingPaused)
+            }
+        }
     }
 
     @ViewBuilder private var keyboardPage: some View {

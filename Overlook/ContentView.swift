@@ -155,25 +155,16 @@ struct ContentView: View {
                     onToggleConnection: {
                         toggleConnection()
                     },
-                    onForgetSelectedDevice: { device in
-                        guard device.id.hasPrefix("saved-"),
-                              kvmDeviceManager.connectedDevice?.matches(host: device.host, port: device.port) != true else { return }
-                        kvmDeviceManager.forgetDevice(device)
-                        if deviceChoice?.id == device.id { deviceChoice = nil }
-                    },
+                    onForgetSelectedDevice: forgetSelectedDevice,
                     onForgetSelectedPassword: { device in
                         kvmDeviceManager.forgetSavedPassword(for: device)
                     },
                     isConnecting: isConnecting,
-                    onClose: { showingConnections = false },
-                    onSettings: {
-                        if isConnected { settingsPage = .hardware }
-                        openSettings()
-                    }
+                    onClose: { showingConnections = false }
                 )
                 .frame(maxWidth: 404)
                 .padding(14)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isConnected ? .topTrailing : .center)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isConnected ? .topLeading : .center)
                 .transition(.opacity)
             }
         }
@@ -219,6 +210,7 @@ struct ContentView: View {
             } else {
                 handleOpenRequest()
             }
+            handleDisconnectRequest()
         }
         .onChange(of: recoverySignal, initial: true) { _, signal in
             if signal.interrupted { inputManager.releaseExclusiveControl(preservingPaste: true) }
@@ -358,6 +350,9 @@ struct ContentView: View {
         .onChange(of: kvmDeviceManager.openRequest?.id) { _, _ in
             handleOpenRequest()
         }
+        .onChange(of: kvmDeviceManager.disconnectRequest?.id) { _, _ in
+            handleDisconnectRequest()
+        }
         .onChange(of: kvmDeviceManager.connectedDevice?.id, initial: true) { _, _ in
             if let device = kvmDeviceManager.connectedDevice {
                 deviceChoice = device
@@ -392,11 +387,24 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showingSettings) {
-            WebUISettingsPanel(isPresented: $showingSettings, page: $settingsPage,
-                               settingsDevice: kvmDeviceManager.connectedDevice ?? selectedDevice) {
-                showingConnections = true
-                showingSettings = false
-            }
+            WebUISettingsPanel(
+                isPresented: $showingSettings,
+                page: $settingsPage,
+                settingsDevice: kvmDeviceManager.connectedDevice ?? selectedDevice,
+                selectedDevice: Binding(get: { selectedDevice }, set: { deviceChoice = $0 }),
+                isConnected: isConnected,
+                isConnecting: isConnecting,
+                isRenderingPaused: isVideoRenderingPaused,
+                savedDeviceAddress: savedDeviceAddress,
+                onConnect: { device in connectToDevice(device) },
+                onDisconnect: { endSession(showConnectionsOverlay: false) },
+                onSaveManualDevice: { address, customName in
+                    let device = kvmDeviceManager.saveManualDevice(host: address.host, port: address.port, customName: customName)
+                    savedDeviceAddress = device.connectionString
+                    deviceChoice = device
+                },
+                onForgetDevice: forgetSelectedDevice
+            )
         }
         .sheet(item: $mediaLibrary) { library in
             VirtualMediaPanel(library: library)
@@ -571,6 +579,7 @@ struct ContentView: View {
     private func openSettings() {
         guard !showingManualConnect, passwordPrompt == nil, !isShowingOCRResult,
               powerControls == nil, mediaLibrary == nil, !isConnecting else { return }
+        showingConnections = false
         showingSettings = true
     }
 
@@ -810,6 +819,19 @@ struct ContentView: View {
         return true
     }
 
+    private func handleDisconnectRequest() {
+        guard let request = kvmDeviceManager.takeDisconnectRequest() else { return }
+        guard kvmDeviceManager.shouldDisconnect(for: request.target) else { return }
+        endSession(showConnectionsOverlay: !showingSettings)
+    }
+
+    private func forgetSelectedDevice(_ device: KVMDevice) {
+        guard device.id.hasPrefix("saved-"),
+              kvmDeviceManager.connectedDevice?.matches(host: device.host, port: device.port) != true else { return }
+        kvmDeviceManager.forgetDevice(device)
+        if deviceChoice?.id == device.id { deviceChoice = nil }
+    }
+
     private func toggleConnection() {
         if isConnected {
             endSession()
@@ -819,7 +841,7 @@ struct ContentView: View {
     }
 
     /// Closes the current session completely: video, HID, the device client and input capture.
-    private func endSession() {
+    private func endSession(showConnectionsOverlay: Bool = true) {
         sessionRecovery.stop()
         webRTCManager.setStatsPollingEnabled(false)
         isVideoRenderingPaused = false
@@ -835,7 +857,7 @@ struct ContentView: View {
         inputManager.setGLKVMClient(nil)
         inputManager.stopFullInputCapture()
         isConnected = false
-        showingConnections = true
+        showingConnections = showConnectionsOverlay
     }
     
     private var hasViewerOverlay: Bool {
@@ -1482,10 +1504,6 @@ struct ConnectionsPopoverView: View {
 
     let isConnecting: Bool
     let onClose: () -> Void
-    let onSettings: () -> Void
-
-    @State private var forgettingDevice: KVMDevice?
-    @State private var forgettingPassword: KVMDevice?
 
     private var otherActiveDevice: KVMDevice? {
         guard let connectedDevice, connectedDevice.id != selectedDevice?.id else { return nil }
@@ -1500,22 +1518,6 @@ struct ConnectionsPopoverView: View {
         .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.1)))
         .shadow(color: .black.opacity(0.16), radius: 22, y: 8)
-        .alert("Forget this device?", isPresented: pending($forgettingDevice), presenting: forgettingDevice) { device in
-            Button("Cancel", role: .cancel) {}
-            Button("Forget Device", role: .destructive) { onForgetSelectedDevice(device) }
-        } message: { device in
-            Text("This removes \(device.displayName) and its saved sign-in information and certificate from this Mac.")
-        }
-        .alert("Forget saved password?", isPresented: pending($forgettingPassword), presenting: forgettingPassword) { device in
-            Button("Cancel", role: .cancel) {}
-            Button("Forget Password", role: .destructive) { onForgetSelectedPassword(device) }
-        } message: { device in
-            Text("The password for \(device.displayName) will be removed from Keychain. The device will stay in the list.")
-        }
-    }
-
-    private func pending(_ device: Binding<KVMDevice?>) -> Binding<Bool> {
-        Binding(get: { device.wrappedValue != nil }, set: { if !$0 { device.wrappedValue = nil } })
     }
 
     private var panel: some View {
@@ -1536,10 +1538,6 @@ struct ConnectionsPopoverView: View {
                     .font(.callout)
                 }
                 Spacer()
-                if !isConnected {
-                    Button(action: onSettings) { Image(systemName: "gearshape") }
-                        .disabled(isConnecting).accessibilityLabel("Settings").help("Open Settings")
-                }
                 Button(action: onClose) { Image(systemName: "xmark.circle.fill").font(.title3) }
                     .keyboardShortcut(.cancelAction).accessibilityLabel("Close connections").help("Close")
             }
@@ -1560,20 +1558,25 @@ struct ConnectionsPopoverView: View {
                         .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
-            deviceSelection
+            ConnectionsDeviceControls(
+                selectedDevice: $selectedDevice,
+                devices: devices,
+                connectedDevice: connectedDevice,
+                isScanning: isScanning,
+                isConnecting: isConnecting,
+                selectedDeviceHasSavedPassword: selectedDeviceHasSavedPassword,
+                onForgetSelectedDevice: onForgetSelectedDevice,
+                onForgetSelectedPassword: onForgetSelectedPassword
+            )
             if isConnected {
                 if let active = otherActiveDevice {
                     Label("Connected to \(active.displayName)", systemImage: "display")
                         .font(.headline).lineLimit(1).help(active.connectionString)
                 }
                 ConnectionStatisticsView(isRenderingPaused: isRenderingPaused)
-                HStack(spacing: 8) {
-                    Button(action: onSettings) { Label("KVM Hardware…", systemImage: "cpu") }
-                        .help("Hardware settings for the connected KVM")
-                    Button(action: onToggleConnection) {
-                        Text(otherActiveDevice.map { "Disconnect from \($0.displayName)" } ?? "Disconnect")
-                            .lineLimit(1).frame(maxWidth: .infinity)
-                    }
+                Button(action: onToggleConnection) {
+                    Text(otherActiveDevice.map { "Disconnect from \($0.displayName)" } ?? "Disconnect")
+                        .lineLimit(1).frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
             } else {
@@ -1592,51 +1595,82 @@ struct ConnectionsPopoverView: View {
         }
         .padding(22)
     }
+}
 
-    @ViewBuilder private var deviceSelection: some View {
-        if let device = selectedDevice {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    ConnectionDevicePicker(devices: devices, selection: $selectedDevice)
-                        .frame(maxWidth: .infinity)
-                    RenameConnectionButton(device: device).fixedSize()
-                    let canForget = device.id.hasPrefix("saved-") && device.id != connectedDevice?.id
-                    if canForget || selectedDeviceHasSavedPassword {
-                        Menu {
-                            if selectedDeviceHasSavedPassword {
-                                Button("Forget Password…") { forgettingPassword = device }
-                            }
-                            if canForget {
-                                Button("Forget Device…", role: .destructive) { forgettingDevice = device }
-                            }
-                        } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .help("Manage device").accessibilityLabel("Manage device")
+struct ConnectionsDeviceControls: View {
+    @Binding var selectedDevice: KVMDevice?
+    let devices: [KVMDevice]
+    let connectedDevice: KVMDevice?
+    let isScanning: Bool
+    let isConnecting: Bool
+    let selectedDeviceHasSavedPassword: Bool
+    let onForgetSelectedDevice: (KVMDevice) -> Void
+    let onForgetSelectedPassword: (KVMDevice) -> Void
+
+    @State private var forgettingDevice: KVMDevice?
+    @State private var forgettingPassword: KVMDevice?
+
+    var body: some View {
+        Group {
+            if let device = selectedDevice {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        ConnectionDevicePicker(devices: devices, selection: $selectedDevice)
+                            .frame(maxWidth: .infinity)
+                        RenameConnectionButton(device: device).fixedSize()
+                        let canForget = device.id.hasPrefix("saved-") && device.id != connectedDevice?.id
+                        if canForget || selectedDeviceHasSavedPassword {
+                            Menu {
+                                if selectedDeviceHasSavedPassword {
+                                    Button("Forget Password…") { forgettingPassword = device }
+                                }
+                                if canForget {
+                                    Button("Forget Device…", role: .destructive) { forgettingDevice = device }
+                                }
+                            } label: { Image(systemName: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("Manage device").accessibilityLabel("Manage device")
+                        }
                     }
-                }
-                HStack {
-                    Text(device.connectionString).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(device.connectionString)
-                    Spacer()
-                    if selectedDeviceHasSavedPassword {
-                        Label("Password saved", systemImage: "key").fixedSize()
+                    HStack {
+                        Text(device.connectionString).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(device.connectionString)
+                        Spacer()
+                        if selectedDeviceHasSavedPassword {
+                            Label("Password saved", systemImage: "key").fixedSize()
+                        }
                     }
+                    .font(.callout).foregroundStyle(.secondary)
+                    AutomaticConnectionToggle(device: device)
                 }
-                .font(.callout).foregroundStyle(.secondary)
-                AutomaticConnectionToggle(device: device)
+                .disabled(isConnecting)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(isScanning ? "Looking for devices…" : "No devices available").font(.headline)
+                    Text("Scan the network or choose Add Device to enter a KVM address.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .disabled(isConnecting)
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(isScanning ? "Looking for devices…" : "No devices available").font(.headline)
-                Text("Scan the network or choose Add Device to enter a KVM address.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+        }
+        .alert("Forget this device?", isPresented: pending($forgettingDevice), presenting: forgettingDevice) { device in
+            Button("Cancel", role: .cancel) {}
+            Button("Forget Device", role: .destructive) { onForgetSelectedDevice(device) }
+        } message: { device in
+            Text("This removes \(device.displayName) and its saved sign-in information and certificate from this Mac.")
+        }
+        .alert("Forget saved password?", isPresented: pending($forgettingPassword), presenting: forgettingPassword) { device in
+            Button("Cancel", role: .cancel) {}
+            Button("Forget Password", role: .destructive) { onForgetSelectedPassword(device) }
+        } message: { device in
+            Text("The password for \(device.displayName) will be removed from Keychain. The device will stay in the list.")
         }
     }
 
+    private func pending(_ device: Binding<KVMDevice?>) -> Binding<Bool> {
+        Binding(get: { device.wrappedValue != nil }, set: { if !$0 { device.wrappedValue = nil } })
+    }
 }
 
-private struct ConnectionStatisticsView: View {
+struct ConnectionStatisticsView: View {
     @Environment(WebRTCManager.self) private var webRTCManager
     let isRenderingPaused: Bool
     @State private var showStatistics = false

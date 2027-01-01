@@ -20,7 +20,7 @@ struct OverlookApp: App {
                 .environment(appDelegate.sessionRecovery)
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .onOpenURL { url in
-                    _ = appDelegate.kvmDeviceManager.requestOpen(url: url)
+                    _ = appDelegate.kvmDeviceManager.handleURL(url)
                 }
         }
         .windowStyle(.titleBar)

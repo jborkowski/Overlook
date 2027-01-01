@@ -8,12 +8,20 @@ import Synchronization
 private let intentsLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "me.thebo.Overlook", category: "intents")
 
 enum OverlookURL {
-    /// Extracts a machine identifier (name, host, or `host:port`) from an `overlook://` URL.
+    enum Action: Equatable, Sendable {
+        case connect(String)
+        case disconnect(String?)
+    }
+
+    /// Parses an `overlook://` URL into a connect or disconnect action.
     /// Supported forms:
     /// - `overlook://connect?target=<value>` (also accepts `host` or `device` query items)
     /// - `overlook://connect/<value>`
     /// - `overlook://<value>`
-    static func target(from url: URL) -> String? {
+    /// - `overlook://disconnect` or `overlook://disconnect/`
+    /// - `overlook://disconnect?target=<value>` (also accepts `host` or `device` query items)
+    /// - `overlook://disconnect/<value>`
+    static func action(from url: URL) -> Action? {
         guard url.scheme?.caseInsensitiveCompare("overlook") == .orderedSame,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
@@ -22,29 +30,44 @@ enum OverlookURL {
         let host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let pathParts = components.path.split(separator: "/").map(String.init)
 
-        let raw: String?
         if host.caseInsensitiveCompare("connect") == .orderedSame {
-            if let queryValue = components.queryItems?.first(where: {
-                ["target", "host", "device"].contains($0.name.lowercased())
-            })?.value {
-                raw = queryValue
-            } else if pathParts.count == 1 {
-                raw = pathParts[0]
-            } else {
-                raw = nil
-            }
-        } else if !host.isEmpty && pathParts.isEmpty {
-            if let port = components.port {
-                raw = "\(host):\(port)"
-            } else {
-                raw = host
-            }
-        } else {
-            raw = nil
+            guard let target = extractTarget(from: components, pathParts: pathParts),
+                  let value = target else { return nil }
+            return .connect(value)
         }
 
-        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? nil : trimmed
+        if host.caseInsensitiveCompare("disconnect") == .orderedSame {
+            guard let target = extractTarget(from: components, pathParts: pathParts) else {
+                return nil
+            }
+            return .disconnect(target)
+        }
+
+        guard !host.isEmpty, pathParts.isEmpty else { return nil }
+        return .connect(components.port.map { "\(host):\($0)" } ?? host)
+    }
+
+    /// Extracts a machine identifier (name, host, or `host:port`) from a connect `overlook://` URL.
+    static func target(from url: URL) -> String? {
+        guard case .connect(let target) = action(from: url) else { return nil }
+        return target
+    }
+
+    /// Returns `.some(value)` for a valid target, `.some(nil)` when absent, or `nil`
+    /// when a matching query item is blank or more than one path segment is present.
+    private static func extractTarget(from components: URLComponents, pathParts: [String]) -> String?? {
+        if let queryItem = components.queryItems?.first(where: {
+            ["target", "host", "device"].contains($0.name.lowercased())
+        }) {
+            let trimmed = queryItem.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : .some(trimmed)
+        }
+        if pathParts.isEmpty {
+            return .some(nil)
+        }
+        guard pathParts.count == 1 else { return nil }
+        let trimmed = pathParts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : .some(trimmed)
     }
 }
 
@@ -152,6 +175,33 @@ struct OpenKVMDeviceIntent: OpenIntent {
     }
 }
 
+struct DisconnectKVMDeviceIntent: AppIntent {
+    static let title: LocalizedStringResource = "Disconnect from Machine"
+    static let description = IntentDescription("Disconnects Overlook from a saved KVM machine if it is currently connected.")
+    static let supportedModes: IntentModes = .background
+
+    @Parameter(title: "Machine")
+    var target: KVMDeviceEntity
+
+    @Dependency var deviceManager: KVMDeviceManager
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Disconnect from \(\.$target)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let device = deviceManager.device(matchingQuery: target.id) else {
+            throw KVMError.deviceNotFound
+        }
+        guard deviceManager.shouldDisconnect(for: device) else {
+            return .result(dialog: "\(device.displayName) is not connected.")
+        }
+        deviceManager.requestDisconnect(device)
+        return .result(dialog: "Disconnected from \(device.displayName).")
+    }
+}
+
 struct OverlookShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -163,6 +213,16 @@ struct OverlookShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Connect to Machine",
             systemImageName: "display"
+        )
+        AppShortcut(
+            intent: DisconnectKVMDeviceIntent(),
+            phrases: [
+                "\(.applicationName) disconnect \(\.$target)",
+                "Disconnect \(\.$target) in \(.applicationName)",
+                "Disconnect from \(\.$target) in \(.applicationName)",
+            ],
+            shortTitle: "Disconnect from Machine",
+            systemImageName: "eject"
         )
     }
 }

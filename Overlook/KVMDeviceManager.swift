@@ -17,9 +17,15 @@ final class KVMDeviceManager {
         let device: KVMDevice
     }
 
+    struct DisconnectRequest: Equatable {
+        let id = UUID()
+        let target: KVMDevice?
+    }
+
     var availableDevices: [KVMDevice] = []
     var connectedDevice: KVMDevice?
     private(set) var openRequest: OpenRequest?
+    private(set) var disconnectRequest: DisconnectRequest?
     private var connectionAttempt: UUID?
     var isStartingConnection: Bool { connectionAttempt != nil }
     private(set) var automaticConnectionAddress: String?
@@ -626,6 +632,45 @@ final class KVMDeviceManager {
         guard let device = openRequest?.device else { return nil }
         openRequest = nil
         return device
+    }
+
+    func requestDisconnect(_ device: KVMDevice? = nil) {
+        if let pending = openRequest?.device,
+           device.map({ pending.matches(host: $0.host, port: $0.port) }) ?? true {
+            openRequest = nil
+        }
+        disconnectRequest = DisconnectRequest(target: device)
+    }
+
+    func takeDisconnectRequest() -> DisconnectRequest? {
+        guard let request = disconnectRequest else { return nil }
+        disconnectRequest = nil
+        return request
+    }
+
+    func shouldDisconnect(for target: KVMDevice?) -> Bool {
+        guard let connected = connectedDevice else { return false }
+        guard let target else { return true }
+        return connected.matches(host: target.host, port: target.port)
+    }
+
+    @discardableResult
+    func handleURL(_ url: URL) -> Bool {
+        switch OverlookURL.action(from: url) {
+        case .connect(let query):
+            guard let device = device(matchingQuery: query) else { return false }
+            requestOpen(device)
+            return true
+        case .disconnect(nil):
+            requestDisconnect(nil)
+            return true
+        case .disconnect(let query?):
+            guard let device = device(matchingQuery: query) else { return false }
+            requestDisconnect(device)
+            return true
+        case nil:
+            return false
+        }
     }
 
     private func syncSystemIndexIfNeeded() {

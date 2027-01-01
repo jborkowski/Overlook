@@ -3,16 +3,11 @@ import SwiftUI
 struct RenameConnectionButton: View {
     @Environment(KVMDeviceManager.self) private var manager
     let device: KVMDevice
-    var onRename: ((KVMDevice) -> Void)? = nil
     @State private var editing: KVMDevice?
 
     var body: some View {
         Button("Rename…") {
-            if let onRename {
-                onRename(device)
-            } else {
-                editing = device
-            }
+            editing = device
         }
         .buttonStyle(.link)
         .accessibilityLabel("Rename connection")

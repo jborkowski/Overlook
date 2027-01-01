@@ -27,14 +27,6 @@ struct ContentView: View {
     @State private var mediaLibrary: MediaLibrary?
     @State private var selectedText = ""
 
-    @State private var savingDeviceOnly = false
-    @State private var savedDeviceAddress: String?
-    @State private var showingManualConnect = false
-    @State private var manualHostPort = ""
-    @State private var manualPort = "443"
-
-    @State private var manualPassword = ""
-
     @State private var passwordPrompt: PasswordPrompt?
     @State private var pendingPassword = ""
     @State private var pendingTwoFactorCode = ""
@@ -47,12 +39,6 @@ struct ContentView: View {
     @State private var showingConnections = false
     @State private var didAutoOpenConnections = false
     @State private var pendingAutoOpenConnections = false
-
-    @State private var renamingDevice: KVMDevice?
-    @State private var forgettingDevice: KVMDevice?
-    @State private var forgettingPassword: KVMDevice?
-    @State private var editingRemoteLoginPasswordDevice: KVMDevice?
-    @State private var forgettingRemoteLoginPassword: KVMDevice?
 
     @State private var pausedCaptureKeyboardWasEnabled: Bool?
     @State private var pausedCaptureMouseWasEnabled: Bool?
@@ -134,11 +120,8 @@ struct ContentView: View {
                 VStack(spacing: 14) {
                     Image(systemName: "display.2").font(.system(size: 42)).foregroundStyle(.secondary)
                     Text("Overlook").font(.title.bold())
-                    Button("Show Connections") {
-                        showingAudio = false
-                        showingConnections = true
-                    }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    Button("Show Connections", action: showConnections)
+                        .buttonStyle(.borderedProminent).controlSize(.large)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -446,7 +429,7 @@ struct ContentView: View {
                 isConnected = true
                 showingConnections = false
             } else {
-                if isConnected { showingConnections = true }
+                if isConnected { showConnections() }
                 isConnected = false
             }
         }
@@ -477,33 +460,11 @@ struct ContentView: View {
                 isConnected: isConnected,
                 isConnecting: isConnecting,
                 isRenderingPaused: isVideoRenderingPaused,
-                savedDeviceAddress: savedDeviceAddress,
-                onConnect: { device in connectToDevice(device) },
+                onConnect: switchToDevice,
                 onDisconnect: { endSession(showConnectionsOverlay: false) },
-                onSwitchToDevice: switchToDevice,
-                onSaveManualDevice: { address, customName in
-                    let device = kvmDeviceManager.saveManualDevice(host: address.host, port: address.port, customName: customName)
-                    savedDeviceAddress = device.connectionString
-                    deviceChoice = device
-                },
                 onForgetDevice: forgetSelectedDevice
             )
         }
-        .sheet(item: $renamingDevice) { device in
-            ConnectionNameEditor(device: device) { name in
-                kvmDeviceManager.renameDevice(device, to: name)
-            }
-        }
-        .modifier(DeviceManagementPresentationsModifier(
-            editingRemoteLoginPasswordDevice: $editingRemoteLoginPasswordDevice,
-            forgettingDevice: $forgettingDevice,
-            forgettingPassword: $forgettingPassword,
-            forgettingRemoteLoginPassword: $forgettingRemoteLoginPassword,
-            onSaveRemoteLoginPassword: saveRemoteLoginPassword,
-            onForgetDevice: forgetSelectedDevice,
-            onForgetPassword: { kvmDeviceManager.forgetSavedPassword(for: $0) },
-            onForgetRemoteLoginPassword: { kvmDeviceManager.forgetRemoteLoginPassword(for: $0) }
-        ))
         .sheet(item: $mediaLibrary) { library in
             VirtualMediaPanel(library: library)
         }
@@ -514,16 +475,6 @@ struct ContentView: View {
             isOCRModeEnabled = false
         }) {
             OCRResultView(selectedText: $selectedText)
-        }
-        .sheet(isPresented: $showingManualConnect) {
-            ManualConnectSheet(
-                isPresented: $showingManualConnect,
-                hostPort: $manualHostPort,
-                port: $manualPort,
-                password: $manualPassword,
-                savingOnly: savingDeviceOnly,
-                onConnect: manualConnect
-            )
         }
         .sheet(item: $passwordPrompt) { prompt in
             PasswordPromptSheet(
@@ -646,13 +597,13 @@ struct ContentView: View {
             microphoneOn: webRTCManager.micEnabled,
             canOpenDeviceTools: kvmDeviceManager.connectedDevice != nil && kvmDeviceManager.glkvmClient != nil
                 && !isReconnecting && !isViewOnly && !showingSettings && !showingConnections,
-            connectionsPopoverContent: { connectionsPopoverContent },
+            connectionsPopoverContent: { ConnectionSelector(onSelect: switchToDevice) },
             audioPopoverContent: { audioPopoverContent }
         ) { action in
             switch action {
             case .devices:
-                showingAudio = false
-                showingConnections.toggle()
+                if showingConnections { showingConnections = false }
+                else { showConnections() }
             case .fit: fitWindowToGuest()
             case .clean: isCleanView = true
             case .typeClipboard:
@@ -672,52 +623,6 @@ struct ContentView: View {
             case .settings: openSettings()
             }
         }
-    }
-
-    @ViewBuilder
-    private var connectionsPopoverContent: some View {
-        ConnectionsPopoverView(
-            selectedDevice: Binding(get: { selectedDevice }, set: { deviceChoice = $0 }),
-            isConnected: isConnected,
-            isConnecting: isConnecting,
-            isScanning: kvmDeviceManager.isScanning,
-            devices: kvmDeviceManager.availableDevices,
-            connectedDevice: kvmDeviceManager.connectedDevice,
-            selectedDeviceHasSavedPassword: selectedDevice.map { kvmDeviceManager.hasSavedPassword(for: $0) } ?? false,
-            selectedDeviceHasSavedRemoteLoginPassword: selectedDevice.map { kvmDeviceManager.hasSavedRemoteLoginPassword(for: $0) } ?? false,
-            isRenderingPaused: isVideoRenderingPaused,
-            savedDeviceAddress: savedDeviceAddress,
-            onScan: { kvmDeviceManager.scanForDevices() },
-            onAddDevice: {
-                showingConnections = false
-                presentDeviceForm(savingOnly: true)
-            },
-            onToggleConnection: toggleConnection,
-            onSwitchToDevice: switchToDevice,
-            onForgetSelectedDevice: forgetSelectedDevice,
-            onForgetSelectedPassword: { kvmDeviceManager.forgetSavedPassword(for: $0) },
-            onForgetSelectedRemoteLoginPassword: { kvmDeviceManager.forgetRemoteLoginPassword(for: $0) },
-            onRequestRename: {
-                showingConnections = false
-                renamingDevice = $0
-            },
-            onRequestEditRemoteLoginPassword: {
-                showingConnections = false
-                editingRemoteLoginPasswordDevice = $0
-            },
-            onRequestForgetDevice: {
-                showingConnections = false
-                forgettingDevice = $0
-            },
-            onRequestForgetPassword: {
-                showingConnections = false
-                forgettingPassword = $0
-            },
-            onRequestForgetRemoteLoginPassword: {
-                showingConnections = false
-                forgettingRemoteLoginPassword = $0
-            }
-        )
     }
 
     @ViewBuilder
@@ -767,6 +672,16 @@ struct ContentView: View {
             showFullscreenControls = false
         }
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func showConnections() {
+        showingAudio = false
+        if kvmDeviceManager.savedDevices.isEmpty {
+            settingsPage = .connections
+            openSettings()
+        } else {
+            showingConnections = true
+        }
     }
 
     private func openSettings() {
@@ -975,33 +890,6 @@ struct ContentView: View {
         }
     }
 
-    private func presentDeviceForm(savingOnly: Bool) {
-        guard !hasPresentedSheetOrAlert, !showingSettings,
-              powerControls == nil, mediaLibrary == nil, !isConnecting else { return }
-        savingDeviceOnly = savingOnly
-        savedDeviceAddress = nil
-        manualHostPort = ""
-        manualPort = "443"
-        manualPassword = ""
-        showingConnections = false
-        showingManualConnect = true
-    }
-
-    private func manualConnect(customName: String) {
-        guard let address = KVMAddress(manualHostPort, port: manualPort) else { return }
-        if savingDeviceOnly {
-            let device = kvmDeviceManager.saveManualDevice(host: address.host, port: address.port, customName: customName)
-            savedDeviceAddress = device.connectionString
-            deviceChoice = device
-            return
-        }
-        let device = kvmDeviceManager.addManualDevice(host: address.host, port: address.port, type: .glinetComet, customName: customName)
-        deviceChoice = device
-
-        let password = manualPassword.trimmingCharacters(in: .whitespacesAndNewlines)
-        connectToDevice(device, password: password.isEmpty ? nil : password)
-    }
-
     private func describeConnectionError(_ error: Error) -> String {
         String(describing: error)
     }
@@ -1016,7 +904,7 @@ struct ContentView: View {
                   connectionErrorMessage == nil, pendingCertificateChange == nil else {
                 return
             }
-            showingConnections = true
+            showConnections()
         }
     }
 
@@ -1042,31 +930,12 @@ struct ContentView: View {
         if deviceChoice?.id == device.id { deviceChoice = nil }
     }
 
-    private func saveRemoteLoginPassword(_ password: String, pressReturn: Bool, for device: KVMDevice) {
-        kvmDeviceManager.setRemoteLoginPressReturn(pressReturn, for: device)
-        Task {
-            await kvmDeviceManager.saveRemoteLoginPassword(password, for: device)
-        }
-    }
-
-    private func toggleConnection() {
-        if isConnected {
-            endSession()
-        } else if let device = selectedDevice {
-            connectToDevice(device)
-        }
-    }
-
     private func switchToDevice(_ target: KVMDevice) {
         guard !isConnecting else { return }
         deviceChoice = target
-        if kvmDeviceManager.connectedDevice?.matches(host: target.host, port: target.port) == true {
-            showingConnections = false
-            showingSettings = false
-            return
-        }
         showingConnections = false
         showingSettings = false
+        if kvmDeviceManager.connectedDevice?.matches(host: target.host, port: target.port) == true { return }
         if isConnected || kvmDeviceManager.connectedDevice != nil || isReconnecting {
             endSession(showConnectionsOverlay: false)
         }
@@ -1147,13 +1016,12 @@ struct ContentView: View {
         inputManager.setGLKVMClient(nil)
         inputManager.setKeyboardDevice(nil)
         inputManager.stopFullInputCapture()
-        showingConnections = showConnectionsOverlay
+        if showConnectionsOverlay { showConnections() }
+        else { showingConnections = false }
     }
 
     private var hasPresentedSheetOrAlert: Bool {
-        showingManualConnect || passwordPrompt != nil || isShowingOCRResult ||
-            renamingDevice != nil || editingRemoteLoginPasswordDevice != nil ||
-            forgettingDevice != nil || forgettingPassword != nil || forgettingRemoteLoginPassword != nil
+        passwordPrompt != nil || isShowingOCRResult
     }
 
     private var hasViewerOverlay: Bool {
@@ -1782,180 +1650,51 @@ private struct WindowTitleSetter: View {
     }
 }
 
-struct ConnectionSessionActionView: View {
-    let isConnected: Bool
-    let isConnecting: Bool
-    let selectedDevice: KVMDevice?
-    let connectedDevice: KVMDevice?
-    let onConnect: (KVMDevice) -> Void
-    let onSwitchToDevice: (KVMDevice) -> Void
-    let onDisconnect: () -> Void
-
-    static func otherActiveDevice(connected: KVMDevice?, selected: KVMDevice?) -> KVMDevice? {
-        guard let connected,
-              let selected,
-              !connected.matches(host: selected.host, port: selected.port) else {
-            return nil
-        }
-        return connected
-    }
-
-    var body: some View {
-        if isConnected {
-            if let active = Self.otherActiveDevice(connected: connectedDevice, selected: selectedDevice),
-               let selected = selectedDevice {
-                VStack(alignment: .leading, spacing: 8) {
-                    Button {
-                        onSwitchToDevice(selected)
-                    } label: {
-                        Text("Switch to \(selected.displayName)")
-                            .fontWeight(.semibold)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(isConnecting)
-
-                    Button(action: onDisconnect) {
-                        Text("Disconnect from \(active.displayName)")
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .controlSize(.large)
-                }
-            } else {
-                Button(action: onDisconnect) {
-                    Text("Disconnect")
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                }
-                .controlSize(.large)
-            }
-        } else if let selected = selectedDevice {
-            Button {
-                onConnect(selected)
-            } label: {
-                HStack(spacing: 8) {
-                    if isConnecting { ProgressView().controlSize(.small) }
-                    Text(isConnecting ? "Connecting…" : "Connect")
-                        .fontWeight(.semibold)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(isConnecting)
-        }
-    }
-}
-
-struct ConnectionsPopoverView: View {
-    @Binding var selectedDevice: KVMDevice?
-
-    let isConnected: Bool
-    let isConnecting: Bool
-    let isScanning: Bool
-    let devices: [KVMDevice]
-    let connectedDevice: KVMDevice?
-    let selectedDeviceHasSavedPassword: Bool
-    let selectedDeviceHasSavedRemoteLoginPassword: Bool
-    let isRenderingPaused: Bool
-    let savedDeviceAddress: String?
-
-    let onScan: () -> Void
-    let onAddDevice: () -> Void
-    let onToggleConnection: () -> Void
-    let onSwitchToDevice: (KVMDevice) -> Void
-    let onForgetSelectedDevice: (KVMDevice) -> Void
-    let onForgetSelectedPassword: (KVMDevice) -> Void
-    let onForgetSelectedRemoteLoginPassword: (KVMDevice) -> Void
-    let onRequestRename: (KVMDevice) -> Void
-    let onRequestEditRemoteLoginPassword: (KVMDevice) -> Void
-    let onRequestForgetDevice: (KVMDevice) -> Void
-    let onRequestForgetPassword: (KVMDevice) -> Void
-    let onRequestForgetRemoteLoginPassword: (KVMDevice) -> Void
+private struct ConnectionSelector: View {
+    @Environment(KVMDeviceManager.self) private var manager
+    @State private var hoveredID: KVMDevice.ID?
+    let onSelect: (KVMDevice) -> Void
 
     var body: some View {
         ViewThatFits(in: .vertical) {
-            panel.fixedSize(horizontal: false, vertical: true)
-            ScrollView { panel }
+            rows.fixedSize(horizontal: false, vertical: true)
+            ScrollView { rows }
         }
-        .frame(width: 396)
+        .frame(width: 180)
+        .frame(maxHeight: 360)
+        .padding(6)
+        .disabled(manager.isStartingConnection)
     }
 
-    private var panel: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            SheetHeading(
-                title: "Connections",
-                symbol: "display.2",
-                size: .compact,
-                showsDivider: true
-            ) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(isConnected ? Color.green : isConnecting ? Color.orange : Color.secondary)
-                        .frame(width: 7, height: 7)
-                    Text(isConnected ? (connectedDevice?.displayName ?? "Connected") : isConnecting ? "Connecting…" : "Disconnected")
+    private var rows: some View {
+        let devices = manager.savedDevices
+        return VStack(spacing: 0) {
+            ForEach(devices) { device in
+                if device.id != devices.first?.id { Divider() }
+                let active = manager.connectedDevice?.matches(host: device.host, port: device.port) == true
+                Button {
+                    onSelect(device)
+                } label: {
+                    Text(device.displayName)
+                        .fontWeight(active ? .semibold : .regular)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .background(.primary.opacity(hoveredID == device.id ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 6))
+                .onHover { hoveredID = $0 ? device.id : nil }
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .help(device.connectionString)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Devices").font(.headline)
-                    Spacer()
-                    Button(action: onScan) {
-                        Label(isScanning ? "Scanning…" : "Scan", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(isScanning || isConnecting)
-                    Button(action: onAddDevice) { Label("Add Device…", systemImage: "plus") }
-                        .disabled(isConnecting)
-                }
-                if let savedDeviceAddress {
-                    Label("Saved \(savedDeviceAddress)", systemImage: "checkmark.circle.fill")
-                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-            }
-            ConnectionsDeviceControls(
-                selectedDevice: $selectedDevice,
-                devices: devices,
-                connectedDevice: connectedDevice,
-                isScanning: isScanning,
-                isConnecting: isConnecting,
-                selectedDeviceHasSavedPassword: selectedDeviceHasSavedPassword,
-                onForgetSelectedDevice: onForgetSelectedDevice,
-                onForgetSelectedPassword: onForgetSelectedPassword,
-                selectedDeviceHasSavedRemoteLoginPassword: selectedDeviceHasSavedRemoteLoginPassword,
-                onForgetSelectedRemoteLoginPassword: onForgetSelectedRemoteLoginPassword,
-                onRequestRename: onRequestRename,
-                onRequestForgetDevice: onRequestForgetDevice,
-                onRequestForgetPassword: onRequestForgetPassword,
-                onRequestEditRemoteLoginPassword: onRequestEditRemoteLoginPassword,
-                onRequestForgetRemoteLoginPassword: onRequestForgetRemoteLoginPassword
-            )
-            if isConnected {
-                if let active = ConnectionSessionActionView.otherActiveDevice(connected: connectedDevice, selected: selectedDevice) {
-                    Label("Connected to \(active.displayName)", systemImage: "display")
-                        .font(.headline).lineLimit(1).help(active.connectionString)
-                }
-                ConnectionStatisticsView(isRenderingPaused: isRenderingPaused)
-            }
-            ConnectionSessionActionView(
-                isConnected: isConnected,
-                isConnecting: isConnecting,
-                selectedDevice: selectedDevice,
-                connectedDevice: connectedDevice,
-                onConnect: { _ in onToggleConnection() },
-                onSwitchToDevice: onSwitchToDevice,
-                onDisconnect: onToggleConnection
-            )
         }
-        .padding(20)
     }
 }
 
 struct ConnectionsDeviceControls: View {
-    @Environment(KVMDeviceManager.self) private var kvmDeviceManager
-
     @Binding var selectedDevice: KVMDevice?
     let devices: [KVMDevice]
     let connectedDevice: KVMDevice?
@@ -1964,18 +1703,13 @@ struct ConnectionsDeviceControls: View {
     let selectedDeviceHasSavedPassword: Bool
     let onForgetSelectedDevice: (KVMDevice) -> Void
     let onForgetSelectedPassword: (KVMDevice) -> Void
-    var selectedDeviceHasSavedRemoteLoginPassword: Bool = false
-    var onForgetSelectedRemoteLoginPassword: ((KVMDevice) -> Void)? = nil
-    var onRequestRename: ((KVMDevice) -> Void)? = nil
-    var onRequestForgetDevice: ((KVMDevice) -> Void)? = nil
-    var onRequestForgetPassword: ((KVMDevice) -> Void)? = nil
-    var onRequestEditRemoteLoginPassword: ((KVMDevice) -> Void)? = nil
-    var onRequestForgetRemoteLoginPassword: ((KVMDevice) -> Void)? = nil
+    let selectedDeviceHasSavedRemoteLoginPassword: Bool
+    let onForgetSelectedRemoteLoginPassword: (KVMDevice) -> Void
+    let onRequestEditRemoteLoginPassword: (KVMDevice) -> Void
 
     @State private var forgettingDevice: KVMDevice?
     @State private var forgettingPassword: KVMDevice?
     @State private var forgettingRemoteLoginPassword: KVMDevice?
-    @State private var editingRemoteLoginPasswordDevice: KVMDevice?
 
     var body: some View {
         Group {
@@ -1984,43 +1718,27 @@ struct ConnectionsDeviceControls: View {
                     HStack {
                         ConnectionDevicePicker(devices: devices, selection: $selectedDevice)
                             .frame(maxWidth: .infinity)
-                        RenameConnectionButton(device: device, onRename: onRequestRename).fixedSize()
+                        RenameConnectionButton(device: device).fixedSize()
                         let canForget = device.id.hasPrefix("saved-")
                             && connectedDevice?.matches(host: device.host, port: device.port) != true
                         Menu {
                             Button(selectedDeviceHasSavedRemoteLoginPassword ? "Change Remote Login Password…" : "Set Remote Login Password…") {
-                                if let onRequestEditRemoteLoginPassword {
-                                    onRequestEditRemoteLoginPassword(device)
-                                } else {
-                                    editingRemoteLoginPasswordDevice = device
-                                }
+                                onRequestEditRemoteLoginPassword(device)
                             }
                             if selectedDeviceHasSavedRemoteLoginPassword {
                                 Button("Forget Remote Login Password…") {
-                                    if let onRequestForgetRemoteLoginPassword {
-                                        onRequestForgetRemoteLoginPassword(device)
-                                    } else {
-                                        forgettingRemoteLoginPassword = device
-                                    }
+                                    forgettingRemoteLoginPassword = device
                                 }
                             }
                             if selectedDeviceHasSavedPassword {
                                 Button("Forget Password…") {
-                                    if let onRequestForgetPassword {
-                                        onRequestForgetPassword(device)
-                                    } else {
-                                        forgettingPassword = device
-                                    }
+                                    forgettingPassword = device
                                 }
                             }
                             if canForget {
                                 Divider()
                                 Button("Forget Device…", role: .destructive) {
-                                    if let onRequestForgetDevice {
-                                        onRequestForgetDevice(device)
-                                    } else {
-                                        forgettingDevice = device
-                                    }
+                                    forgettingDevice = device
                                 }
                             }
                         } label: { Image(systemName: "ellipsis.circle") }
@@ -2054,45 +1772,26 @@ struct ConnectionsDeviceControls: View {
             }
         }
         .modifier(DeviceManagementPresentationsModifier(
-            editingRemoteLoginPasswordDevice: $editingRemoteLoginPasswordDevice,
             forgettingDevice: $forgettingDevice,
             forgettingPassword: $forgettingPassword,
             forgettingRemoteLoginPassword: $forgettingRemoteLoginPassword,
-            onSaveRemoteLoginPassword: { password, pressReturn, device in
-                kvmDeviceManager.setRemoteLoginPressReturn(pressReturn, for: device)
-                Task {
-                    await kvmDeviceManager.saveRemoteLoginPassword(password, for: device)
-                }
-            },
             onForgetDevice: onForgetSelectedDevice,
             onForgetPassword: onForgetSelectedPassword,
-            onForgetRemoteLoginPassword: { device in
-                if let onForgetSelectedRemoteLoginPassword {
-                    onForgetSelectedRemoteLoginPassword(device)
-                } else {
-                    kvmDeviceManager.forgetRemoteLoginPassword(for: device)
-                }
-            }
+            onForgetRemoteLoginPassword: onForgetSelectedRemoteLoginPassword
         ))
     }
 }
 
 private struct DeviceManagementPresentationsModifier: ViewModifier {
-    @Environment(KVMDeviceManager.self) private var kvmDeviceManager
-    @Binding var editingRemoteLoginPasswordDevice: KVMDevice?
     @Binding var forgettingDevice: KVMDevice?
     @Binding var forgettingPassword: KVMDevice?
     @Binding var forgettingRemoteLoginPassword: KVMDevice?
-    let onSaveRemoteLoginPassword: (String, Bool, KVMDevice) -> Void
     let onForgetDevice: (KVMDevice) -> Void
     let onForgetPassword: (KVMDevice) -> Void
     let onForgetRemoteLoginPassword: (KVMDevice) -> Void
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: $editingRemoteLoginPasswordDevice) { device in
-                remoteLoginSheet(for: device)
-            }
             .alert("Forget this device?", isPresented: pending($forgettingDevice), presenting: forgettingDevice) { device in
                 Button("Cancel", role: .cancel) {}
                 Button("Forget Device", role: .destructive) { onForgetDevice(device) }
@@ -2111,18 +1810,6 @@ private struct DeviceManagementPresentationsModifier: ViewModifier {
             } message: { device in
                 Text("The remote login password for \(device.displayName) will be removed from Keychain. The device will stay in the list.")
             }
-    }
-
-    private func remoteLoginSheet(for device: KVMDevice) -> some View {
-        let saved = kvmDeviceManager.hasSavedRemoteLoginPassword(for: device)
-        let pressReturn = kvmDeviceManager.remoteLoginPressReturn(for: device)
-        return RemoteLoginPasswordSheet(
-            device: device,
-            hasExistingPassword: saved,
-            initialPressReturn: pressReturn,
-            onSave: { onSaveRemoteLoginPassword($0, $1, device) },
-            onClear: { onForgetRemoteLoginPassword(device) }
-        )
     }
 
     private func pending(_ device: Binding<KVMDevice?>) -> Binding<Bool> {

@@ -4,11 +4,13 @@ Overlook connects to GL.iNet Comet KVMs over a local network or VPN. You can use
 
 ## Connect a KVM
 
-1. Open **Connections** in the viewer or Settings. Choose **Scan** to search the local network or **Add Device…** to enter a host, port and optional name. For Tailscale, enter the device’s Tailscale IP or MagicDNS name.
+1. Open **Settings → Connections**. Choose **Scan** to search the local network or **Add Device…** to enter a host, port and optional name. For Tailscale, enter the device’s Tailscale IP or MagicDNS name.
 2. Select the KVM and click **Connect**. If the device asks you to sign in, check the address in the prompt before entering its password.
 3. Click the live video to control the remote computer. The frame and **Release** button indicate that it has your keyboard.
 
-Use **Rename…** to change the displayed name. Spaces and hyphens are supported. Clear the name to restore the automatic label. Adding, renaming or selecting another device leaves the current session open. The **•••** menu lets you forget the selected device or just its saved password.
+In the viewer, choose a name from **Connections** to connect or switch immediately. The current connection appears in bold. Choosing it closes the list without interrupting the session.
+
+In **Settings → Connections**, adding, renaming or selecting another device leaves the current session open. Use **Rename…** to change the displayed name. Spaces and hyphens are supported. Clear the name to restore the automatic label. The **•••** menu lets you forget the selected device or just its saved password.
 
 **Connect automatically on launch** selects one saved KVM. A single saved device becomes the initial default. Turning the switch off saves that decision. Enabling it for a different device moves the startup choice. After a manual **Disconnect**, use **Connect** to resume or reopen the app.
 
@@ -54,7 +56,7 @@ Both text-transfer shortcuts are configurable per KVM under **Settings → Short
 
 ## Viewer and display
 
-- **Connections → Stream details** shows frame rate, resolution, latency, bitrate, jitter, decoding, packet loss and round-trip measurements. Click anywhere on the **Stream details** row.
+- **Settings → Connections → Stream details** shows frame rate, resolution, latency, bitrate, jitter, decoding, packet loss and round-trip measurements. Click anywhere on the **Stream details** row.
 - **Clean View** hides the title bar and toolbar for sharing a window. With keyboard control released, press **⌃⌘C** or use **View → Clean View** to restore the controls. Video and the connection continue during the switch.
 - **View Only** pauses remote keyboard, mouse and typed-paste input. You can still select text with OCR or drag the video to move the window. Toggle it from the toolbar or with **⇧⌘M** while shortcuts are local. A new device starts in Control mode.
 - **Fit** resizes the window to the guest video within the available screen space. **Window → Window Size** offers **0.25×** to **2×**. At **1×**, one video pixel maps to one display pixel. Local window resizing preserves the remote resolution.
@@ -96,8 +98,8 @@ Each click sends one command after Overlook checks that the same KVM session is 
 
 | Symptom | What to check |
 | --- | --- |
-| Scan finds no KVM | Confirm the Mac can reach the device. Some networks block discovery. Use **Connections → Add Device…** and enter its address directly. |
-| Video is blank or unstable | Open the device’s own console and check **Connections → Stream details** in Overlook. Use **Reconnect** when the stream has stopped. |
+| Scan finds no KVM | Confirm the Mac can reach the device. Some networks block discovery. Use **Settings → Connections → Add Device…** and enter its address directly. |
+| Video is blank or unstable | Open the device’s own console and check **Settings → Connections → Stream details** in Overlook. Use **Reconnect** when the stream has stopped. |
 | The video connection reports HTTP 502 at `/janus/ws` | On affected firmware, open the device’s web console and change **Video → Transfer** from **WebRTC (Native)** to **WebRTC**, then reconnect. |
 | The Mac launcher still opens | Click the video, look for the capture frame and check Accessibility permission for the installed copy. |
 | Typed paste produces the wrong characters | Give the remote field focus and match **Paste layout** to the remote computer’s keyboard. |

@@ -177,37 +177,6 @@ extension SheetHeading where Subtitle == Text, Trailing == EmptyView {
     }
 }
 
-extension SheetHeading where Subtitle == Text {
-    init(
-        title: String,
-        symbol: String,
-        detail: String,
-        size: Size = .regular,
-        badgeStyle: AnyShapeStyle? = nil,
-        showsDivider: Bool = false,
-        @ViewBuilder trailing: () -> Trailing
-    ) {
-        self.init(title: title, symbol: symbol, size: size, badgeStyle: badgeStyle, showsDivider: showsDivider, subtitle: {
-            Text(detail)
-        }, trailing: trailing)
-    }
-}
-
-extension SheetHeading where Trailing == EmptyView {
-    init(
-        title: String,
-        symbol: String,
-        size: Size = .regular,
-        badgeStyle: AnyShapeStyle? = nil,
-        showsDivider: Bool = false,
-        @ViewBuilder subtitle: () -> Subtitle
-    ) {
-        self.init(title: title, symbol: symbol, size: size, badgeStyle: badgeStyle, showsDivider: showsDivider, subtitle: subtitle) {
-            EmptyView()
-        }
-    }
-}
-
 struct PanelFooter<Leading: View, Actions: View>: View {
     let showsDivider: Bool
     let spacing: CGFloat
@@ -277,17 +246,13 @@ struct KVMAddress: Equatable {
     }
 }
 
-struct ManualConnectSheet: View {
-    @Binding var isPresented: Bool
-    @Binding var hostPort: String
-    @Binding var port: String
-    @Binding var password: String
+struct AddDeviceSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var hostPort = ""
+    @State private var port = "443"
     @State private var connectionName = ""
-
-    let savingOnly: Bool
-    let onConnect: (String) -> Void
-
     @FocusState private var addressFocused: Bool
+    let onSave: (KVMAddress, String) -> Void
 
     private var validPort: Bool {
         let value = port.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -296,9 +261,8 @@ struct ManualConnectSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            SheetHeading(title: savingOnly ? "Add Device" : "Connect to a KVM",
-                         symbol: savingOnly ? "plus.rectangle.on.rectangle" : "display.2",
-                         detail: savingOnly ? "Save a KVM address to your device list." : "Enter the device’s address on your network.")
+            SheetHeading(title: "Add Device", symbol: "plus.rectangle.on.rectangle",
+                         detail: "Save a KVM address to your device list.")
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Host or IP address").fontWeight(.medium)
@@ -319,26 +283,21 @@ struct ManualConnectSheet: View {
                 TextField("e.g. Office PC", text: $connectionName)
                     .accessibilityLabel("Connection name")
             }
-            if !savingOnly {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Password").fontWeight(.medium)
-                    SecureField("Optional", text: $password).accessibilityLabel("Password")
-                }
-            }
             PanelFooter {
-                Button("Cancel") { isPresented = false }.keyboardShortcut(.cancelAction)
-                Button(savingOnly ? "Add Device" : "Connect") {
-                    onConnect(connectionName)
-                    isPresented = false
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                let address = KVMAddress(hostPort, port: port)
+                Button("Add Device") {
+                    guard let address else { return }
+                    onSave(address, connectionName)
+                    dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!validPort || KVMAddress(hostPort, port: port) == nil)
+                .disabled(address == nil)
             }
         }
         .controlSize(.large).textFieldStyle(.roundedBorder)
         .padding(24).frame(width: 456)
         .onAppear { addressFocused = true }
-        .onDisappear { password = "" }
     }
 }
 

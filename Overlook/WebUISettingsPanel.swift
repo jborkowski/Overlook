@@ -74,19 +74,14 @@ struct WebUISettingsPanel: View {
     let isConnected: Bool
     let isConnecting: Bool
     let isRenderingPaused: Bool
-    let savedDeviceAddress: String?
     let onConnect: (KVMDevice) -> Void
     let onDisconnect: () -> Void
-    let onSwitchToDevice: (KVMDevice) -> Void
-    let onSaveManualDevice: (KVMAddress, String) -> Void
     let onForgetDevice: (KVMDevice) -> Void
 
     @State private var recordingShortcut: RemoteKeyboardAction?
     @State private var editingRemoteLoginPasswordDevice: KVMDevice?
     @State private var showingAddDevice = false
-    @State private var addHostPort = ""
-    @State private var addPort = "443"
-    @State private var addPassword = ""
+    @State private var savedDeviceAddress: String?
 
     @AppStorage("overlook.appAppearance") private var appAppearance: String = "system"
 
@@ -365,15 +360,10 @@ struct WebUISettingsPanel: View {
             )
         }
         .sheet(isPresented: $showingAddDevice) {
-            ManualConnectSheet(
-                isPresented: $showingAddDevice,
-                hostPort: $addHostPort,
-                port: $addPort,
-                password: $addPassword,
-                savingOnly: true
-            ) { customName in
-                guard let address = KVMAddress(addHostPort, port: addPort) else { return }
-                onSaveManualDevice(address, customName)
+            AddDeviceSheet { address, name in
+                let device = kvmDeviceManager.saveManualDevice(host: address.host, port: address.port, customName: name)
+                selectedDevice = device
+                savedDeviceAddress = device.connectionString
             }
         }
         .alert(
@@ -493,10 +483,9 @@ struct WebUISettingsPanel: View {
     }
 
     private var otherActiveDevice: KVMDevice? {
-        ConnectionSessionActionView.otherActiveDevice(
-            connected: kvmDeviceManager.connectedDevice,
-            selected: selectedDevice
-        )
+        guard let connected = kvmDeviceManager.connectedDevice, let selectedDevice,
+              !connected.matches(host: selectedDevice.host, port: selectedDevice.port) else { return nil }
+        return connected
     }
 
     @ViewBuilder private var connectionsPage: some View {
@@ -517,15 +506,13 @@ struct WebUISettingsPanel: View {
                     .disabled(isConnecting)
                     if otherActiveDevice != nil, let selected = selectedDevice {
                         Button("Switch to \(selected.displayName)") {
-                            isPresented = false
-                            onSwitchToDevice(selected)
+                            onConnect(selected)
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(isConnecting)
                     }
                 } else if let device = selectedDevice {
                     Button(isConnecting ? "Connecting…" : "Connect") {
-                        isPresented = false
                         onConnect(device)
                     }
                     .buttonStyle(.borderedProminent)
@@ -542,9 +529,6 @@ struct WebUISettingsPanel: View {
                 }
                 .disabled(kvmDeviceManager.isScanning || isConnecting)
                 Button {
-                    addHostPort = ""
-                    addPort = "443"
-                    addPassword = ""
                     showingAddDevice = true
                 } label: {
                     Label("Add Device…", systemImage: "plus")

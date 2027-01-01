@@ -36,8 +36,8 @@ Overlook stores session tokens and any password you choose to remember in the ma
 ## Build and connect
 
 1. On a Mac running **macOS 14 or later**, download or clone this repository. Open `Overlook.xcodeproj` in Xcode, choose the **Overlook** scheme, and select **Run**. Xcode resolves the pinned WebRTC package.
-2. Open **Connections → Add Device…**, enter the KVM’s address and port, then select **Connect**. You can also use **Scan** on the local network.
-3. Click the remote video to take control. If macOS asks, allow Overlook in **System Settings → Privacy & Security → Accessibility**. Use **Connections → Connect automatically on launch** to choose or clear the startup KVM.
+2. Open **Settings → Connections → Add Device…**, enter the KVM’s address and port, then save and select **Connect**. You can also use **Scan** on the local network. To switch devices, choose a name from **Connections** in the toolbar.
+3. Click the remote video to take control. If macOS asks, allow Overlook in **System Settings → Privacy & Security → Accessibility**. Use **Settings → Connections → Connect automatically on launch** to choose or clear the startup KVM.
 
 To build a personal installer for an Apple silicon or Intel Mac, run the following from the repository root with Xcode installed.
 

@@ -44,6 +44,13 @@ final class SessionRecovery {
         phase = .idle
     }
 
+    // The first foreground reconnect may fail before Wi-Fi or a VPN is back.
+    func prepareForResume(session: ObjectIdentifier) {
+        stop()
+        self.session = session
+        armed = true
+    }
+
     func update(_ signal: Signal, attempt: @escaping @MainActor () async -> Result) {
         if signal.session != session {
             stop()

@@ -206,17 +206,20 @@ struct ATXPowerSheet: View {
             }
             ForEach(ATXButton.allCases) { button in
                 Divider()
+                #if os(iOS)
+                VStack(alignment: .leading, spacing: 6) {
+                    powerButton(button)
+                    Text(button.detail).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                #else
                 HStack(spacing: 16) {
                     Text(button.detail)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button(role: button == .power ? nil : .destructive) {
-                        Task { await control.pressButton(button) }
-                    } label: {
-                        Text(button.title).frame(width: 108)
-                    }
-                    .disabled(!control.buttonsEnabled)
+                    powerButton(button)
                 }
+                #endif
             }
             if let message = control.message {
                 Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -225,9 +228,23 @@ struct ATXPowerSheet: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(24)
-        .frame(width: 520)
+        .panelForm(width: 520)
         .task { await control.refresh() }
         .onDisappear { control.close() }
+    }
+
+    private func powerButton(_ button: ATXButton) -> some View {
+        Button(role: button == .power ? nil : .destructive) {
+            Task { await control.pressButton(button) }
+        } label: {
+            Text(button.title)
+                #if os(macOS)
+                .frame(width: 108)
+                #endif
+        }
+        #if os(iOS)
+        .buttonStyle(.bordered)
+        #endif
+        .disabled(!control.buttonsEnabled)
     }
 }

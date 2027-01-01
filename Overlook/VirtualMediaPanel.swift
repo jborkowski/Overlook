@@ -1,10 +1,25 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#elseif os(iOS)
+import CoreTransferable
+import UIKit
+import UniformTypeIdentifiers
+#endif
 
 struct VirtualMediaPanel: View {
     var library: MediaLibrary
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
     @State private var dropping = false
+    #elseif os(iOS)
+    @State private var importingFiles = false
+    @State private var exportingFile = false
+    @State private var export: MediaStagedFile?
+    @State private var filesError: String?
+    private enum LinkField { case url, name }
+    @FocusState private var linkField: LinkField?
+    #endif
     @State private var addingLink = false
     @State private var link = ""
     @State private var remoteName = ""
@@ -33,9 +48,37 @@ struct VirtualMediaPanel: View {
             Divider()
             footer
         }
+        #if os(macOS)
         .frame(width: 586, height: 516)
         .background(Color(nsColor: .windowBackgroundColor))
         .interactiveDismissDisabled(library.working)
+        #elseif os(iOS)
+        .presentationSizing(.form)
+        .background(Color(uiColor: .systemBackground))
+        .interactiveDismissDisabled(library.working || export != nil)
+        .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): library.upload(urls)
+            case .failure(let error): filesError = error.localizedDescription
+            }
+        }
+        .fileExporter(isPresented: $exportingFile, item: export, defaultFilename: export?.url.lastPathComponent) { result in
+            export = nil
+            switch result {
+            case .success: library.didExport()
+            case .failure(let error): filesError = error.localizedDescription
+            }
+        } onCancellation: {
+            export = nil
+        }
+        .alert("Files", isPresented: Binding(
+            get: { filesError != nil }, set: { if !$0 { filesError = nil } }
+        ), presenting: filesError) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
+        #endif
         .sheet(isPresented: $addingLink) { linkForm }
         .onAppear { if library.snapshot == nil { library.refresh() } }
         .onDisappear { library.close() }
@@ -130,8 +173,14 @@ struct VirtualMediaPanel: View {
                 VStack(spacing: 8) {
                     Image(systemName: "tray").font(.system(size: 28, weight: .light)).foregroundStyle(.tertiary)
                     Text("No files yet").font(.headline)
-                    Text("Upload from your Mac or mount the drive to copy files back from the PC.")
-                        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Group {
+                        #if os(iOS)
+                        Text("Upload from Files or mount the drive to copy files back from the PC.")
+                        #else
+                        Text("Upload from your Mac or mount the drive to copy files back from the PC.")
+                        #endif
+                    }
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -143,7 +192,7 @@ struct VirtualMediaPanel: View {
                         }
                     }
                 }
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
+                .background(fileListBackground, in: RoundedRectangle(cornerRadius: 11))
                 .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.09)))
             }
         }
@@ -151,35 +200,67 @@ struct VirtualMediaPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
+    private var fileListBackground: Color {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemBackground)
+        #else
+        Color(nsColor: .controlBackgroundColor)
+        #endif
+    }
+
     private var linkForm: some View {
         let url = MediaLibrary.directLink(link)
         let suggested = url?.lastPathComponent ?? ""
         let name = remoteName.isEmpty ? suggested : remoteName
+        func importFile() {
+            guard let url, MediaFile.validName(name), library.canManage else { return }
+            library.importLink(url, name: name)
+            addingLink = false
+        }
         return VStack(alignment: .leading, spacing: 18) {
             SheetHeading(
                 title: "Import from URL",
                 symbol: "link",
-                detail: "Enter a direct HTTPS file link. Overlook downloads it temporarily to this Mac, then uploads it to the KVM.",
+                detail: "Enter a direct HTTPS file link. Overlook downloads it temporarily, then uploads it to the KVM.",
                 size: .compact
             )
             TextField("https://example.com/file.iso", text: $link)
                 .accessibilityLabel("File URL")
+                #if os(iOS)
+                .focused($linkField, equals: .url)
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.next).onSubmit { linkField = .name }
+                #endif
             TextField(suggested.isEmpty ? "File name on the drive" : suggested, text: $remoteName)
                 .accessibilityLabel("File name on the drive")
+                #if os(iOS)
+                .focused($linkField, equals: .name)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.done).onSubmit(importFile)
+                #endif
             PanelFooter {
                 Button("Cancel") { addingLink = false }.keyboardShortcut(.cancelAction)
-                Button("Import") {
-                    if let url { library.importLink(url, name: name) }
-                    addingLink = false
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(url == nil || !MediaFile.validName(name) || !library.canManage)
+                Button("Import", action: importFile)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(url == nil || !MediaFile.validName(name) || !library.canManage)
             }
         }
-        .controlSize(.large).textFieldStyle(.roundedBorder).padding(24).frame(width: 432)
+        .controlSize(.large).textFieldStyle(.roundedBorder)
+        .panelForm(width: 432)
+        #if os(iOS)
+        .onAppear { linkField = .url }
+        #endif
     }
 
     private var uploadArea: some View {
+        #if os(iOS)
+        Button { importingFiles = true } label: {
+            Label("Upload from Files…", systemImage: "arrow.up.doc")
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .disabled(!library.canManage)
+        #else
         Button(action: chooseFiles) {
             HStack(spacing: 13) {
                 Image(systemName: "arrow.up.doc").font(.system(size: 25, weight: .medium)).foregroundStyle(Color.accentColor)
@@ -206,6 +287,7 @@ struct VirtualMediaPanel: View {
             library.upload(urls)
             return true
         } isTargeted: { dropping = $0 }
+        #endif
     }
 
     private var transfer: some View {
@@ -239,11 +321,16 @@ struct VirtualMediaPanel: View {
                 Button("Mount Image…") { pending = .mountDisc(file) }
                     .controlSize(.small).disabled(!MediaAction.mountDisc(file).allowed(on: state))
             }
-            Button { chooseFolder(for: file) } label: {
+            Button { download(file) } label: {
                 Image(systemName: "arrow.down.to.line").frame(width: 24, height: 26)
             }
             .buttonStyle(.borderless).disabled(!file.complete || !MediaFile.validName(file.name))
-            .help("Download to your Mac").accessibilityLabel("Download \(file.name)")
+            #if os(iOS)
+            .help("Save to Files")
+            #else
+            .help("Download to your Mac")
+            #endif
+            .accessibilityLabel("Download \(file.name)")
             Button { pending = .remove(file) } label: {
                 Image(systemName: "trash").frame(width: 24, height: 26)
             }
@@ -251,7 +338,12 @@ struct VirtualMediaPanel: View {
             .help("Delete from drive…").accessibilityLabel("Delete \(file.name) from drive")
         }
         .disabled(!library.canManage)
-        .padding(.horizontal, 12).frame(height: 48)
+        .padding(.horizontal, 12)
+        #if os(iOS)
+        .frame(minHeight: 48)
+        #else
+        .frame(height: 48)
+        #endif
     }
 
     private func mounted(_ state: MediaSnapshot) -> some View {
@@ -303,13 +395,19 @@ struct VirtualMediaPanel: View {
                     .buttonStyle(.borderedProminent).disabled(library.working || !state.canMountUSB)
             }
         }
-        .controlSize(.large).padding(.horizontal, 22).frame(height: 68)
+        .controlSize(.large).padding(.horizontal, 22)
+        #if os(iOS)
+        .padding(.vertical, 12)
+        #else
+        .frame(height: 68)
+        #endif
     }
 
     private func bytes(_ value: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: value, countStyle: .binary)
     }
 
+    #if os(macOS)
     private func chooseFiles() {
         let picker = NSOpenPanel()
         picker.allowsMultipleSelection = true
@@ -318,7 +416,7 @@ struct VirtualMediaPanel: View {
         picker.begin { if $0 == .OK { library.upload(picker.urls) } }
     }
 
-    private func chooseFolder(for file: MediaFile) {
+    private func download(_ file: MediaFile) {
         let picker = NSOpenPanel()
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
@@ -327,7 +425,24 @@ struct VirtualMediaPanel: View {
         picker.message = "Choose a folder for “\(file.name)”."
         picker.begin { if $0 == .OK, let url = picker.url { library.download(file, to: url) } }
     }
+    #elseif os(iOS)
+    private func download(_ file: MediaFile) {
+        guard export == nil else { return }
+        library.prepareExport(file) { staged in
+            export = staged
+            exportingFile = true
+        }
+    }
+    #endif
 }
+
+#if os(iOS)
+extension MediaStagedFile: Transferable {
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .data) { SentTransferredFile($0.url) }
+    }
+}
+#endif
 
 private extension MediaAction {
     var destructive: Bool { if case .remove = self { return true }; return false }
@@ -351,7 +466,7 @@ private extension MediaAction {
     }
     var explanation: String {
         switch self {
-        case .mountUSB: "The PC can read, change and delete all files on this drive. Stop sharing to manage files from your Mac."
+        case .mountUSB: "The PC can read, change and delete all files on this drive. Stop sharing to manage files in Overlook."
         case .mountDisc(let file): "The PC will see “\(file.name)” as a read-only CD/DVD. Other files stay on the KVM."
         case .ejectUSB: "Wait for copies to finish and safely eject the drive on the remote PC first to avoid losing data."
         case .ejectDisc: "Make sure the remote PC is finished using this image before ejecting it."

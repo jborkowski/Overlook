@@ -1,5 +1,7 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#endif
 #if canImport(CoreVideo)
 import CoreVideo
 #endif
@@ -11,7 +13,12 @@ struct VideoSurfaceView: View {
     @Environment(WebRTCManager.self) var webRTCManager
     @Environment(InputManager.self) var inputManager
     @Environment(OCRManager.self) var ocrManager
+#if os(macOS)
     @Environment(PowerProfile.self) var powerProfile
+#elseif os(iOS)
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.scenePhase) private var scenePhase
+#endif
 
     @Binding var isOCRModeEnabled: Bool
     @Binding var selectedText: String
@@ -25,6 +32,10 @@ struct VideoSurfaceView: View {
     let isViewOnly: Bool
 
     let onReconnect: () -> Void
+    @Binding var showsKeyboard: Bool
+#if os(iOS)
+    @State private var isVisible = false
+#endif
 
     @State private var ocrDragStart: CGPoint?
     @State private var ocrDragCurrent: CGPoint?
@@ -41,6 +52,38 @@ struct VideoSurfaceView: View {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
+    private var isConnecting: Bool { webRTCManager.isConnecting || isReconnecting }
+
+    private var backgroundResumeMessage: LocalizedStringKey {
+#if os(iOS)
+        "Video will resume automatically when you return to the viewer."
+#else
+        "Video will resume automatically when this window is visible again."
+#endif
+    }
+
+    private var showsRecoveryOverlay: Bool {
+        recoveryMessage != nil || isConnecting || webRTCManager.isStreamStalled ||
+            (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) ||
+            inputManager.isGLKVMWebSocketLost
+    }
+
+    private var isOCRCaptureActive: Bool {
+#if os(iOS)
+        isOCRModeEnabled && !isShowingOCRResult && isEnabled && scenePhase == .active &&
+            webRTCManager.isConnected && !showsRecoveryOverlay
+#else
+        isOCRModeEnabled
+#endif
+    }
+
+#if os(iOS)
+    private var isPadInputEnabled: Bool {
+        isVisible && isEnabled && scenePhase == .active && !isViewOnly && !isOCRModeEnabled && !isShowingOCRResult &&
+            webRTCManager.isConnected && !webRTCManager.isStreamPausedForBackground && !showsRecoveryOverlay
+    }
+#endif
+
     var body: some View {
         GeometryReader { geometry in
             ZStack {
@@ -48,6 +91,18 @@ struct VideoSurfaceView: View {
 
 #if canImport(WebRTC)
                 if let videoView = webRTCManager.videoView {
+#if os(iOS)
+                    PadInputView(
+                        videoView: videoView,
+                        videoSize: currentVideoSize(),
+                        inputManager: inputManager,
+                        isInputEnabled: isPadInputEnabled,
+                        isKeyboardCaptureEnabled: inputManager.isKeyboardCaptureEnabled,
+                        showsKeyboard: $showsKeyboard
+                    )
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .allowsHitTesting(isPadInputEnabled)
+#elseif os(macOS)
                     VideoViewRepresentable(
                         videoView: videoView,
                         // OCR selection takes precedence over moving the window.
@@ -85,6 +140,7 @@ struct VideoSurfaceView: View {
                         }
                     )
                         .frame(width: geometry.size.width, height: geometry.size.height)
+#endif
                 } else if webRTCManager.isStreamPausedForBackground {
                     Color.black
                 } else if let failure = webRTCManager.connectFailureMessage, recoveryMessage == nil {
@@ -155,25 +211,25 @@ struct VideoSurfaceView: View {
                             .keyboardShortcut(.cancelAction)
                     }
                     .font(.callout).padding(8)
-                    .background(powerProfile.overlaySurface(.regularMaterial), in: RoundedRectangle(cornerRadius: 8))
+                    .background(overlaySurface(.regularMaterial), in: RoundedRectangle(cornerRadius: 8))
                     .padding(10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
 
+#if os(macOS)
                 if inputManager.usesExclusiveKeyboard, !isViewOnly, !isOCRModeEnabled,
                    webRTCManager.isConnected, !webRTCManager.isStreamStalled,
                    !webRTCManager.isStreamPausedForBackground,
                    !inputManager.isGLKVMWebSocketLost, !isReconnecting {
                     keyboardCaptureIndicator
                 }
-
-                let isConnecting = webRTCManager.isConnecting || isReconnecting
+#endif
                 if webRTCManager.isStreamPausedForBackground {
                     statusCard(centered: true) {
                         Text("Stream paused to save power")
                             .font(.headline)
 
-                        Text("Video will resume automatically when this window is visible again.")
+                        Text(backgroundResumeMessage)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -185,7 +241,7 @@ struct VideoSurfaceView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(isConnecting)
                     }
-                } else if recoveryMessage != nil || isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
+                } else if showsRecoveryOverlay {
                     statusCard(centered: true) {
                         Text(recoveryMessage ?? (isConnecting ? "Connecting…" : "Connection Lost"))
                             .font(.headline)
@@ -217,28 +273,43 @@ struct VideoSurfaceView: View {
                 }
             }
         }
-        .onChange(of: isOCRModeEnabled) { _, enabled in
+        .onChange(of: isOCRCaptureActive) { _, enabled in
             setOCRMode(enabled)
         }
         .onAppear {
-            setOCRMode(isOCRModeEnabled)
+#if os(iOS)
+            isVisible = true
+#endif
+            setOCRMode(isOCRCaptureActive)
         }
+#if os(macOS)
         .onChange(of: isReconnecting) { _, reconnecting in
             if reconnecting { inputManager.releaseExclusiveControl(preservingPaste: true) }
         }
+#endif
         .onDisappear {
+#if os(macOS)
             inputManager.releaseExclusiveControl()
-            ocrRegionsTask?.cancel()
-            selectionTask?.cancel()
-            ocrRegionsTask = nil
+#elseif os(iOS)
+            isVisible = false
+#endif
+            setOCRMode(false)
         }
+    }
+
+    private func overlaySurface(_ material: Material) -> AnyShapeStyle {
+#if os(macOS)
+        powerProfile.overlaySurface(material)
+#else
+        AnyShapeStyle(material)
+#endif
     }
 
     @ViewBuilder
     private func statusCard<Content: View>(centered: Bool = false, @ViewBuilder content: () -> Content) -> some View {
         let card = VStack(spacing: 10, content: content)
             .padding(14)
-            .background(powerProfile.overlaySurface(.ultraThinMaterial))
+            .background(overlaySurface(.ultraThinMaterial))
             .clipShape(RoundedRectangle(cornerRadius: 12))
         if centered {
             card
@@ -249,6 +320,7 @@ struct VideoSurfaceView: View {
         }
     }
 
+#if os(macOS)
     private func indicatorCapsule(_ label: some View) -> some View {
         label
             .font(.caption.weight(.medium))
@@ -282,19 +354,26 @@ struct VideoSurfaceView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
 
+#endif
+
     private func setOCRMode(_ enabled: Bool) {
         selectionTask?.cancel()
         selectionMessage = nil
         webRTCManager.setFrameCaptureEnabled(enabled)
         if enabled {
-            // OCR mode stops forwarding mouse events, so a button held now would never be released.
+            // OCR takes over the surface and must not leave remote input held.
             inputManager.releaseHeldInput()
             ocrRegionsTask?.cancel()
             ocrRegionsTask = Task { @MainActor in
                 var lastSequence: UInt64 = 0
                 while !Task.isCancelled && isOCRModeEnabled {
                     let sequence = webRTCManager.ocrFrameSequence
-                    if !NSApp.isHidden, sequence != lastSequence, let frame = webRTCManager.currentFrame {
+#if os(macOS)
+                    let canDetectRegions = !NSApp.isHidden
+#else
+                    let canDetectRegions = true
+#endif
+                    if canDetectRegions, sequence != lastSequence, let frame = webRTCManager.currentFrame {
                         lastSequence = sequence
                         _ = try? await ocrManager.detectTextRegions(in: frame)
                     }
@@ -392,7 +471,7 @@ struct VideoSurfaceView: View {
     }
 }
 
-#if canImport(WebRTC)
+#if os(macOS) && canImport(WebRTC)
 struct VideoViewRepresentable: NSViewRepresentable {
     let videoView: WebRTCManager.VideoRendererView
     let isWindowDragEnabled: Bool

@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import Carbon
 
@@ -85,6 +86,12 @@ struct KeyboardCaptureTests {
                 precondition(capture.resumeModifiers(flags: [.option, .control]) == [control, option])
             }
         }
+        let leftCommand = UInt16(kVK_Command), rightCommand = UInt16(kVK_RightCommand)
+        let rightShift = UInt16(kVK_RightShift)
+        precondition(capture.suspendModifiers(held: [leftCommand, o, rightCommand, rightShift])
+                     == [rightShift, rightCommand, leftCommand])
+        precondition(route(.flagsChanged, [.shift, .command], key: rightCommand) == .consume)
+        precondition(capture.resumeModifiers(flags: [.shift, .command]) == [leftCommand, rightShift])
         precondition(route(.keyDown, [.command, .option], key: o) == .selectText)
         precondition(route(.keyDown, [.command, .option], key: o, repeated: true) == .consume)
         precondition(route(.keyUp, [], key: o) == .consume)
@@ -181,3 +188,61 @@ struct KeyboardCaptureTests {
         print("Native clipboard forwarding, scoped transfer shortcuts, legacy preferences, key releases and all 32 connection states passed.")
     }
 }
+#elseif os(iOS)
+import UIKit
+
+/// Type-checks against UIKit's physical usage and modifiers, with no responder or KVM required.
+@main
+struct KeyboardCaptureTests {
+    static func main() {
+        let v = KeyboardHID.keyCode(for: .keyboardV)!
+        let leftCommand = KeyboardHID.keyCode(for: .keyboardLeftGUI)!
+        let rightCommand = KeyboardHID.keyCode(for: .keyboardRightGUI)!
+        let rightShift = KeyboardHID.keyCode(for: .keyboardRightShift)!
+        let insert = KeyboardHID.keyCode(for: .keyboardInsert)!
+        let escape = KeyboardHID.keyCode(for: .keyboardEscape)!
+        precondition(v == 9 && leftCommand == 55 && rightCommand == 54 && rightShift == 60)
+        let mappedKeys: [(UIKeyboardHIDUsage, String)] = [
+            (.keyboardInsert, "Insert"), (.keyboardDeleteOrBackspace, "Backspace"),
+            (.keyboardDeleteForward, "Delete"), (.keyboardRightArrow, "ArrowRight"),
+            (.keyboardF12, "F12"), (.keyboardF13, "F13"),
+            (.keypadEnter, "NumpadEnter"), (.keyboardNonUSBackslash, "IntlBackslash"),
+        ]
+        for (usage, name) in mappedKeys {
+            precondition(KeyboardHID.keyCode(for: usage).flatMap(KeyboardHID.hidName(forKeyCode:)) == name)
+        }
+        precondition(KeyboardHID.keyCode(for: .keyboardErrorRollOver) == nil)
+        precondition(RemoteKeyboardShortcut.isModifierKey(leftCommand))
+        precondition(RemoteKeyboardShortcut.isModifierKey(rightShift))
+        precondition(!RemoteKeyboardShortcut.isModifierKey(insert))
+        precondition(RemoteKeyboardShortcut.keyName(for: v) == "V")
+        precondition(KeyboardLayoutMapper.localLayout(forHIDName: "KeyK", unmodifiedCharacters: "e") == .colemak)
+        precondition(KeyboardLayoutMapper.localLayout(forHIDName: "KeyK", unmodifiedCharacters: "k") == .qwertyUS)
+        precondition(KeyboardLayoutMapper.localLayout(forHIDName: "KeyP", unmodifiedCharacters: ";") == .colemak)
+        precondition(KeyboardLayoutMapper.localLayout(forHIDName: "KeyK", unmodifiedCharacters: "é") == nil)
+
+        let shortcuts = RemoteKeyboardShortcuts()
+        let chord: UIKeyModifierFlags = [.shift, .command]
+        precondition(shortcuts.action(forKeyCode: v, modifiers: .command) == nil)
+        precondition(shortcuts.action(forKeyCode: v, modifiers: chord.union(.alphaShift)) == .paste)
+        precondition(RemoteKeyboardAction.ctrlAltDelete.remoteKeys == ["ControlLeft", "AltLeft", "Delete"])
+
+        var capture = ClipboardShortcutCapture()
+        func route(_ event: ClipboardShortcutCapture.Event, _ code: UInt16 = v,
+                   flags: UIKeyModifierFlags = [], held: [UInt16] = [],
+                   repeated: Bool = false, pasting: Bool = false) -> ClipboardShortcutCapture.Action {
+            capture.action(event: event, keyCode: code, flags: flags, isRepeat: repeated,
+                           held: held, shortcuts: shortcuts, isPasting: pasting)
+        }
+        precondition(route(.keyDown, flags: chord, held: [leftCommand, rightCommand, rightShift])
+                     == .paste(release: [rightShift, rightCommand, leftCommand]))
+        precondition(route(.keyDown, flags: chord, repeated: true) == .consume)
+        precondition(route(.keyUp) == .consume)
+        precondition(route(.flagsChanged, rightCommand, flags: chord) == .consume)
+        precondition(capture.resumeModifiers(flags: chord) == [leftCommand, rightShift])
+        precondition(route(.keyDown, escape, pasting: true) == .cancelPaste)
+        precondition(route(.keyDown, escape, repeated: true) == .consume)
+        precondition(route(.keyUp, escape) == .consume)
+    }
+}
+#endif

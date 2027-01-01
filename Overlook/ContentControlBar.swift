@@ -18,12 +18,22 @@ struct ContentControlBar: View {
     }
 
     enum Action: CaseIterable {
-        case devices, fit, clean, typeClipboard, typeRemotePassword, copyText, viewOnly, audio, media, power, settings
+        case devices
+        #if os(macOS)
+        case fit
+        #else
+        case keyboard
+        #endif
+        case clean, typeClipboard, typeRemotePassword, copyText, viewOnly, audio, media, power, settings
 
         var title: String {
             switch self {
             case .devices: "Connections"
+            #if os(macOS)
             case .fit: "Fit"
+            #else
+            case .keyboard: "Keyboard"
+            #endif
             case .clean: "Clean View"
             case .typeClipboard: RemoteKeyboardAction.paste.title
             case .typeRemotePassword: "Type Login Password"
@@ -39,7 +49,11 @@ struct ContentControlBar: View {
         var symbol: String {
             switch self {
             case .devices: "display.2"
+            #if os(macOS)
             case .fit: "arrow.up.left.and.arrow.down.right"
+            #else
+            case .keyboard: "keyboard"
+            #endif
             case .clean: "rectangle.dashed"
             case .typeClipboard: "keyboard"
             case .typeRemotePassword: "person.badge.key"
@@ -115,6 +129,76 @@ struct ContentControlBar: View {
         self.perform = perform
     }
 
+    #if os(iOS)
+    @Environment(KVMDeviceManager.self) private var devices
+
+    var body: some View {
+        let compact = layout == .minimal || layout == .menu
+        HStack(spacing: 0) {
+            Button { perform(.devices) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "display.2")
+                    if layout != .minimal {
+                        Text(devices.connectedDevice?.displayName ?? "Connections")
+                            .font(.headline).lineLimit(1).truncationMode(.middle)
+                    }
+                    Image(systemName: "chevron.down").font(.caption.bold())
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Connections · \(connectionStatus)")
+            Spacer(minLength: 0)
+            if connected {
+                padButton(.keyboard)
+                Menu {
+                    clipboardCommands
+                } label: {
+                    Image(systemName: selectingText ? "text.viewfinder" : "clipboard")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Clipboard")
+                .disabled(!hasEnabledClipboardCommand)
+                padButton(.viewOnly)
+                padButton(.audio)
+                    .popover(isPresented: $showingAudio) { audioPopoverContent() }
+            }
+            if compact {
+                Menu {
+                    ForEach([Action.media, .power, .clean, .settings], id: \.self) { action in
+                        Button(action.title, systemImage: action.symbol) { perform(action) }
+                            .disabled(!enabled(action))
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Viewer controls")
+            } else {
+                if connected {
+                    padButton(.media)
+                    padButton(.power)
+                    padButton(.clean)
+                }
+                padButton(.settings)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func padButton(_ action: Action) -> some View {
+        Button {
+            perform(action)
+        } label: {
+            Image(systemName: action == .audio && microphoneOn ? "mic.fill" : action.symbol)
+                .frame(width: 44, height: 44)
+                .background(selected(action) ? Color.accentColor.opacity(0.18) : .clear, in: Circle())
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(action.title)
+        .accessibilityAddTraits(selected(action) ? .isSelected : [])
+        .disabled(!enabled(action))
+    }
+    #else
     var body: some View {
         Group {
             if layout == .menu || layout == .minimal {
@@ -168,6 +252,7 @@ struct ContentControlBar: View {
     private var divider: some View {
         Rectangle().fill(.primary.opacity(0.15)).frame(width: 1, height: 12)
     }
+    #endif
 
     private var connectionStatus: String {
         if reconnecting { return "Reconnecting" }
@@ -178,8 +263,13 @@ struct ContentControlBar: View {
     private func enabled(_ action: Action) -> Bool {
         switch action {
         case .devices: true
+        #if os(macOS)
         case .fit: canFit
         case .clean: !fullscreen
+        #else
+        case .keyboard: canCopyScreenText && !viewOnly && !selectingText
+        case .clean: connected
+        #endif
         case .audio: connected && !connecting
         case .typeClipboard: canTypeClipboard
         case .typeRemotePassword: canTypeRemotePassword
@@ -200,6 +290,7 @@ struct ContentControlBar: View {
         }
     }
 
+    #if os(macOS)
     private func hint(_ action: Action) -> String {
         switch action {
         case .devices: "Connections · \(connectionStatus)"
@@ -266,6 +357,8 @@ struct ContentControlBar: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
+    #endif
+
     @ViewBuilder private var clipboardCommands: some View {
         clipboardCommand(.typeClipboard, shortcut: shortcuts[.paste])
         clipboardCommand(.typeRemotePassword, shortcut: nil)
@@ -283,6 +376,7 @@ struct ContentControlBar: View {
         canTypeClipboard || canTypeRemotePassword || canCopyScreenText
     }
 
+    #if os(macOS)
     private var clipboardMenu: some View {
         Menu { clipboardCommands } label: {
             HStack(spacing: 5) {
@@ -359,6 +453,7 @@ struct ContentControlBar: View {
                 .onHover { hovered = $0 }
         }
     }
+    #endif
 }
 
 struct QuickAudioPanel: View {
@@ -377,7 +472,7 @@ struct QuickAudioPanel: View {
             ConnectionAudioToggle(title: "Play remote sound", manager: manager, device: device, microphone: false)
             PlaybackVolumeControl(manager: manager, device: device)
             Divider()
-            ConnectionAudioToggle(title: "Share Mac microphone", manager: manager, device: device, microphone: true)
+            ConnectionAudioToggle(title: "Share microphone", manager: manager, device: device, microphone: true)
             Text("These settings are remembered for \(device.displayName).")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let notice = manager.audioNotice {
@@ -390,7 +485,12 @@ struct QuickAudioPanel: View {
                 }
             }
         }
-        .toggleStyle(.switch).padding(20).frame(width: 356)
+        .toggleStyle(.switch).padding(20)
+        #if os(macOS)
+        .frame(width: 356)
+        #else
+        .frame(idealWidth: 380, maxWidth: 440)
+        #endif
     }
 
 }

@@ -8,7 +8,11 @@ import Network
 
 @main
 struct OverlookApp: App {
+    #if os(macOS)
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    #else
+    @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    #endif
     
     var body: some Scene {
         WindowGroup {
@@ -19,11 +23,14 @@ struct OverlookApp: App {
                 .environment(appDelegate.kvmDeviceManager)
                 .environment(appDelegate.sessionRecovery)
                 .environment(appDelegate.powerProfile)
+                #if os(macOS)
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+                #endif
                 .onOpenURL { url in
                     _ = appDelegate.kvmDeviceManager.handleURL(url)
                 }
         }
+        #if os(macOS)
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unifiedCompact)
         .windowResizability(.automatic)
@@ -38,6 +45,7 @@ struct OverlookApp: App {
             CleanViewCommands()
             InputModeCommands()
         }
+        #endif
     }
 }
 
@@ -45,6 +53,7 @@ extension Notification.Name {
     static let overlookOpenSettings = Notification.Name("overlook.openSettings")
 }
 
+#if os(macOS)
 struct CleanViewKey: FocusedValueKey {
     typealias Value = Binding<Bool>
 }
@@ -107,8 +116,10 @@ struct InputModeCommands: Commands {
     }
 }
 
+#endif
+
 @MainActor
-class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject {
 #if canImport(WebRTC)
     let webRTCManager = WebRTCManager(makeVideoView: { MetalVideoView(frame: .zero) })
 #else
@@ -125,7 +136,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let manager = kvmDeviceManager
         AppDependencyManager.shared.add(dependency: manager)
     }
-    
+}
+
+#if os(macOS)
+extension AppDelegate: NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Configure app for KVM control
         NSApp.setActivationPolicy(.regular)
@@ -136,3 +150,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateNow
     }
 }
+#else
+extension AppDelegate: UIApplicationDelegate {}
+#endif

@@ -1,4 +1,6 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
 
 struct ConnectionDevicePicker: NSViewRepresentable {
     @Environment(\.isEnabled) private var isEnabled
@@ -57,6 +59,26 @@ struct ConnectionDevicePicker: NSViewRepresentable {
         }
     }
 }
+#elseif os(iOS)
+struct ConnectionDevicePicker: View {
+    let devices: [KVMDevice]
+    @Binding var selection: KVMDevice?
+
+    var body: some View {
+        Picker("Device", selection: Binding(
+            get: { KVMDevice.selection(in: devices, preferring: selection)?.id },
+            set: { id in selection = devices.first { $0.id == id } }
+        )) {
+            ForEach(devices) { device in
+                Text(device.displayName).tag(Optional(device.id))
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+#endif
 
 struct AutomaticConnectionToggle: View {
     @Environment(KVMDeviceManager.self) private var manager
@@ -200,11 +222,27 @@ struct PanelFooter<Leading: View, Actions: View>: View {
             if showsDivider {
                 Divider()
             }
-            HStack(spacing: 10) {
-                leading
-                Spacer(minLength: 8)
-                actions
+            #if os(iOS)
+            ViewThatFits(in: .horizontal) {
+                actionRow.fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                VStack(alignment: .leading, spacing: 10) {
+                    leading
+                    HStack(spacing: 10) { actions }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
+            #else
+            actionRow
+            #endif
+        }
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 10) {
+            leading
+            Spacer(minLength: 8)
+            actions
         }
     }
 }
@@ -216,6 +254,23 @@ extension PanelFooter where Leading == EmptyView {
         @ViewBuilder actions: () -> Actions
     ) {
         self.init(showsDivider: showsDivider, spacing: spacing, leading: { EmptyView() }, actions: actions)
+    }
+}
+
+extension View {
+    func panelForm(width: CGFloat) -> some View {
+        #if os(iOS)
+        ScrollView {
+            self.frame(maxWidth: width, alignment: .leading)
+                .padding(24)
+                .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDismissesKeyboard(.interactively)
+        .presentationSizing(.form)
+        #else
+        padding(24).frame(width: width)
+        #endif
     }
 }
 
@@ -251,8 +306,18 @@ struct AddDeviceSheet: View {
     @State private var hostPort = ""
     @State private var port = "443"
     @State private var connectionName = ""
-    @FocusState private var addressFocused: Bool
     let onSave: (KVMAddress, String) -> Void
+
+    private enum Field { case address, port, name }
+    @FocusState private var focusedField: Field?
+
+    private var address: KVMAddress? { KVMAddress(hostPort, port: port) }
+
+    private func save() {
+        guard let address else { return }
+        onSave(address, connectionName)
+        dismiss()
+    }
 
     private var validPort: Bool {
         let value = port.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -267,11 +332,20 @@ struct AddDeviceSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Host or IP address").fontWeight(.medium)
                     TextField("kvm.local", text: $hostPort)
-                        .accessibilityLabel("Host or IP address").focused($addressFocused)
+                        .accessibilityLabel("Host or IP address").focused($focusedField, equals: .address)
+                        #if os(iOS)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .submitLabel(.next).onSubmit { focusedField = .port }
+                        #endif
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Port").fontWeight(.medium)
-                    TextField("443", text: $port).accessibilityLabel("Port")
+                    TextField("443", text: $port)
+                        .accessibilityLabel("Port").focused($focusedField, equals: .port)
+                        #if os(iOS)
+                        .keyboardType(.numbersAndPunctuation)
+                        .submitLabel(.next).onSubmit { focusedField = .name }
+                        #endif
                 }
                 .frame(width: 84)
             }
@@ -281,23 +355,21 @@ struct AddDeviceSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Connection name (optional)").fontWeight(.medium)
                 TextField("e.g. Office PC", text: $connectionName)
-                    .accessibilityLabel("Connection name")
+                    .accessibilityLabel("Connection name").focused($focusedField, equals: .name)
+                    #if os(iOS)
+                    .submitLabel(.done).onSubmit(save)
+                    #endif
             }
             PanelFooter {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                let address = KVMAddress(hostPort, port: port)
-                Button("Add Device") {
-                    guard let address else { return }
-                    onSave(address, connectionName)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(address == nil)
+                Button("Add Device", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(address == nil)
             }
         }
         .controlSize(.large).textFieldStyle(.roundedBorder)
-        .padding(24).frame(width: 456)
-        .onAppear { addressFocused = true }
+        .panelForm(width: 456)
+        .onAppear { focusedField = .address }
     }
 }
 
@@ -324,16 +396,30 @@ struct PasswordPromptSheet: View {
             || (needsTwoFactorCode && twoFactorCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
+    private func connect() {
+        guard !isIncomplete else { return }
+        onConnect()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SheetHeading(title: "Sign in to the KVM", symbol: "lock.fill", detail: message)
             SecureField("Password", text: $password)
                 .textFieldStyle(.roundedBorder).controlSize(.large).focused($focusedField, equals: .password)
+                #if os(iOS)
+                .textContentType(.password)
+                .submitLabel(needsTwoFactorCode ? .next : .go)
+                .onSubmit { if needsTwoFactorCode { focusedField = .twoFactorCode } else { connect() } }
+                #endif
             if needsTwoFactorCode {
                 TextField("2FA code", text: $twoFactorCode)
                     .textFieldStyle(.roundedBorder).controlSize(.large)
                     .textContentType(.oneTimeCode)
                     .focused($focusedField, equals: .twoFactorCode)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.go).onSubmit(connect)
+                    #endif
             }
             Toggle("Remember password in Keychain", isOn: $rememberPassword)
             PanelFooter {
@@ -341,14 +427,12 @@ struct PasswordPromptSheet: View {
                     onCancel()
                 }
                 .keyboardShortcut(.cancelAction)
-                Button("Connect") {
-                    onConnect()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(isIncomplete)
+                Button("Connect", action: connect)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(isIncomplete)
             }
         }
-        .padding(24).frame(width: 456)
+        .panelForm(width: 456)
         .onAppear { focusedField = needsTwoFactorCode && !password.isEmpty ? .twoFactorCode : .password }
     }
 }
@@ -381,6 +465,12 @@ struct RemoteLoginPasswordSheet: View {
         _pressReturn = State(initialValue: initialPressReturn)
     }
 
+    private func save() {
+        guard !password.isEmpty else { return }
+        onSave(password, pressReturn)
+        dismiss()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SheetHeading(
@@ -393,6 +483,9 @@ struct RemoteLoginPasswordSheet: View {
                 .controlSize(.large)
                 .focused($passwordFocused)
                 .accessibilityLabel("Remote machine login password")
+                #if os(iOS)
+                .submitLabel(.done).onSubmit(save)
+                #endif
             Toggle("Press Return after typing", isOn: $pressReturn)
             PanelFooter {
                 if hasExistingPassword {
@@ -404,16 +497,12 @@ struct RemoteLoginPasswordSheet: View {
             } actions: {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    onSave(password, pressReturn)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(password.isEmpty)
+                Button("Save", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(password.isEmpty)
             }
         }
-        .padding(24)
-        .frame(width: 456)
+        .panelForm(width: 456)
         .onAppear { passwordFocused = true }
         .onDisappear { password = "" }
     }

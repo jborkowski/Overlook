@@ -9,7 +9,11 @@ struct RenameConnectionButton: View {
         Button("Rename…") {
             editing = device
         }
+        #if os(macOS)
         .buttonStyle(.link)
+        #else
+        .buttonStyle(.borderless)
+        #endif
         .accessibilityLabel("Rename connection")
         .help("Rename \(device.displayName)")
         .sheet(item: $editing) { target in
@@ -33,6 +37,11 @@ struct ConnectionNameEditor: View {
         _draft = State(initialValue: device.customName ?? "")
     }
 
+    private func save() {
+        onSave(draft)
+        dismiss()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SheetHeading(title: "Rename Connection", symbol: "pencil", detail: device.connectionString)
@@ -41,19 +50,18 @@ struct ConnectionNameEditor: View {
                 TextField(device.name, text: $draft)
                     .textFieldStyle(.roundedBorder).controlSize(.large)
                     .focused($focused).accessibilityLabel("Connection name")
+                    #if os(iOS)
+                    .submitLabel(.done).onSubmit(save)
+                    #endif
                 Text("Leave blank to use the automatic name.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             PanelFooter {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    onSave(draft)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
+                Button("Save", action: save).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24).frame(width: 420)
+        .panelForm(width: 420)
         .onAppear { focused = true }
     }
 }

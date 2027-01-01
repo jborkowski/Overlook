@@ -1,5 +1,9 @@
-import AppKit
 import SwiftUI
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 struct CaptureFrameColor: RawRepresentable, Equatable {
     static let preferenceKey = "overlook.captureFrameColor"
@@ -14,10 +18,18 @@ struct CaptureFrameColor: RawRepresentable, Equatable {
     }
 
     init?(_ color: Color) {
+        #if os(iOS)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let components = UIColor(color).cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+              components.count == 4 else { return nil }
+        let (red, green, blue, alpha) = (components[0], components[1], components[2], components[3])
+        #elseif os(macOS)
         guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        let (red, green, blue, alpha) = (rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent)
+        #endif
         func byte(_ value: CGFloat) -> Int { Int((min(1, max(0, value)) * 255).rounded()) }
-        let transparency = 255 - byte(rgb.alphaComponent)
-        let rgbValue = byte(rgb.redComponent) << 16 | byte(rgb.greenComponent) << 8 | byte(rgb.blueComponent)
+        let transparency = 255 - byte(alpha)
+        let rgbValue = byte(red) << 16 | byte(green) << 8 | byte(blue)
         self.init(rawValue: transparency << 24 | rgbValue)
     }
 

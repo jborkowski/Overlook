@@ -26,7 +26,6 @@
 		0100001E /* WebRTCAudioDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200001D /* WebRTCAudioDevice.swift */; };
 		0100001F /* WebRTCFactoryBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 02000021 /* WebRTCFactoryBuilder.m */; };
 		01000020 /* WindowSizeMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000022 /* WindowSizeMenu.swift */; };
-		0100003E /* PadInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003E /* PadInputView.swift */; };
 		01000030 /* RemoteKeyboardShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000030 /* RemoteKeyboardShortcuts.swift */; };
 		01000031 /* ExclusiveKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000031 /* ExclusiveKeyboard.swift */; };
 		01000032 /* ATXPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000032 /* ATXPower.swift */; };
@@ -40,6 +39,7 @@
 		0100003B /* PowerProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003B /* PowerProfile.swift */; };
 		0100003C /* MetalVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003C /* MetalVideoView.swift */; };
 		0100003D /* VideoShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 0200003D /* VideoShaders.metal */; };
+		0100003E /* PadInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003E /* PadInputView.swift */; };
 		6F8FD783960D41AAAAA484CD /* SessionRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C153617ED81413883D96BC2 /* SessionRecovery.swift */; };
 /* End PBXBuildFile section */
 
@@ -59,7 +59,6 @@
 		02000018 /* ConnectSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectSheets.swift; sourceTree = "<group>"; };
 		02000019 /* ContentControlBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentControlBar.swift; sourceTree = "<group>"; };
 		0200001A /* VideoSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoSurfaceView.swift; sourceTree = "<group>"; };
-		0200003E /* PadInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadInputView.swift; sourceTree = "<group>"; };
 		0200001C /* CoreAudioDevices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioDevices.swift; sourceTree = "<group>"; };
 		0200001D /* WebRTCAudioDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebRTCAudioDevice.swift; sourceTree = "<group>"; };
 		0200001E /* RTCAudioDeviceShim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RTCAudioDeviceShim.h; sourceTree = "<group>"; };
@@ -81,6 +80,7 @@
 		0200003B /* PowerProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerProfile.swift; sourceTree = "<group>"; };
 		0200003C /* MetalVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalVideoView.swift; sourceTree = "<group>"; };
 		0200003D /* VideoShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = VideoShaders.metal; sourceTree = "<group>"; };
+		0200003E /* PadInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadInputView.swift; sourceTree = "<group>"; };
 		03000001 /* Overlook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Overlook.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7C153617ED81413883D96BC2 /* SessionRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecovery.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -408,16 +408,24 @@
 				DEVELOPMENT_TEAM = ATQ45662TX;
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*]" = (
+					WindowSizeMenu.swift,
+					WebRTCFactoryBuilder.m,
+					CoreAudioDevices.swift,
+					WebRTCAudioDevice.swift,
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Overlook/Info.plist;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Overlook needs microphone access to send audio to the remote device.";
-				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*]" = "WindowSizeMenu.swift WebRTCFactoryBuilder.m CoreAudioDevices.swift WebRTCAudioDevice.swift";
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphone*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
 				"INFOPLIST_KEY_UISupportedInterfaceOrientations[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = "$(inherited) @executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -426,9 +434,9 @@
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -Wno-deprecated-declarations";
 				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_EMIT_LOC_STRINGS = YES;
 				SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				"SWIFT_OBJC_BRIDGING_HEADER[sdk=macosx*]" = "Overlook/Overlook-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 2;
@@ -441,6 +449,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Overlook/Overlook.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 6;
@@ -449,16 +458,24 @@
 				DEVELOPMENT_TEAM = ATQ45662TX;
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*]" = (
+					WindowSizeMenu.swift,
+					WebRTCFactoryBuilder.m,
+					CoreAudioDevices.swift,
+					WebRTCAudioDevice.swift,
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Overlook/Info.plist;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Overlook needs microphone access to send audio to the remote device.";
-				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*]" = "WindowSizeMenu.swift WebRTCFactoryBuilder.m CoreAudioDevices.swift WebRTCAudioDevice.swift";
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphone*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
 				"INFOPLIST_KEY_UISupportedInterfaceOrientations[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = "$(inherited) @executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -467,9 +484,9 @@
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -Wno-deprecated-declarations";
 				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_EMIT_LOC_STRINGS = YES;
 				SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				"SWIFT_OBJC_BRIDGING_HEADER[sdk=macosx*]" = "Overlook/Overlook-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 2;

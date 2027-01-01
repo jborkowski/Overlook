@@ -118,6 +118,35 @@ release-arm64 version="1.6.0" identity="" notary_profile="overlook-notary":
     fi
     rm -rf .build/release
 
+# Build, install, and launch the Release app on the connected iPad.
+ipad device=`just _ipad-device`: (ipad-install device) (ipad-launch device)
+
+# Build and install the Release app without launching it.
+ipad-install device=`just _ipad-device`:
+    xcodebuild build -quiet -project Overlook.xcodeproj -scheme Overlook -configuration Release \
+        -destination {{quote("platform=iOS,id=" + device)}} -derivedDataPath .build/ipad \
+        -skipPackageUpdates -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+        GCC_GENERATE_DEBUGGING_SYMBOLS=NO ENABLE_DEBUG_DYLIB=NO COPY_PHASE_STRIP=YES STRIP_INSTALLED_PRODUCT=YES
+    xcrun devicectl device install app --device {{quote(device)}} .build/ipad/Build/Products/Release-iphoneos/Overlook.app
+
+# Launch the installed app without a debugger.
+ipad-launch device=`just _ipad-device`:
+    xcrun devicectl device process launch --device {{quote(device)}} me.thebo.Overlook
+
+_ipad-device:
+    #!/usr/bin/env python3
+    import json, subprocess, sys
+
+    devices = json.loads(subprocess.check_output(["xcrun", "xcdevice", "list", "--timeout", "3"]))
+    ipads = [d for d in devices if d["available"] and not d["simulator"] and d["modelCode"].startswith("iPad")]
+    if not ipads:
+        sys.exit("No available iPad. Connect and unlock your iPad, then try again.")
+    if len(ipads) > 1:
+        for d in ipads:
+            print(d["name"], d["identifier"], file=sys.stderr)
+        sys.exit("Multiple iPads available. Pass a device ID, e.g. just ipad <id>.")
+    print(ipads[0]["identifier"])
+
 # Sample CPU, idle wakeups, and memory for a running Overlook process.
 profile-energy:
     #!/usr/bin/env bash

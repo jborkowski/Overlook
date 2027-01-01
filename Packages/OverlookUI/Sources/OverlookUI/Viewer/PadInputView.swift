@@ -674,11 +674,21 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     private func focusKeyboard() {
         guard canReceiveKeyboard else { return }
-        let responder: PadKeyboardResponder = showsKeyboard ? softwareKeyboard : self
+        let responder: PadKeyboardResponder = usesSoftwareKeyboard ? softwareKeyboard : self
         #if os(visionOS)
         responder.claimKeyboard()
         #else
         if !responder.isFirstResponder { responder.becomeFirstResponder() }
+        #endif
+    }
+
+    private var usesSoftwareKeyboard: Bool {
+        #if os(visionOS)
+        // visionOS presents its keyboard only for a UIKeyInput responder, and hides it
+        // by itself while a hardware keyboard is paired.
+        true
+        #else
+        showsKeyboard
         #endif
     }
 

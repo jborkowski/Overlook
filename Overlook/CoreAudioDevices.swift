@@ -97,6 +97,26 @@ enum CoreAudioDevices {
     }
 
     static func deviceID(forUID uid: String) -> AudioDeviceID? {
-        listDevices().first(where: { $0.uid == uid })?.id
+        guard !uid.isEmpty else { return nil }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var uidCF: CFString = uid as CFString
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var dataSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = withUnsafePointer(to: &uidCF) { uidPtr in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                UInt32(MemoryLayout<CFString>.size),
+                uidPtr,
+                &dataSize,
+                &deviceID
+            )
+        }
+        guard status == noErr, deviceID != AudioDeviceID(kAudioObjectUnknown) else { return nil }
+        return deviceID
     }
 }

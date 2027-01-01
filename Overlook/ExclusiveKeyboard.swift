@@ -56,7 +56,6 @@ final class ExclusiveKeyboard {
         tap = port
         self.source = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: port, enable: true)
         return true
     }
 

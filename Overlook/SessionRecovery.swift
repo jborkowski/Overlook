@@ -33,7 +33,7 @@ final class SessionRecovery {
     @ObservationIgnored private var healthy = false
     private(set) var phase: Phase = .idle
 
-    init(sleep: @escaping Sleep = { try await Task.sleep(for: .seconds($0)) }) {
+    init(sleep: @escaping Sleep = { try await Task.sleep(for: .seconds($0), tolerance: .seconds(max(1, Double($0) * 0.1))) }) {
         self.sleep = sleep
     }
 

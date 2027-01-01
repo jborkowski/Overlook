@@ -26,7 +26,16 @@ final class KVMDeviceManager {
     var glkvmClient: GLKVMClient?
     var isScanning = false
     var scanProgress: Double = 0.0
-    var autoScanEnabled: Bool = false
+    var autoScanEnabled: Bool = false {
+        didSet {
+            guard autoScanEnabled != oldValue else { return }
+            if autoScanEnabled {
+                setupNetworkMonitoring()
+            } else {
+                stopNetworkMonitoring()
+            }
+        }
+    }
     /// Credential keys (`host:port`) of devices with a password saved in the Keychain.
     private(set) var savedPasswordDeviceKeys: Set<String> = []
     
@@ -39,6 +48,9 @@ final class KVMDeviceManager {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 2
         config.timeoutIntervalForResource = 3
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         return URLSession(configuration: config, delegate: DeviceTLSDelegate.unpinned(), delegateQueue: nil)
     }()
 
@@ -83,7 +95,9 @@ final class KVMDeviceManager {
 
     convenience init() {
         self.init(deviceDefaults: .standard, credentials: DeviceCredentialStore(), syncsSystemIndex: true)
-        setupNetworkMonitoring()
+        if autoScanEnabled {
+            setupNetworkMonitoring()
+        }
         migratePlaintextTokens()
         syncSystemIndexIfNeeded()
         Task {
@@ -92,8 +106,9 @@ final class KVMDeviceManager {
     }
     
     private func setupNetworkMonitoring() {
-        networkMonitor = NWPathMonitor()
-        networkMonitor?.pathUpdateHandler = { [weak self] path in
+        guard networkMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
                 if path.status == .satisfied, self?.autoScanEnabled == true {
                     self?.scanForDevices()
@@ -102,7 +117,18 @@ final class KVMDeviceManager {
         }
         
         let queue = DispatchQueue(label: "com.overlook.network")
-        networkMonitor?.start(queue: queue)
+        monitor.start(queue: queue)
+        networkMonitor = monitor
+    }
+
+    private func stopNetworkMonitoring() {
+        networkMonitor?.cancel()
+        networkMonitor = nil
+    }
+
+    private func stopScanTimer() {
+        scanTimer?.invalidate()
+        scanTimer = nil
     }
     
     func scanForDevices() {
@@ -144,23 +170,33 @@ final class KVMDeviceManager {
                     }
                 }
 
-                await MainActor.run {
-                    self.isScanning = false
-                    self.scanProgress = 1.0
-                    self.scanTimer?.invalidate()
-                    self.scanTimer = nil
-                }
+                self.isScanning = false
+                self.scanProgress = 1.0
+                self.stopScanTimer()
             }
         }
         
-        // Update progress
-        scanTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-            Task { @MainActor in
-                if self.scanProgress < 0.9 {
-                    self.scanProgress += 0.05
+        stopScanTimer()
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
+            let shouldInvalidate = MainActor.assumeIsolated { () -> Bool in
+                guard let self else { return true }
+                guard self.isScanning, self.scanProgress < 0.9 else {
+                    self.stopScanTimer()
+                    return true
                 }
+                self.scanProgress = min(0.9, self.scanProgress + 0.05)
+                if self.scanProgress >= 0.9 {
+                    self.stopScanTimer()
+                    return true
+                }
+                return false
+            }
+            if shouldInvalidate {
+                timer.invalidate()
             }
         }
+        timer.tolerance = 0.1
+        scanTimer = timer
     }
     
     private func discoverBonjourDevices(
@@ -170,13 +206,17 @@ final class KVMDeviceManager {
     ) async -> [KVMDevice] {
         let collector = Mutex<[KVMDevice]>([])
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: serviceType, domain: nil), using: .tcp)
+        deviceDiscoverySessions.append(browser)
+        defer {
+            browser.cancel()
+            deviceDiscoverySessions.removeAll { $0 === browser }
+        }
         browser.browseResultsChangedHandler = { results, _ in
             let discovered = results.map { makeDevice($0.endpoint) }
             collector.withLock { $0.append(contentsOf: discovered) }
         }
         browser.start(queue: DispatchQueue(label: queueLabel))
-        try? await Task.sleep(for: .seconds(5))
-        browser.cancel()
+        try? await Task.sleep(for: .seconds(5), tolerance: .seconds(0.5))
         return collector.withLock { $0 }
     }
 
@@ -240,7 +280,7 @@ final class KVMDeviceManager {
         let knownPorts = [443, 8443, 80, 8080]
         let localNetwork = getLocalNetworkRange()
 
-        let maxConcurrent = 64
+        let maxConcurrent = 24
         var targets: [(host: String, port: Int)] = []
         targets.reserveCapacity(localNetwork.count * knownPorts.count)
         for host in localNetwork {
@@ -337,8 +377,29 @@ final class KVMDeviceManager {
         return hosts
     }
     
+    private enum ProbeResult {
+        case found
+        case unreachable
+        case miss
+    }
+
+    private static func isUnreachableError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        guard nsError.domain == NSURLErrorDomain else { return false }
+        switch nsError.code {
+        case NSURLErrorCannotConnectToHost,
+             NSURLErrorTimedOut,
+             NSURLErrorNetworkConnectionLost,
+             NSURLErrorCannotFindHost:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func checkKVMService(host: String, port: Int) async -> KVMDevice? {
-        if await probeGLKVM(host: host, port: port) {
+        switch await probeGLKVM(host: host, port: port) {
+        case .found:
             return KVMDevice(
                 id: "scanned-\(host)-\(port)",
                 name: "GLKVM @ \(host):\(port)",
@@ -348,6 +409,10 @@ final class KVMDeviceManager {
                 authToken: "",
                 capabilities: [.videoStreaming, .keyboardInput, .mouseInput, .virtualMedia, .powerManagement]
             )
+        case .unreachable:
+            return nil
+        case .miss:
+            break
         }
 
         if await probeWebUIKeywords(host: host, port: port) {
@@ -365,7 +430,7 @@ final class KVMDeviceManager {
         return nil
     }
 
-    private func probeGLKVM(host: String, port: Int) async -> Bool {
+    private func probeGLKVM(host: String, port: Int) async -> ProbeResult {
         let preferredSchemes: [String] = (port == 443 || port == 8443) ? ["https", "http"] : ["http", "https"]
 
         let paths = [
@@ -378,7 +443,7 @@ final class KVMDeviceManager {
                 guard let url = URL(string: "\(scheme)://\(host):\(port)/\(path)") else { continue }
                 var request = URLRequest(url: url)
                 request.httpMethod = "GET"
-                request.timeoutInterval = 3
+                request.timeoutInterval = 2
 
                 do {
                     let (_, response) = try await probeSession.data(for: request)
@@ -386,17 +451,20 @@ final class KVMDeviceManager {
 
                     switch http.statusCode {
                     case 200, 401, 403, 301, 302, 307, 308:
-                        return true
+                        return .found
                     default:
                         continue
                     }
                 } catch {
+                    if Self.isUnreachableError(error) {
+                        return .unreachable
+                    }
                     continue
                 }
             }
         }
 
-        return false
+        return .miss
     }
 
     private func probeWebUIKeywords(host: String, port: Int) async -> Bool {
@@ -409,15 +477,25 @@ final class KVMDeviceManager {
             request.timeoutInterval = 2
 
             do {
-                let (data, response) = try await probeSession.data(for: request)
+                let (bytes, response) = try await probeSession.bytes(for: request)
+                defer { bytes.task.cancel() }
                 guard let http = response as? HTTPURLResponse else { continue }
                 guard (200...399).contains(http.statusCode) else { continue }
-                let text = String(decoding: data.prefix(4096), as: UTF8.self).lowercased()
+                var data = Data()
+                data.reserveCapacity(4096)
+                for try await byte in bytes {
+                    data.append(byte)
+                    if data.count >= 4096 { break }
+                }
+                let text = String(decoding: data, as: UTF8.self).lowercased()
 
                 if text.contains("kvmd") || text.contains("glkvm") || text.contains("comet") || text.contains("kvm") {
                     return true
                 }
             } catch {
+                if Self.isUnreachableError(error) {
+                    return false
+                }
                 continue
             }
         }
@@ -829,7 +907,11 @@ final class KVMDeviceManager {
         let others = availableDevices.filter { !$0.matches(host: saved.host, port: saved.port) }
         availableDevices = removeDuplicates(from: others + [saved]).sorted { $0.displayName < $1.displayName }
         applySingleDeviceDefaultIfNeeded()
-        syncSystemIndexIfNeeded()
+        if existingRecord == nil
+            || existingRecord?.name != record.name
+            || existingRecord?.customName != record.customName {
+            syncSystemIndexIfNeeded()
+        }
         return saved
     }
 
@@ -932,40 +1014,60 @@ final class KVMDeviceManager {
 
         let queue = DispatchQueue(label: "com.overlook.validate")
         let connection = NWConnection(host: NWEndpoint.Host(device.host), port: port, using: .tcp)
-        let finished = Mutex(false)
+        let state = Mutex<(finished: Bool, timeout: Task<Void, Never>?)>((false, nil))
 
-        return await withCheckedContinuation { continuation in
-            @Sendable func finish(_ result: Bool) {
-                let shouldResume = finished.withLock { alreadyFinished in
-                    if alreadyFinished { return false }
-                    alreadyFinished = true
-                    return true
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                @Sendable func finish(_ result: Bool) {
+                    let timeout: Task<Void, Never>? = state.withLock { current in
+                        if current.finished { return nil }
+                        current.finished = true
+                        let pending = current.timeout
+                        current.timeout = nil
+                        return pending
+                    }
+                    timeout?.cancel()
+                    connection.stateUpdateHandler = nil
+                    connection.cancel()
+                    continuation.resume(returning: result)
                 }
-                guard shouldResume else { return }
-                connection.stateUpdateHandler = nil
-                connection.cancel()
-                continuation.resume(returning: result)
-            }
 
-            let timeout = Task {
-                try? await Task.sleep(for: .seconds(5))
-                finish(false)
-            }
-
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    timeout.cancel()
-                    finish(true)
-                case .failed, .cancelled:
-                    timeout.cancel()
+                let timeout = Task {
+                    try? await Task.sleep(for: .seconds(5), tolerance: .seconds(0.5))
+                    guard !Task.isCancelled else { return }
                     finish(false)
-                default:
-                    break
                 }
-            }
+                let alreadyFinished = state.withLock { current -> Bool in
+                    if current.finished { return true }
+                    current.timeout = timeout
+                    return false
+                }
+                if alreadyFinished {
+                    timeout.cancel()
+                    return
+                }
 
-            connection.start(queue: queue)
+                connection.stateUpdateHandler = { connState in
+                    switch connState {
+                    case .ready:
+                        finish(true)
+                    case .failed, .cancelled:
+                        finish(false)
+                    default:
+                        break
+                    }
+                }
+
+                connection.start(queue: queue)
+            }
+        } onCancel: {
+            let timeout = state.withLock { current -> Task<Void, Never>? in
+                let pending = current.timeout
+                current.timeout = nil
+                return pending
+            }
+            timeout?.cancel()
+            connection.cancel()
         }
     }
     
@@ -977,9 +1079,10 @@ final class KVMDeviceManager {
     }
     
     isolated deinit {
-        networkMonitor?.cancel()
-        scanTimer?.invalidate()
+        stopNetworkMonitoring()
+        stopScanTimer()
         deviceDiscoverySessions.forEach { $0.cancel() }
+        deviceDiscoverySessions.removeAll()
     }
 }
 

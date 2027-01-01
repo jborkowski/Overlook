@@ -123,6 +123,7 @@ class InputManager {
         let workspace = NSWorkspace.shared.notificationCenter
         let sleepNotifications: [Notification.Name] = [
             NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification,
             NSWorkspace.sessionDidResignActiveNotification,
         ]
         for name in sleepNotifications {
@@ -1286,7 +1287,7 @@ class InputManager {
 
         if glkvmWebSocketClient == nil {
             // Ask for the stream: besides carrying input, this socket keeps the streamer running.
-            guard let ws = try? client.makeWebSocketClient(stream: true) else { return }
+            guard let ws = try? client.makeWebSocketClient(stream: true, decodeEvents: false) else { return }
             glkvmWebSocketClient = ws
             isGLKVMWebSocketLost = false
             watchGLKVMWebSocket(ws)

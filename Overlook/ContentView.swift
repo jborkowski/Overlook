@@ -53,6 +53,10 @@ struct ContentView: View {
     @State private var windowRef: NSWindow?
 
     @State private var isFullscreen: Bool = false
+    @State private var isSystemSleeping: Bool = false
+    @State private var isWindowMiniaturized: Bool = false
+    @State private var isAppHidden: Bool = false
+    @State private var isVideoRenderingPaused: Bool = false
     @State private var toolbarLayout: ContentControlBar.Layout = .minimal
     @State private var showFullscreenControls: Bool = false
     @State private var fullscreenHoverTask: Task<Void, Never>?
@@ -142,20 +146,7 @@ struct ContentView: View {
                     devices: kvmDeviceManager.availableDevices,
                     connectedDevice: kvmDeviceManager.connectedDevice,
                     selectedDeviceHasSavedPassword: selectedDevice.map { kvmDeviceManager.hasSavedPassword(for: $0) } ?? false,
-                    latency: webRTCManager.latency,
-                    videoSize: webRTCManager.videoSize,
-                    inboundVideoKbps: webRTCManager.inboundVideoKbps,
-                    inboundFps: webRTCManager.inboundFps,
-                    inboundVideoPlayoutDelayMs: webRTCManager.inboundVideoPlayoutDelayMs,
-                    inboundVideoJitterMs: webRTCManager.inboundVideoJitterMs,
-                    inboundVideoDecodeMs: webRTCManager.inboundVideoDecodeMs,
-                    inboundVideoPacketsLost: webRTCManager.inboundVideoPacketsLost,
-                    iceCurrentRoundTripTimeMs: webRTCManager.iceCurrentRoundTripTimeMs,
-                    inboundAudioKbps: webRTCManager.inboundAudioKbps,
-                    inboundAudioPlayoutDelayMs: webRTCManager.inboundAudioPlayoutDelayMs,
-                    inboundAudioJitterMs: webRTCManager.inboundAudioJitterMs,
-                    inboundAudioPacketsLost: webRTCManager.inboundAudioPacketsLost,
-                    audioIceCurrentRoundTripTimeMs: webRTCManager.audioIceCurrentRoundTripTimeMs,
+                    isRenderingPaused: isVideoRenderingPaused,
                     onScan: {
                         kvmDeviceManager.scanForDevices()
                     },
@@ -194,7 +185,7 @@ struct ContentView: View {
         }
         .background(WindowAspectRatioSetter(videoSize: webRTCManager.videoSize, isCleanView: $isCleanView))
         .background(WindowTitleSetter(title: windowTitle, isCleanView: isCleanView,
-                                      compactTitle: toolbarLayout == .minimal))
+                                      compactTitle: toolbarLayout == .minimal, isFullscreen: isFullscreen))
         .background(WindowObserver(reportInitial: true) { window in
             guard let window, windowRef !== window else { return }
             DispatchQueue.main.async {
@@ -236,7 +227,10 @@ struct ContentView: View {
             sessionRecovery.update(signal) { await recoverSession(device: device, client: client) }
         }
         .onChange(of: showingAudio) { _, _ in updateInputCaptureForUIOverlays() }
-        .onChange(of: isOCRModeEnabled) { _, _ in updateInputCaptureForUIOverlays() }
+        .onChange(of: isOCRModeEnabled) { _, _ in
+            updateInputCaptureForUIOverlays()
+            updateVideoRenderingPause()
+        }
         .onChange(of: kvmDeviceManager.connectedDevice?.id) { _, _ in showingAudio = false }
         .onChange(of: kvmDeviceManager.connectedDevice ?? selectedDevice) { _, target in
             webRTCManager.selectAudioDevice(target)
@@ -282,19 +276,58 @@ struct ContentView: View {
         content
         .onChange(of: windowRef) { _, newValue in
             isFullscreen = newValue?.styleMask.contains(.fullScreen) ?? false
+            isWindowMiniaturized = newValue?.isMiniaturized ?? false
+            isAppHidden = NSApp.isHidden
             showFullscreenControls = false
+            updateVideoRenderingPause()
+        }
+        .onChange(of: isConnected) { _, _ in
+            updateVideoRenderingPause()
+        }
+        .onDisappear {
+            webRTCManager.setStatsPollingEnabled(false)
+            isVideoRenderingPaused = false
+            webRTCManager.setVideoRenderingPaused(false)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
-            guard let window = note.object as? NSWindow else { return }
-            guard windowRef === window else { return }
+            guard isEventForCurrentWindow(note) else { return }
             isFullscreen = true
             showFullscreenControls = false
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
-            guard let window = note.object as? NSWindow else { return }
-            guard windowRef === window else { return }
+            guard isEventForCurrentWindow(note) else { return }
             isFullscreen = false
             showFullscreenControls = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            guard isEventForCurrentWindow(note) else { return }
+            updateVideoRenderingPause()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { note in
+            guard isEventForCurrentWindow(note) else { return }
+            isWindowMiniaturized = true
+            updateVideoRenderingPause()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { note in
+            guard isEventForCurrentWindow(note) else { return }
+            isWindowMiniaturized = false
+            updateVideoRenderingPause()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
+            isAppHidden = true
+            updateVideoRenderingPause()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in
+            isAppHidden = false
+            updateVideoRenderingPause()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            isSystemSleeping = true
+            updateVideoRenderingPause()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            isSystemSleeping = false
+            updateVideoRenderingPause()
         }
         .onChange(of: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init), initial: true) { _, _ in
             inputManager.setGLKVMClient(kvmDeviceManager.glkvmClient)
@@ -304,6 +337,20 @@ struct ContentView: View {
         .onChange(of: webRTCManager.videoSize, initial: true) { _, size in
             windowSizeController.setVideoSize(size)
         }
+    }
+
+    private func isEventForCurrentWindow(_ note: Notification) -> Bool {
+        guard let window = note.object as? NSWindow else { return false }
+        return windowRef === window
+    }
+
+    private func updateVideoRenderingPause() {
+        let occluded = windowRef.map { !$0.occlusionState.contains(.visible) } ?? false
+        let shouldPause = !isOCRModeEnabled && (isSystemSleeping || isAppHidden || isWindowMiniaturized || occluded)
+        if isVideoRenderingPaused != shouldPause {
+            isVideoRenderingPaused = shouldPause
+        }
+        webRTCManager.setVideoRenderingPaused(shouldPause)
     }
 
     private func sessionCommands(_ content: some View) -> some View {
@@ -774,6 +821,9 @@ struct ContentView: View {
     /// Closes the current session completely: video, HID, the device client and input capture.
     private func endSession() {
         sessionRecovery.stop()
+        webRTCManager.setStatsPollingEnabled(false)
+        isVideoRenderingPaused = false
+        webRTCManager.setVideoRenderingPaused(false)
         webRTCManager.disconnect(endingSession: true)
 
         let client = kvmDeviceManager.glkvmClient
@@ -959,32 +1009,42 @@ private struct PasteProgressIndicator: View {
             Spacer(minLength: 0)
 
             if let progress = inputManager.pasteProgress {
-                HStack(spacing: 10) {
-                    ProgressView(
-                        value: Double(progress.typedCharacters),
-                        total: Double(max(progress.totalCharacters, 1))
-                    )
-                    .frame(width: 120)
+                if isShown && !isCleanView {
+                    HStack(spacing: 10) {
+                        ProgressView(
+                            value: Double(progress.typedCharacters),
+                            total: Double(max(progress.totalCharacters, 1))
+                        )
+                        .frame(width: 120)
 
-                    Text("Pasting \(progress.typedCharacters.formatted()) of \(progress.totalCharacters.formatted()) characters")
-                        .font(.callout)
-                        .monospacedDigit()
+                        Text("Pasting \(progress.typedCharacters.formatted()) of \(progress.totalCharacters.formatted()) characters")
+                            .font(.callout)
+                            .monospacedDigit()
 
+                        Button("Cancel") {
+                            inputManager.cancelPaste()
+                        }
+                        .keyboardShortcut(.cancelAction)
+                        .help("Stop typing the clipboard on the remote (Esc)")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .padding(.bottom, 12)
+                    .transition(.opacity)
+                } else {
+                    // Keep Escape available for a menu paste without keyboard capture.
                     Button("Cancel") {
                         inputManager.cancelPaste()
                     }
+                    .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
-                    .help("Stop typing the clipboard on the remote (Esc)")
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .padding(.bottom, 12)
-                // Keep Escape available for a menu paste without keyboard capture.
-                .opacity(isShown && !isCleanView ? 1 : 0)
-                .allowsHitTesting(isShown && !isCleanView)
-                .accessibilityHidden(!isShown || isCleanView)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1362,19 +1422,44 @@ private struct WindowTitleSetter: View {
     let title: String
     let isCleanView: Bool
     let compactTitle: Bool
+    let isFullscreen: Bool
+    @State private var last = LastApplied()
 
     var body: some View {
-        WindowObserver(reportInitial: true) { window in
-            guard let window else { return }
-            DispatchQueue.main.async {
-                if window.title != title {
-                    window.title = title
-                }
-                if !window.styleMask.contains(.fullScreen), !isCleanView {
-                    window.titleVisibility = compactTitle ? .hidden : .visible
-                }
+        WindowObserver(reportInitial: true) { apply(to: $0) }
+            .onChange(of: title) { _, _ in apply(to: last.window) }
+            .onChange(of: isCleanView) { _, _ in apply(to: last.window) }
+            .onChange(of: compactTitle) { _, _ in apply(to: last.window) }
+            .onChange(of: isFullscreen) { _, _ in apply(to: last.window) }
+    }
+
+    private func apply(to window: NSWindow?) {
+        guard let window else { return }
+        guard last.window !== window
+            || last.title != title
+            || last.isCleanView != isCleanView
+            || last.compactTitle != compactTitle
+            || last.isFullscreen != isFullscreen else { return }
+        last.window = window
+        last.title = title
+        last.isCleanView = isCleanView
+        last.compactTitle = compactTitle
+        last.isFullscreen = isFullscreen
+        DispatchQueue.main.async {
+            if window.title != title { window.title = title }
+            if !window.styleMask.contains(.fullScreen), !isCleanView {
+                let visibility: NSWindow.TitleVisibility = compactTitle ? .hidden : .visible
+                if window.titleVisibility != visibility { window.titleVisibility = visibility }
             }
         }
+    }
+
+    @MainActor private final class LastApplied {
+        weak var window: NSWindow?
+        var title: String?
+        var isCleanView: Bool?
+        var compactTitle: Bool?
+        var isFullscreen: Bool?
     }
 }
 
@@ -1386,22 +1471,7 @@ struct ConnectionsPopoverView: View {
     let devices: [KVMDevice]
     let connectedDevice: KVMDevice?
     let selectedDeviceHasSavedPassword: Bool
-    let latency: Int
-
-    let videoSize: CGSize?
-    let inboundVideoKbps: Int?
-    let inboundFps: Double?
-    let inboundVideoPlayoutDelayMs: Int?
-    let inboundVideoJitterMs: Int?
-    let inboundVideoDecodeMs: Int?
-    let inboundVideoPacketsLost: Int?
-    let iceCurrentRoundTripTimeMs: Int?
-
-    let inboundAudioKbps: Int?
-    let inboundAudioPlayoutDelayMs: Int?
-    let inboundAudioJitterMs: Int?
-    let inboundAudioPacketsLost: Int?
-    let audioIceCurrentRoundTripTimeMs: Int?
+    var isRenderingPaused: Bool = false
 
     let onScan: () -> Void
     let savedDeviceAddress: String?
@@ -1414,7 +1484,6 @@ struct ConnectionsPopoverView: View {
     let onClose: () -> Void
     let onSettings: () -> Void
 
-    @State private var showStatistics = false
     @State private var forgettingDevice: KVMDevice?
     @State private var forgettingPassword: KVMDevice?
 
@@ -1497,7 +1566,7 @@ struct ConnectionsPopoverView: View {
                     Label("Connected to \(active.displayName)", systemImage: "display")
                         .font(.headline).lineLimit(1).help(active.connectionString)
                 }
-                statistics
+                ConnectionStatisticsView(isRenderingPaused: isRenderingPaused)
                 HStack(spacing: 8) {
                     Button(action: onSettings) { Label("KVM Hardware…", systemImage: "cpu") }
                         .help("Hardware settings for the connected KVM")
@@ -1565,30 +1634,44 @@ struct ConnectionsPopoverView: View {
         }
     }
 
-    private var statistics: some View {
+}
+
+private struct ConnectionStatisticsView: View {
+    @Environment(WebRTCManager.self) private var webRTCManager
+    let isRenderingPaused: Bool
+    @State private var showStatistics = false
+
+    private var shouldPollStats: Bool {
+        showStatistics && !isRenderingPaused
+    }
+
+    var body: some View {
         VStack(spacing: 12) {
-            if let size = videoSize {
+            if let size = webRTCManager.videoSize {
                 statistic("Resolution", "\(Int(size.width)) × \(Int(size.height))")
             }
-            if let fps = inboundFps { statistic("Frame rate", "\(Int(fps.rounded())) fps") }
-            statistic("Latency", "\(latency) ms")
+            if let fps = webRTCManager.inboundFps {
+                statistic("Frame rate", "\(Int(fps.rounded())) fps")
+            }
+            statistic("Latency", "\(webRTCManager.latency) ms")
             Divider()
             DisclosureGroup(isExpanded: $showStatistics) {
                 VStack(spacing: 8) {
-                    metric("Video bitrate", inboundVideoKbps, "kbps")
-                    metric("Playout delay", inboundVideoPlayoutDelayMs)
-                    metric("Jitter", inboundVideoJitterMs)
-                    metric("Decode time", inboundVideoDecodeMs)
-                    metric("Packets lost", inboundVideoPacketsLost, "")
-                    metric("Round trip (ICE)", iceCurrentRoundTripTimeMs)
-                    if [inboundAudioKbps, inboundAudioPlayoutDelayMs, inboundAudioJitterMs,
-                        inboundAudioPacketsLost, audioIceCurrentRoundTripTimeMs].contains(where: { $0 != nil }) {
+                    metric("Video bitrate", webRTCManager.inboundVideoKbps, "kbps")
+                    metric("Playout delay", webRTCManager.inboundVideoPlayoutDelayMs)
+                    metric("Jitter", webRTCManager.inboundVideoJitterMs)
+                    metric("Decode time", webRTCManager.inboundVideoDecodeMs)
+                    metric("Packets lost", webRTCManager.inboundVideoPacketsLost, "")
+                    metric("Round trip (ICE)", webRTCManager.iceCurrentRoundTripTimeMs)
+                    if [webRTCManager.inboundAudioKbps, webRTCManager.inboundAudioPlayoutDelayMs,
+                        webRTCManager.inboundAudioJitterMs, webRTCManager.inboundAudioPacketsLost,
+                        webRTCManager.audioIceCurrentRoundTripTimeMs].contains(where: { $0 != nil }) {
                         Divider()
-                        metric("Audio bitrate", inboundAudioKbps, "kbps")
-                        metric("Audio playout delay", inboundAudioPlayoutDelayMs)
-                        metric("Audio jitter", inboundAudioJitterMs)
-                        metric("Audio packets lost", inboundAudioPacketsLost, "")
-                        metric("Audio round trip", audioIceCurrentRoundTripTimeMs)
+                        metric("Audio bitrate", webRTCManager.inboundAudioKbps, "kbps")
+                        metric("Audio playout delay", webRTCManager.inboundAudioPlayoutDelayMs)
+                        metric("Audio jitter", webRTCManager.inboundAudioJitterMs)
+                        metric("Audio packets lost", webRTCManager.inboundAudioPacketsLost, "")
+                        metric("Audio round trip", webRTCManager.audioIceCurrentRoundTripTimeMs)
                     }
                 }
                 .padding(.top, 8).font(.callout)
@@ -1602,6 +1685,12 @@ struct ConnectionsPopoverView: View {
             }
         }
         .monospacedDigit()
+        .onChange(of: shouldPollStats, initial: true) { _, enabled in
+            webRTCManager.setStatsPollingEnabled(enabled)
+        }
+        .onDisappear {
+            webRTCManager.setStatsPollingEnabled(false)
+        }
     }
 
     @ViewBuilder private func metric(_ title: String, _ value: Int?, _ unit: String = "ms") -> some View {

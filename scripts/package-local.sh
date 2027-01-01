@@ -11,6 +11,7 @@ trap 'rm -rf "$stage"' EXIT
 # Keep this exception out of the project's Developer ID entitlements.
 entitlements="$stage/Local.entitlements"
 cp Overlook/Overlook.entitlements "$entitlements"
+/usr/libexec/PlistBuddy -c 'Delete :keychain-access-groups' "$entitlements" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$entitlements"
 
 xcodebuild -project Overlook.xcodeproj -scheme Overlook -configuration Release \

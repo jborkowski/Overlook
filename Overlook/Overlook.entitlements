@@ -8,7 +8,7 @@
 	<true/>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(AppIdentifierPrefix)me.thebo.Overlook</string>
+		<string>ATQ45662TX.me.thebo.Overlook</string>
 	</array>
 </dict>
 </plist>

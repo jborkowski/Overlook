@@ -112,11 +112,11 @@ struct GLKVMSystemConfig: Codable, Hashable, Sendable {
     func applying(_ changes: GLKVMJSONObject) throws -> GLKVMSystemConfig {
         guard !changes.isEmpty else { return self }
         let merged = try storedValues().merging(changes) { _, changed in changed }
-        return try JSONDecoder().decode(GLKVMSystemConfig.self, from: JSONEncoder().encode(merged))
+        return try SharedJSON.decode(GLKVMSystemConfig.self, from: SharedJSON.encode(merged))
     }
 
     private func storedValues() throws -> GLKVMJSONObject {
-        try JSONDecoder().decode(GLKVMJSONObject.self, from: JSONEncoder().encode(self))
+        try SharedJSON.decode(GLKVMJSONObject.self, from: SharedJSON.encode(self))
     }
 }
 
@@ -262,6 +262,19 @@ struct GLKVMTwoFactorStatus: Decodable, Sendable {
     let enabled: Bool
 }
 
+private enum SharedJSON {
+    private static let encoder = JSONEncoder()
+    private static let decoder = JSONDecoder()
+
+    static func encode<T: Encodable>(_ value: T) throws -> Data {
+        try encoder.encode(value)
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        try decoder.decode(type, from: data)
+    }
+}
+
 final class GLKVMClient: @unchecked Sendable {
     enum ClientError: Error, Sendable {
         case invalidBaseURL
@@ -296,6 +309,9 @@ final class GLKVMClient: @unchecked Sendable {
         let config = configuration.copy() as! URLSessionConfiguration
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
 
         let trustDelegate = allowInsecureTLS ? DeviceTLSDelegate(host: host, port: port, defaults: defaults) : nil
         self.trustDelegate = trustDelegate
@@ -373,7 +389,7 @@ final class GLKVMClient: @unchecked Sendable {
     private static func httpError(statusCode: Int, data: Data, extractMessage: Bool) -> ClientError {
         let bodyString = String(data: data, encoding: .utf8)
         guard extractMessage,
-              let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) else {
+              let wrapped = try? SharedJSON.decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) else {
             return .httpError(statusCode: statusCode, body: bodyString)
         }
         if case .string(let s) = wrapped.result["error_msg"] {
@@ -435,9 +451,8 @@ final class GLKVMClient: @unchecked Sendable {
             method, path, query: query, body: body, contentType: contentType, cachePolicy: cachePolicy
         )
 
-        let decoder = JSONDecoder()
         do {
-            return try decoder.decode(Response.self, from: data)
+            return try SharedJSON.decode(Response.self, from: data)
         } catch {
             glkvmLogger.error("decode failed for \(url.path, privacy: .public) (status=\(http.statusCode), bytes=\(data.count)): \(String(describing: error), privacy: .public)")
             throw ClientError.decodingFailed
@@ -514,7 +529,7 @@ final class GLKVMClient: @unchecked Sendable {
 
         let (data, http) = try await performValidated(request, extractErrorMessage: false)
 
-        if let wrapped = try? JSONDecoder().decode(GLKVMResponse<GLKVMAuthLoginResult>.self, from: data) {
+        if let wrapped = try? SharedJSON.decode(GLKVMResponse<GLKVMAuthLoginResult>.self, from: data) {
             if let token = wrapped.result.token, !token.isEmpty {
                 return token
             }
@@ -564,7 +579,7 @@ final class GLKVMClient: @unchecked Sendable {
         let response = try await request(
             method: "POST",
             path: "api/system/set_config",
-            body: try JSONEncoder().encode(stored),
+            body: try SharedJSON.encode(stored),
             contentType: "application/json",
             responseType: GLKVMResponse<GLKVMSystemGetConfigResult>.self
         )
@@ -670,13 +685,11 @@ extension GLKVMClient {
             path: "api/upgrade/get_edid"
         )
 
-        let decoder = JSONDecoder()
-
-        if let wrapped = try? decoder.decode(GLKVMResponse<String>.self, from: data) {
+        if let wrapped = try? SharedJSON.decode(GLKVMResponse<String>.self, from: data) {
             return wrapped.result
         }
 
-        if let wrapped = try? decoder.decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) {
+        if let wrapped = try? SharedJSON.decode(GLKVMResponse<GLKVMJSONObject>.self, from: data) {
             if case .string(let s) = wrapped.result["edid"] {
                 return s
             }
@@ -946,7 +959,7 @@ extension GLKVMClient {
         try MediaTransferDelegate.check(response)
         // Some firmware only acknowledges the upload. The caller also checks the
         // refreshed file listing, including the final size, before reporting success.
-        let result = try JSONDecoder().decode(GLKVMResponse<GLKVMJSONObject>.self, from: data)
+        let result = try SharedJSON.decode(GLKVMResponse<GLKVMJSONObject>.self, from: data)
         guard result.ok else { throw MediaTransferError.rejected }
         if case .object(let image) = result.result["image"],
            case .int(let written) = image["written"], written != size { throw MediaTransferError.incomplete }
@@ -995,18 +1008,17 @@ extension GLKVMClient {
 
         let text = String(decoding: data, as: UTF8.self)
         let lines = text.split(whereSeparator: \.isNewline)
-        let decoder = JSONDecoder()
 
         var results: [GLKVMMSDWriteResult] = []
         results.reserveCapacity(lines.count)
 
         for line in lines {
             let lineData = Data(line.utf8)
-            if let wrapped = try? decoder.decode(GLKVMResponse<GLKVMMSDWriteResult>.self, from: lineData) {
+            if let wrapped = try? SharedJSON.decode(GLKVMResponse<GLKVMMSDWriteResult>.self, from: lineData) {
                 results.append(wrapped.result)
                 continue
             }
-            if let unwrapped = try? decoder.decode(GLKVMMSDWriteResult.self, from: lineData) {
+            if let unwrapped = try? SharedJSON.decode(GLKVMMSDWriteResult.self, from: lineData) {
                 results.append(unwrapped)
                 continue
             }
@@ -1077,7 +1089,7 @@ extension GLKVMClient {
 extension GLKVMClient {
     /// `stream` tells kvmd whether this client watches the video. kvmd runs the video streamer
     /// only while at least one socket has it enabled.
-    func makeWebSocketClient(stream: Bool = true) throws -> WebSocketClient {
+    func makeWebSocketClient(stream: Bool = true, decodeEvents: Bool = false) throws -> WebSocketClient {
         var url = try websocketURL()
         url.append(queryItems: [URLQueryItem(name: "stream", value: stream ? "1" : "0")])
 
@@ -1086,7 +1098,7 @@ extension GLKVMClient {
             request.setValue("auth_token=\(authToken)", forHTTPHeaderField: "Cookie")
         }
 
-        return WebSocketClient(session: session, request: request)
+        return WebSocketClient(session: session, request: request, decodeEvents: decodeEvents)
     }
 
     actor WebSocketClient {
@@ -1096,6 +1108,11 @@ extension GLKVMClient {
             case decodingFailed
         }
 
+        private static let pingPayload = #"{"event_type":"ping","event":{}}"#
+        private static let pingInterval: Duration = .seconds(5)
+        private static let pingTolerance: Duration = .seconds(1)
+        private static let pingIdleThreshold: Duration = .seconds(4)
+
         /// Finishes when the socket is closed, either by `disconnect()` or because the
         /// connection failed or the device closed it.
         nonisolated let events: AsyncStream<GLKVMWebSocketEvent>
@@ -1103,14 +1120,18 @@ extension GLKVMClient {
 
         private let session: URLSession
         private let request: URLRequest
+        private let decodeEvents: Bool
+        private let encoder = JSONEncoder()
 
         private var task: URLSessionWebSocketTask?
         private var receiveTask: Task<Void, Never>?
         private var pingTask: Task<Void, Never>?
+        private var lastActivityTime: ContinuousClock.Instant?
 
-        init(session: URLSession, request: URLRequest) {
+        init(session: URLSession, request: URLRequest, decodeEvents: Bool = false) {
             self.session = session
             self.request = request
+            self.decodeEvents = decodeEvents
 
             let (events, continuation) = AsyncStream<GLKVMWebSocketEvent>.makeStream()
             self.events = events
@@ -1121,6 +1142,7 @@ extension GLKVMClient {
             guard task == nil else { return }
             let ws = session.webSocketTask(with: request)
             task = ws
+            lastActivityTime = .now
             ws.resume()
 
             receiveTask = Task { [weak self] in
@@ -1129,18 +1151,30 @@ extension GLKVMClient {
             }
 
             pingTask = Task { [weak self] in
-                guard let self else { return }
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    if Task.isCancelled { break }
                     do {
-                        try await self.send(eventType: "ping")
+                        try await Task.sleep(for: Self.pingInterval, tolerance: Self.pingTolerance)
+                    } catch {
+                        break
+                    }
+                    guard let self, !Task.isCancelled else { break }
+                    do {
+                        try await self.sendPingIfIdle(ws)
                     } catch {
                         await self.handleClosed(ws)
                         break
                     }
                 }
             }
+        }
+
+        private func sendPingIfIdle(_ ws: URLSessionWebSocketTask) async throws {
+            guard task === ws else { return }
+            if let lastActivityTime, lastActivityTime.duration(to: .now) < Self.pingIdleThreshold {
+                return
+            }
+            try await ws.send(.string(Self.pingPayload))
+            lastActivityTime = .now
         }
 
         /// Cleans up after the connection ended without `disconnect()`. Does nothing if `ws`
@@ -1156,6 +1190,7 @@ extension GLKVMClient {
 
             ws.cancel(with: .goingAway, reason: nil)
             task = nil
+            lastActivityTime = nil
 
             continuation.finish()
         }
@@ -1169,6 +1204,7 @@ extension GLKVMClient {
 
             task?.cancel(with: .goingAway, reason: nil)
             task = nil
+            lastActivityTime = nil
 
             continuation.finish()
         }
@@ -1178,8 +1214,13 @@ extension GLKVMClient {
                 throw WebSocketError.notConnected
             }
 
+            if eventType == "ping", event == .object([:]) {
+                try await task.send(.string(Self.pingPayload))
+                lastActivityTime = .now
+                return
+            }
+
             let payload = GLKVMWebSocketSend(eventType: eventType, event: event)
-            let encoder = JSONEncoder()
             let data: Data
             do {
                 data = try encoder.encode(payload)
@@ -1189,6 +1230,7 @@ extension GLKVMClient {
 
             let text = String(decoding: data, as: UTF8.self)
             try await task.send(.string(text))
+            lastActivityTime = .now
         }
 
         private func sendBinary(_ data: Data) async throws {
@@ -1196,6 +1238,7 @@ extension GLKVMClient {
                 throw WebSocketError.notConnected
             }
             try await task.send(.data(data))
+            lastActivityTime = .now
         }
 
         func sendHidKey(key: String, state: Bool, finish: Bool = false) async throws {
@@ -1251,10 +1294,12 @@ extension GLKVMClient {
         }
 
         private func receiveLoop(_ ws: URLSessionWebSocketTask) async {
-            let decoder = JSONDecoder()
+            let decoder = decodeEvents ? JSONDecoder() : nil
             while !Task.isCancelled {
                 do {
                     let msg = try await ws.receive()
+                    lastActivityTime = .now
+                    guard let decoder else { continue }
                     switch msg {
                     case .string(let text):
                         guard let data = text.data(using: .utf8) else { continue }

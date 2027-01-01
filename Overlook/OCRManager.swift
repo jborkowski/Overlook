@@ -1,8 +1,25 @@
 import Foundation
 import Vision
-import CoreImage
 import AppKit
 import Observation
+import Synchronization
+
+private struct OCRConfig: Sendable {
+    var version: UInt64 = 0
+    var recognitionLevel: VNRequestTextRecognitionLevel = .accurate
+    var recognitionUsesLanguageCorrection = true
+    var observationLevel: VNRequestTextRecognitionLevel = .fast
+    var observationUsesLanguageCorrection = false
+    var languages: [String] = ["en-US", "en-GB"]
+    var minimumTextHeight: Float = 0
+}
+
+private final class OCRRequestCache: @unchecked Sendable {
+    var recognition: VNRecognizeTextRequest?
+    var recognitionVersion: UInt64 = .max
+    var observation: VNRecognizeTextRequest?
+    var observationVersion: UInt64 = .max
+}
 
 @Observable
 @MainActor
@@ -11,58 +28,62 @@ class OCRManager {
     var lastRecognizedText = ""
     var recognizedRegions: [TextRegion] = []
 
-    @ObservationIgnored nonisolated private let ciContext = CIContext()
-    @ObservationIgnored nonisolated(unsafe) private var textRecognitionRequest: VNRecognizeTextRequest?
-    @ObservationIgnored nonisolated(unsafe) private var textObservationRequest: VNRecognizeTextRequest?
-    @ObservationIgnored nonisolated private let ocrQueue = DispatchQueue(label: "com.overlook.ocr", qos: .userInitiated)
+    @ObservationIgnored nonisolated private let ocrConfig = Mutex(OCRConfig())
+    @ObservationIgnored nonisolated private let requestCache = OCRRequestCache()
+    @ObservationIgnored nonisolated private let ocrQueue = DispatchQueue(label: "com.overlook.ocr", qos: .utility)
 
-    init() {
-        setupOCRRequests()
-    }
+    init() {}
 
-    private func setupOCRRequests() {
-        let recognitionRequest = VNRecognizeTextRequest()
-        recognitionRequest.recognitionLevel = .accurate
-        recognitionRequest.usesLanguageCorrection = true
-        recognitionRequest.recognitionLanguages = ["en-US", "en-GB"]
-        recognitionRequest.automaticallyDetectsLanguage = true
-        textRecognitionRequest = recognitionRequest
-
-        let observationRequest = VNRecognizeTextRequest()
-        observationRequest.recognitionLevel = .fast
-        observationRequest.usesLanguageCorrection = false
-        observationRequest.recognitionLanguages = ["en-US", "en-GB"]
-        observationRequest.automaticallyDetectsLanguage = true
-        textObservationRequest = observationRequest
+    nonisolated private func configuredRequest(
+        for keyPath: ReferenceWritableKeyPath<OCRRequestCache, VNRecognizeTextRequest?>,
+        versionKeyPath: ReferenceWritableKeyPath<OCRRequestCache, UInt64>,
+        level: KeyPath<OCRConfig, VNRequestTextRecognitionLevel>,
+        languageCorrection: KeyPath<OCRConfig, Bool>,
+        autoDetectLanguage: (OCRConfig) -> Bool
+    ) -> VNRecognizeTextRequest {
+        let config = ocrConfig.withLock { $0 }
+        let request: VNRecognizeTextRequest
+        let needsConfigure: Bool
+        if let existing = requestCache[keyPath: keyPath] {
+            request = existing
+            needsConfigure = requestCache[keyPath: versionKeyPath] != config.version
+        } else {
+            request = VNRecognizeTextRequest()
+            requestCache[keyPath: keyPath] = request
+            needsConfigure = true
+        }
+        if needsConfigure {
+            request.recognitionLevel = config[keyPath: level]
+            request.usesLanguageCorrection = config[keyPath: languageCorrection]
+            request.recognitionLanguages = config.languages
+            request.automaticallyDetectsLanguage = autoDetectLanguage(config)
+            request.minimumTextHeight = config.minimumTextHeight
+            requestCache[keyPath: versionKeyPath] = config.version
+        }
+        return request
     }
 
     func recognizeText(at point: CGPoint, in pixelBuffer: CVPixelBuffer?) async throws -> String {
         guard let pixelBuffer else {
             throw OCRError.noVideoFrame
         }
-        let cropRect = createRegionOfInterest(around: point, in: pixelBuffer)
-        return try await recognizeText(inCropRect: cropRect, pixelBuffer: pixelBuffer, requireNonEmpty: true)
+        let normalizedROI = createNormalizedROI(around: point, in: pixelBuffer)
+        return try await recognizeText(inNormalizedROI: normalizedROI, pixelBuffer: pixelBuffer, requireNonEmpty: true)
     }
 
     func recognizeTextInRegion(_ region: CGRect, in pixelBuffer: CVPixelBuffer?) async throws -> String {
         guard let pixelBuffer else {
             throw OCRError.noVideoFrame
         }
-        let bufferSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
-        let cropRect = CGRect(
-            x: region.origin.x * bufferSize.width,
-            y: region.origin.y * bufferSize.height,
-            width: region.size.width * bufferSize.width,
-            height: region.size.height * bufferSize.height
-        )
-        return try await recognizeText(inCropRect: cropRect, pixelBuffer: pixelBuffer, requireNonEmpty: false)
+        return try await recognizeText(inNormalizedROI: region, pixelBuffer: pixelBuffer, requireNonEmpty: false)
     }
 
     private func runOnOCRQueue<T: Sendable>(
+        qos: DispatchQoS = .utility,
         _ operation: @escaping @Sendable (OCRManager) -> Result<T, Error>
     ) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            ocrQueue.async { [weak self] in
+            ocrQueue.async(qos: qos) { [weak self] in
                 guard let self else {
                     continuation.resume(throwing: OCRError.processingFailed)
                     return
@@ -72,13 +93,13 @@ class OCRManager {
         }
     }
 
-    private func recognizeText(inCropRect cropRect: CGRect, pixelBuffer: CVPixelBuffer, requireNonEmpty: Bool) async throws -> String {
+    private func recognizeText(inNormalizedROI region: CGRect, pixelBuffer: CVPixelBuffer, requireNonEmpty: Bool) async throws -> String {
         isProcessing = true
         defer { isProcessing = false }
 
         let pixelBufferBox = PixelBufferBox(pixelBuffer)
-        let recognizedText = try await runOnOCRQueue { manager in
-            manager.performTextRecognition(inCropRect: cropRect, pixelBuffer: pixelBufferBox.pixelBuffer)
+        let recognizedText = try await runOnOCRQueue(qos: .userInitiated) { manager in
+            manager.performTextRecognition(inNormalizedROI: region, pixelBuffer: pixelBufferBox.pixelBuffer)
         }
 
         lastRecognizedText = recognizedText
@@ -88,13 +109,20 @@ class OCRManager {
         return recognizedText
     }
 
-    nonisolated private func performTextRecognition(inCropRect cropRect: CGRect, pixelBuffer: CVPixelBuffer) -> Result<String, Error> {
-        guard let request = textRecognitionRequest else {
-            return .failure(OCRError.requestNotInitialized)
-        }
+    nonisolated private func performTextRecognition(inNormalizedROI region: CGRect, pixelBuffer: CVPixelBuffer) -> Result<String, Error> {
+        let request = configuredRequest(
+            for: \.recognition,
+            versionKeyPath: \.recognitionVersion,
+            level: \.recognitionLevel,
+            languageCorrection: \.recognitionUsesLanguageCorrection,
+            autoDetectLanguage: { _ in true }
+        )
 
-        let croppedBuffer = cropPixelBuffer(pixelBuffer, to: cropRect)
-        let handler = VNImageRequestHandler(cvPixelBuffer: croppedBuffer, options: [:])
+        let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let clipped = region.intersection(unitRect)
+        request.regionOfInterest = clipped.isEmpty ? unitRect : clipped
+
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
 
         do {
             try handler.perform([request])
@@ -116,18 +144,36 @@ class OCRManager {
         }
 
         let pixelBufferBox = PixelBufferBox(pixelBuffer)
-        let textRegions = try await runOnOCRQueue { manager in
+        let textRegions = try await runOnOCRQueue(qos: .utility) { manager in
             manager.performTextDetection(in: pixelBufferBox.pixelBuffer)
         }
 
-        recognizedRegions = textRegions
-        return textRegions
+        if !regionsMatch(recognizedRegions, textRegions) {
+            recognizedRegions = textRegions
+        }
+        return recognizedRegions
+    }
+
+    private func regionsMatch(_ lhs: [TextRegion], _ rhs: [TextRegion]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { a, b in
+            a.text == b.text &&
+            a.confidence == b.confidence &&
+            abs(a.boundingBox.origin.x - b.boundingBox.origin.x) < 0.001 &&
+            abs(a.boundingBox.origin.y - b.boundingBox.origin.y) < 0.001 &&
+            abs(a.boundingBox.size.width - b.boundingBox.size.width) < 0.001 &&
+            abs(a.boundingBox.size.height - b.boundingBox.size.height) < 0.001
+        }
     }
 
     nonisolated private func performTextDetection(in pixelBuffer: CVPixelBuffer) -> Result<[TextRegion], Error> {
-        guard let request = textObservationRequest else {
-            return .failure(OCRError.requestNotInitialized)
-        }
+        let request = configuredRequest(
+            for: \.observation,
+            versionKeyPath: \.observationVersion,
+            level: \.observationLevel,
+            languageCorrection: \.observationUsesLanguageCorrection,
+            autoDetectLanguage: { $0.observationLevel != .fast || $0.languages.isEmpty }
+        )
 
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
 
@@ -149,60 +195,25 @@ class OCRManager {
             return .failure(error)
         }
     }
-    
-    nonisolated private func createRegionOfInterest(around point: CGPoint, in pixelBuffer: CVPixelBuffer) -> CGRect {
-        let bufferSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+
+    nonisolated private func createNormalizedROI(around point: CGPoint, in pixelBuffer: CVPixelBuffer) -> CGRect {
+        let width = CGFloat(CVPixelBufferGetWidth(pixelBuffer))
+        let height = CGFloat(CVPixelBufferGetHeight(pixelBuffer))
+        guard width > 0, height > 0 else {
+            return CGRect(x: 0, y: 0, width: 1, height: 1)
+        }
+
+        let minAxis = min(width, height)
+        let regionSize = min(800, minAxis)
+        let roiW = regionSize / width
+        let roiH = regionSize / height
+
         let clampedX = max(0, min(1, point.x))
         let clampedY = max(0, min(1, point.y))
-        
-        let minAxis = min(bufferSize.width, bufferSize.height)
-        let regionSize: CGFloat = min(800, minAxis)
+        let x = max(0, min(clampedX - roiW / 2, 1 - roiW))
+        let y = max(0, min(clampedY - roiH / 2, 1 - roiH))
 
-        let centerX = clampedX * bufferSize.width
-        let centerY = clampedY * bufferSize.height
-
-        let rawX = centerX - regionSize / 2
-        let rawY = centerY - regionSize / 2
-
-        let x = max(0, min(rawX, bufferSize.width - regionSize))
-        let y = max(0, min(rawY, bufferSize.height - regionSize))
-
-        let regionRect = CGRect(x: x, y: y, width: regionSize, height: regionSize)
-        
-        return regionRect
-    }
-    
-    nonisolated private func cropPixelBuffer(_ pixelBuffer: CVPixelBuffer, to rect: CGRect) -> CVPixelBuffer {
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let sourceExtent = ciImage.extent.integral
-        let requested = rect.integral
-        let clipped = requested.intersection(sourceExtent)
-
-        if clipped.isEmpty {
-            return pixelBuffer
-        }
-
-        let croppedImage = ciImage
-            .cropped(to: clipped)
-            .transformed(by: CGAffineTransform(translationX: -clipped.origin.x, y: -clipped.origin.y))
-        
-        var croppedPixelBuffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            Int(clipped.width),
-            Int(clipped.height),
-            CVPixelBufferGetPixelFormatType(pixelBuffer),
-            nil,
-            &croppedPixelBuffer
-        )
-        
-        guard status == kCVReturnSuccess, let outputBuffer = croppedPixelBuffer else {
-            return pixelBuffer
-        }
-        
-        ciContext.render(croppedImage, to: outputBuffer)
-        
-        return outputBuffer
+        return CGRect(x: x, y: y, width: roiW, height: roiH)
     }
     
     // MARK: - Advanced OCR Features
@@ -285,38 +296,47 @@ enum OCRError: Error, LocalizedError {
 
 // MARK: - OCR Configuration
 extension OCRManager {
+    private func updateConfig(_ mutate: (inout OCRConfig) -> Void) {
+        ocrConfig.withLock { config in
+            mutate(&config)
+            config.version &+= 1
+        }
+    }
+
     func updateRecognitionLanguages(_ languages: [String]) {
-        textRecognitionRequest?.recognitionLanguages = languages
-        textObservationRequest?.recognitionLanguages = languages
+        updateConfig { $0.languages = languages }
     }
-    
+
     func setRecognitionLevel(_ level: VNRequestTextRecognitionLevel) {
-        textRecognitionRequest?.recognitionLevel = level
+        updateConfig { $0.recognitionLevel = level }
     }
-    
+
     func enableLanguageCorrection(_ enabled: Bool) {
-        textRecognitionRequest?.usesLanguageCorrection = enabled
+        updateConfig { $0.recognitionUsesLanguageCorrection = enabled }
     }
-    
+
     func setMinimumTextHeight(_ height: Float) {
-        textRecognitionRequest?.minimumTextHeight = height
-        textObservationRequest?.minimumTextHeight = height
+        updateConfig { $0.minimumTextHeight = height }
     }
 }
 
 // MARK: - Performance Optimization
 extension OCRManager {
     func optimizeForRealTime() {
-        textRecognitionRequest?.recognitionLevel = .fast
-        textObservationRequest?.recognitionLevel = .fast
-        textRecognitionRequest?.usesLanguageCorrection = false
-        textObservationRequest?.usesLanguageCorrection = false
+        updateConfig {
+            $0.recognitionLevel = .fast
+            $0.observationLevel = .fast
+            $0.recognitionUsesLanguageCorrection = false
+            $0.observationUsesLanguageCorrection = false
+        }
     }
-    
+
     func optimizeForAccuracy() {
-        textRecognitionRequest?.recognitionLevel = .accurate
-        textObservationRequest?.recognitionLevel = .accurate
-        textRecognitionRequest?.usesLanguageCorrection = true
-        textObservationRequest?.usesLanguageCorrection = true
+        updateConfig {
+            $0.recognitionLevel = .accurate
+            $0.observationLevel = .accurate
+            $0.recognitionUsesLanguageCorrection = true
+            $0.observationUsesLanguageCorrection = true
+        }
     }
 }

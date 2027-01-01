@@ -119,6 +119,8 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
             callbackBus: 0,
             callbackProc: playoutRenderCallback
         ) else {
+            AudioComponentInstanceDispose(unit)
+            outputUnit = nil
             return false
         }
 
@@ -171,6 +173,8 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
             callbackBus: 0,
             callbackProc: recordingInputCallback
         ) else {
+            AudioComponentInstanceDispose(unit)
+            inputUnit = nil
             return false
         }
 

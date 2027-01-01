@@ -3,6 +3,7 @@ import AppKit
 import CoreSpotlight
 import Foundation
 import OSLog
+import Synchronization
 
 private let intentsLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "me.thebo.Overlook", category: "intents")
 
@@ -167,19 +168,59 @@ struct OverlookShortcuts: AppShortcutsProvider {
 }
 
 enum KVMSpotlightIndex {
+    private struct Entry: Equatable, Sendable {
+        let id: String
+        let name: String
+        let address: String
+    }
+
+    private struct State {
+        var lastSynced: [Entry]?
+        var pending: [Entry]?
+        var token: UUID?
+        var task: Task<Void, Never>?
+    }
+
+    private static let state = Mutex(State())
+
     static func sync(devices: [KVMDevice]) {
         let entities = devices.map(KVMDeviceEntity.init)
-        Task.detached(priority: .utility) {
-            let index = CSSearchableIndex.default()
-            do {
-                try await index.deleteAppEntities(ofType: KVMDeviceEntity.self)
-                if !entities.isEmpty {
-                    try await index.indexAppEntities(entities)
-                }
-            } catch {
-                intentsLogger.error("Spotlight sync failed: \(error.localizedDescription, privacy: .public)")
+        let entries = entities.map { Entry(id: $0.id, name: $0.name, address: $0.address) }
+        let token = UUID()
+        let previous: Task<Void, Never>? = state.withLock { current in
+            if current.pending == entries || (current.task == nil && current.lastSynced == entries) {
+                return nil
             }
-            OverlookShortcuts.updateAppShortcutParameters()
+            let old = current.task
+            current.pending = entries
+            current.token = token
+            current.task = Task.detached(priority: .utility) {
+                await old?.value
+                guard !Task.isCancelled else { return }
+                let index = CSSearchableIndex.default()
+                var succeeded = false
+                do {
+                    try await index.deleteAppEntities(ofType: KVMDeviceEntity.self)
+                    if !Task.isCancelled, !entities.isEmpty {
+                        try await index.indexAppEntities(entities)
+                    }
+                    succeeded = !Task.isCancelled
+                } catch {
+                    intentsLogger.error("Spotlight sync failed: \(error.localizedDescription, privacy: .public)")
+                }
+                if !Task.isCancelled {
+                    OverlookShortcuts.updateAppShortcutParameters()
+                }
+                state.withLock { done in
+                    guard done.token == token else { return }
+                    if succeeded { done.lastSynced = entries }
+                    done.pending = nil
+                    done.token = nil
+                    done.task = nil
+                }
+            }
+            return old
         }
+        previous?.cancel()
     }
 }

@@ -48,6 +48,7 @@ final class WindowSizeController {
     @ObservationIgnored private var videoSize: CGSize?
     @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
     @ObservationIgnored private var kvoObservations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var refreshScheduled = false
 
     isolated deinit {
         removeObservers()
@@ -80,14 +81,18 @@ final class WindowSizeController {
             ]
             for name in refreshingNotifications {
                 notificationTokens.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.refresh() }
+                    MainActor.assumeIsolated { self?.scheduleRefresh() }
                 })
             }
 
             // Chrome and minimum size changes alter the presets without resizing the window.
             func observe<Value>(_ keyPath: KeyPath<NSWindow, Value>) {
                 kvoObservations.append(window.observe(keyPath, options: [.new]) { [weak self] _, _ in
-                    Task { @MainActor [weak self] in self?.refresh() }
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated { self?.scheduleRefresh() }
+                    } else {
+                        Task { @MainActor [weak self] in self?.scheduleRefresh() }
+                    }
                 })
             }
             observe(\.styleMask)
@@ -97,7 +102,7 @@ final class WindowSizeController {
 
             // Display arrangement, resolution or Dock/menu bar changes alter the visible frame.
             notificationTokens.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
+                MainActor.assumeIsolated { self?.scheduleRefresh() }
             })
         }
 
@@ -138,6 +143,17 @@ final class WindowSizeController {
         result.origin.x = max(min(frame.minX, visible.maxX - frame.width), visible.minX)
         result.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
         return result
+    }
+
+    private func scheduleRefresh() {
+        if videoSize == nil && presets.isEmpty { return }
+        guard !refreshScheduled else { return }
+        refreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshScheduled = false
+            self.refresh()
+        }
     }
 
     private func refresh() {
@@ -225,17 +241,20 @@ struct WindowObserver: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         if let view = nsView as? ObservingView {
             view.onWindowChange = onChange
-        }
-        if reportInitial {
-            onChange(nsView.window)
+            if reportInitial, let window = view.window, view.lastReportedWindow !== window {
+                view.lastReportedWindow = window
+                onChange(window)
+            }
         }
     }
 
     private final class ObservingView: NSView {
         var onWindowChange: ((NSWindow?) -> Void)?
+        weak var lastReportedWindow: NSWindow?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            lastReportedWindow = window
             onWindowChange?(window)
         }
     }

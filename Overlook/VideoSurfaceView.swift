@@ -51,6 +51,7 @@ struct VideoSurfaceView: View {
                         videoView: videoView,
                         // OCR selection takes precedence over moving the window.
                         isWindowDragEnabled: isViewOnly && !isOCRModeEnabled,
+                        isMouseMoveEnabled: !isOCRModeEnabled && !isViewOnly,
                         onMouseMove: { pointInView, deltaInView in
                             guard !isOCRModeEnabled, !isViewOnly else { return }
                             inputManager.handleVideoMouseMove(
@@ -263,9 +264,14 @@ struct VideoSurfaceView: View {
             inputManager.releaseHeldInput()
             ocrRegionsTask?.cancel()
             ocrRegionsTask = Task { @MainActor in
+                var lastSequence: UInt64 = 0
                 while !Task.isCancelled && isOCRModeEnabled {
-                    _ = try? await ocrManager.detectTextRegions(in: webRTCManager.currentFrame)
-                    try? await Task.sleep(nanoseconds: 650_000_000)
+                    let sequence = webRTCManager.ocrFrameSequence
+                    if !NSApp.isHidden, sequence != lastSequence, let frame = webRTCManager.currentFrame {
+                        lastSequence = sequence
+                        _ = try? await ocrManager.detectTextRegions(in: frame)
+                    }
+                    try? await Task.sleep(for: .milliseconds(650), tolerance: .milliseconds(150))
                 }
             }
         } else {
@@ -363,6 +369,7 @@ struct VideoSurfaceView: View {
 struct VideoViewRepresentable: NSViewRepresentable {
     let videoView: RTCMTLNSVideoView
     let isWindowDragEnabled: Bool
+    let isMouseMoveEnabled: Bool
     let onMouseMove: (CGPoint, CGSize) -> Void
     let onMouseButton: (MouseButton, Bool, CGPoint) -> Void
     let onScrollWheel: (CGFloat, CGFloat) -> Void
@@ -370,6 +377,7 @@ struct VideoViewRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> TrackingContainerView {
         let container = TrackingContainerView()
         container.isWindowDragEnabled = isWindowDragEnabled
+        container.isMouseMoveEnabled = isMouseMoveEnabled
         container.onMouseMove = onMouseMove
         container.onMouseButton = onMouseButton
         container.onScrollWheel = onScrollWheel
@@ -379,6 +387,7 @@ struct VideoViewRepresentable: NSViewRepresentable {
 
     func updateNSView(_ nsView: TrackingContainerView, context: Context) {
         nsView.isWindowDragEnabled = isWindowDragEnabled
+        nsView.isMouseMoveEnabled = isMouseMoveEnabled
         nsView.onMouseMove = onMouseMove
         nsView.onMouseButton = onMouseButton
         nsView.onScrollWheel = onScrollWheel
@@ -388,6 +397,12 @@ struct VideoViewRepresentable: NSViewRepresentable {
 
 final class TrackingContainerView: NSView {
     var isWindowDragEnabled = false
+    var isMouseMoveEnabled = true {
+        didSet {
+            guard isMouseMoveEnabled != oldValue else { return }
+            updateTrackingAreas()
+        }
+    }
     var onMouseMove: ((CGPoint, CGSize) -> Void)?
     var onMouseButton: ((MouseButton, Bool, CGPoint) -> Void)?
     var onScrollWheel: ((CGFloat, CGFloat) -> Void)?
@@ -417,17 +432,15 @@ final class TrackingContainerView: NSView {
         false
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        window?.acceptsMouseMovedEvents = true
-    }
-
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
 
         if let trackingAreaRef {
             removeTrackingArea(trackingAreaRef)
+            self.trackingAreaRef = nil
         }
+
+        guard isMouseMoveEnabled else { return }
 
         let options: NSTrackingArea.Options = [
             .activeInKeyWindow,
@@ -465,6 +478,7 @@ final class TrackingContainerView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        guard isMouseMoveEnabled else { return }
         emitMouseMove(with: event)
     }
 

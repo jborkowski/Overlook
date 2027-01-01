@@ -52,14 +52,21 @@ private struct StreamHealthState: Sendable {
     var fpsWindowStartTime: CFTimeInterval = 0
     var fpsFrameCount: Int = 0
     var lastFpsPublishTime: CFTimeInterval = 0
+    var lastPublishedFps: Double?
+    var statsPollingEnabled: Bool = false
+    var isVideoRenderingPaused: Bool = false
     var isFrameCaptureEnabled: Bool = false
     var lastFrameCaptureTime: CFTimeInterval = 0
+    var currentFrameBox: SendableBox<CVPixelBuffer>?
+    var ocrFrameSequence: UInt64 = 0
 
     mutating func reset() {
         lastVideoFrameTime = nil
         fpsWindowStartTime = 0
         fpsFrameCount = 0
         lastFpsPublishTime = 0
+        lastPublishedFps = nil
+        currentFrameBox = nil
     }
 }
 
@@ -92,8 +99,13 @@ class WebRTCManager: NSObject {
     var videoView: RTCMTLNSVideoView?
     var isConnected = false
     var latency: Int = 0
-    // OCR reads this on demand. Publishing every sample redraws unrelated SwiftUI views.
-    @ObservationIgnored private(set) var currentFrame: CVPixelBuffer?
+    // OCR reads these on demand without triggering SwiftUI body invalidation.
+    var currentFrame: CVPixelBuffer? {
+        streamHealthState.withLock { $0.currentFrameBox?.value }
+    }
+    var ocrFrameSequence: UInt64 {
+        streamHealthState.withLock { $0.ocrFrameSequence }
+    }
     var videoSize: CGSize?
     var inboundVideoKbps: Int?
     var inboundFps: Double?
@@ -132,13 +144,15 @@ class WebRTCManager: NSObject {
     @ObservationIgnored private var peerConnection: RTCPeerConnection?
     @ObservationIgnored private var audioPeerConnection: RTCPeerConnection?
     @ObservationIgnored private var videoTrack: RTCVideoTrack?
+    @ObservationIgnored private var isVideoViewAttached = false
+    @ObservationIgnored private var isVideoRenderingPaused = false
+    @ObservationIgnored private var statsPollingEnabled = false
     @ObservationIgnored private var localAudioTrack: RTCAudioTrack?
     @ObservationIgnored private var localAudioSender: RTCRtpSender?
-    @ObservationIgnored private var dataChannel: RTCDataChannel?
     @ObservationIgnored private var factory: RTCPeerConnectionFactory?
+    @ObservationIgnored private var configuredAudioDeviceUIDs: (input: String, output: String)?
     @ObservationIgnored private var customAudioDevice: WebRTCAudioDevice?
     @ObservationIgnored private var connectionTimer: Timer?
-    @ObservationIgnored private var latencyMeasurementStart: Date?
 
     @ObservationIgnored private var lastConnectedDevice: KVMDevice?
 
@@ -150,8 +164,6 @@ class WebRTCManager: NSObject {
 
     @ObservationIgnored private var videoRTPTracker = InboundRTPTracker()
     @ObservationIgnored private var audioRTPTracker = InboundRTPTracker()
-
-    @ObservationIgnored private var lastPlayoutHintApplyTime: TimeInterval?
 
     @ObservationIgnored private let audioInputDeviceUIDDefaultsKey = "overlook.audio.inputDeviceUID"
     @ObservationIgnored private let audioOutputDeviceUIDDefaultsKey = "overlook.audio.outputDeviceUID"
@@ -183,8 +195,6 @@ class WebRTCManager: NSObject {
         self.audioSettings = ConnectionAudioSettings(defaults: audioDefaults)
         self.requestMicrophoneAccess = requestMicrophoneAccess
         super.init()
-        setupWebRTC()
-        startAudioDeviceChangeMonitoring()
     }
 
     isolated deinit {
@@ -204,14 +214,16 @@ class WebRTCManager: NSObject {
     private func setupWebRTC() {
         let inputUID = audioDefaults.string(forKey: audioInputDeviceUIDDefaultsKey) ?? ""
         let outputUID = audioDefaults.string(forKey: audioOutputDeviceUIDDefaultsKey) ?? ""
-        let useCustomAudioDevice = !(inputUID.isEmpty && outputUID.isEmpty)
 
-        let audioDevice: WebRTCAudioDevice? = useCustomAudioDevice
-            ? WebRTCAudioDevice(inputDeviceUID: inputUID, outputDeviceUID: outputUID)
-            : nil
-        customAudioDevice = audioDevice
-
-        factory = WebRTCFactoryBuilder.makeFactory(with: audioDevice)
+        if factory == nil || configuredAudioDeviceUIDs?.input != inputUID || configuredAudioDeviceUIDs?.output != outputUID {
+            let useCustomAudioDevice = !(inputUID.isEmpty && outputUID.isEmpty)
+            let audioDevice: WebRTCAudioDevice? = useCustomAudioDevice
+                ? WebRTCAudioDevice(inputDeviceUID: inputUID, outputDeviceUID: outputUID)
+                : nil
+            customAudioDevice = audioDevice
+            factory = WebRTCFactoryBuilder.makeFactory(with: audioDevice)
+            configuredAudioDeviceUIDs = (inputUID, outputUID)
+        }
 
         if videoView == nil {
             videoView = RTCMTLNSVideoView(frame: .zero)
@@ -321,6 +333,7 @@ class WebRTCManager: NSObject {
         lastConnectedDevice = device
         audioNotice = nil
         setupWebRTC()
+        startAudioDeviceChangeMonitoring()
 
         guard let factory = factory else {
             throw WebRTCError.factoryNotInitialized
@@ -362,16 +375,13 @@ class WebRTCManager: NSObject {
                 delegate: self
             )
 
-            // Setup data channel for input events
-            setupDataChannel()
-            
             // Connect to signaling server
             try await connectToSignalingServer(device: device)
-            
+
             guard streamGeneration == generation else { throw CancellationError() }
-            // Start connection quality monitoring
-            startLatencyMonitoring()
-            startStreamHealthMonitoring()
+            if statsPollingEnabled {
+                startLatencyMonitoring()
+            }
         } catch {
             guard streamGeneration == generation else { throw CancellationError() }
             let reason = "Connect failed: \(String(describing: error))"
@@ -395,26 +405,71 @@ class WebRTCManager: NSObject {
     }
 
     func setFrameCaptureEnabled(_ enabled: Bool) {
-        streamHealthState.withLock { $0.isFrameCaptureEnabled = enabled }
-
-        if enabled == false {
-            currentFrame = nil
+        streamHealthState.withLock { state in
+            state.isFrameCaptureEnabled = enabled
+            if !enabled {
+                state.currentFrameBox = nil
+            }
         }
     }
-    
-    private func setupDataChannel() {
-        guard let peerConnection = peerConnection else { return }
-        
-        let dataChannelConfig = RTCDataChannelConfiguration()
-        dataChannelConfig.isOrdered = true
-        dataChannelConfig.isNegotiated = false
-        dataChannelConfig.channelId = 0
-        
-        dataChannel = peerConnection.dataChannel(
-            forLabel: "input-events",
-            configuration: dataChannelConfig
-        )
-        dataChannel?.delegate = self
+
+    func setStatsPollingEnabled(_ enabled: Bool) {
+        guard statsPollingEnabled != enabled else { return }
+        statsPollingEnabled = enabled
+        streamHealthState.withLock { state in
+            state.statsPollingEnabled = enabled
+            if enabled {
+                state.fpsWindowStartTime = 0
+                state.fpsFrameCount = 0
+                state.lastFpsPublishTime = 0
+                state.lastPublishedFps = nil
+            }
+        }
+        if enabled, peerConnection != nil {
+            startLatencyMonitoring()
+        } else {
+            stopLatencyMonitoring()
+        }
+    }
+
+    func setVideoRenderingPaused(_ paused: Bool) {
+        guard isVideoRenderingPaused != paused else { return }
+        isVideoRenderingPaused = paused
+        streamHealthState.withLock { state in
+            state.isVideoRenderingPaused = paused
+            if !paused {
+                state.fpsWindowStartTime = 0
+                state.fpsFrameCount = 0
+                state.lastFpsPublishTime = 0
+                state.lastPublishedFps = nil
+                if state.lastVideoFrameTime != nil {
+                    state.lastVideoFrameTime = CACurrentMediaTime()
+                }
+            }
+        }
+        updateVideoViewAttachment()
+        if paused {
+            stopStreamHealthMonitoring()
+        } else if isConnected {
+            connectedIceTime = CACurrentMediaTime()
+            startStreamHealthMonitoring()
+        }
+    }
+
+    private func updateVideoViewAttachment() {
+        guard let videoTrack, let videoView else {
+            isVideoViewAttached = false
+            return
+        }
+        if isVideoRenderingPaused {
+            if isVideoViewAttached {
+                videoTrack.remove(videoView)
+                isVideoViewAttached = false
+            }
+        } else if !isVideoViewAttached {
+            videoTrack.add(videoView)
+            isVideoViewAttached = true
+        }
     }
 
     func setPreferLowLatencyPlayout(_ enabled: Bool) {
@@ -652,7 +707,7 @@ class WebRTCManager: NSObject {
 
     private func startJanusKeepAlive() {
         janusKeepAliveTimer?.invalidate()
-        janusKeepAliveTimer = Timer.scheduledTimer(withTimeInterval: 25.0, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 25.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
                 do {
@@ -662,6 +717,8 @@ class WebRTCManager: NSObject {
                 }
             }
         }
+        timer.tolerance = 5.0
+        janusKeepAliveTimer = timer
     }
 
     private func sendJanusKeepAlive() async throws {
@@ -938,38 +995,39 @@ class WebRTCManager: NSObject {
     }
     
     private func startLatencyMonitoring() {
-        connectionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        stopLatencyMonitoring()
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
-                await self.measureLatency()
                 await self.measureStreamStats()
             }
         }
+        timer.tolerance = 0.5
+        connectionTimer = timer
+        Task { @MainActor [weak self] in
+            await self?.measureStreamStats()
+        }
+    }
+
+    private func stopLatencyMonitoring() {
+        connectionTimer?.invalidate()
+        connectionTimer = nil
     }
 
     private func startStreamHealthMonitoring() {
-        streamHealthTimer?.invalidate()
-        streamHealthTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        stopStreamHealthMonitoring()
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
+                guard self.isConnected, !self.isVideoRenderingPaused else { return }
                 let now = CACurrentMediaTime()
-
-                if self.isConnected == false {
-                    self.isStreamStalled = false
-                    self.lastVideoFrameAgeSeconds = nil
-                    return
-                }
-
                 let lastFrame = self.getLastVideoFrameTime()
                 let age = lastFrame.map { now - $0 }
-
                 let ageSeconds = age.map { max(0, Int($0.rounded())) }
-                if self.lastVideoFrameAgeSeconds != ageSeconds {
-                    self.lastVideoFrameAgeSeconds = ageSeconds
-                }
 
                 if let age, age > self.streamStallThresholdSeconds {
-                    if self.isStreamStalled == false {
+                    self.setIfChanged(\.lastVideoFrameAgeSeconds, to: ageSeconds)
+                    if !self.isStreamStalled {
                         self.isStreamStalled = true
                         self.lastDisconnectReason = "Video stream stalled"
                     }
@@ -979,18 +1037,33 @@ class WebRTCManager: NSObject {
                 if lastFrame == nil,
                    let connectedAt = self.connectedIceTime,
                    now - connectedAt > self.initialFrameTimeoutSeconds {
-                    if self.isStreamStalled == false {
+                    self.setIfChanged(\.lastVideoFrameAgeSeconds, to: nil)
+                    if !self.isStreamStalled {
                         self.isStreamStalled = true
                         self.lastDisconnectReason = "Video stream stalled"
                     }
                     return
                 }
 
+                self.setIfChanged(\.lastVideoFrameAgeSeconds, to: self.statsPollingEnabled ? ageSeconds : nil)
                 if self.isStreamStalled {
                     self.isStreamStalled = false
                     self.lastDisconnectReason = nil
                 }
             }
+        }
+        timer.tolerance = 0.5
+        streamHealthTimer = timer
+    }
+
+    private func stopStreamHealthMonitoring() {
+        streamHealthTimer?.invalidate()
+        streamHealthTimer = nil
+    }
+
+    private func setIfChanged<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<WebRTCManager, T>, to value: T) {
+        if self[keyPath: keyPath] != value {
+            self[keyPath: keyPath] = value
         }
     }
 
@@ -1086,93 +1159,49 @@ class WebRTCManager: NSObject {
         )
     }
 
-    private func resetVideoStats() {
-        videoRTPTracker.reset()
-        inboundVideoKbps = nil
-        inboundVideoPlayoutDelayMs = nil
-        inboundVideoJitterMs = nil
-        inboundVideoDecodeMs = nil
-        inboundVideoPacketsLost = nil
-        iceCurrentRoundTripTimeMs = nil
+    private func applyVideoStats(_ stats: InboundRTPStats?) {
+        if stats == nil { videoRTPTracker.reset() }
+        setIfChanged(\.inboundVideoKbps, to: stats?.kbps)
+        setIfChanged(\.inboundVideoPlayoutDelayMs, to: stats?.playoutDelayMs)
+        setIfChanged(\.inboundVideoJitterMs, to: stats?.jitterMs)
+        setIfChanged(\.inboundVideoDecodeMs, to: stats?.decodeMs)
+        setIfChanged(\.inboundVideoPacketsLost, to: stats?.packetsLost)
+        setIfChanged(\.iceCurrentRoundTripTimeMs, to: stats?.roundTripTimeMs)
+        setIfChanged(\.latency, to: stats?.roundTripTimeMs ?? 0)
     }
 
-    private func resetAudioStats() {
-        audioRTPTracker.reset()
-        inboundAudioKbps = nil
-        inboundAudioPlayoutDelayMs = nil
-        inboundAudioJitterMs = nil
-        inboundAudioPacketsLost = nil
-        audioIceCurrentRoundTripTimeMs = nil
+    private func applyAudioStats(_ stats: InboundRTPStats?) {
+        if stats == nil { audioRTPTracker.reset() }
+        setIfChanged(\.inboundAudioKbps, to: stats?.kbps)
+        setIfChanged(\.inboundAudioPlayoutDelayMs, to: stats?.playoutDelayMs)
+        setIfChanged(\.inboundAudioJitterMs, to: stats?.jitterMs)
+        setIfChanged(\.inboundAudioPacketsLost, to: stats?.packetsLost)
+        setIfChanged(\.audioIceCurrentRoundTripTimeMs, to: stats?.roundTripTimeMs)
     }
 
     private func measureStreamStats() async {
-        guard let peerConnection else {
-            resetVideoStats()
-            resetAudioStats()
+        guard statsPollingEnabled, let peerConnection else {
+            applyVideoStats(nil)
+            applyAudioStats(nil)
             return
-        }
-
-        if preferLowLatencyPlayout {
-            let now = Date().timeIntervalSince1970
-            if lastPlayoutHintApplyTime == nil || (now - (lastPlayoutHintApplyTime ?? 0)) > 2.0 {
-                applyPlayoutDelayHintIfPossible()
-                lastPlayoutHintApplyTime = now
-            }
         }
 
         let videoReport = await peerConnection.statistics()
-        if let stats = parseInboundRTPStats(from: videoReport, mediaKind: "video", now: Date().timeIntervalSince1970, tracker: &videoRTPTracker) {
-            inboundVideoKbps = stats.kbps
-            inboundVideoPlayoutDelayMs = stats.playoutDelayMs
-            inboundVideoJitterMs = stats.jitterMs
-            inboundVideoDecodeMs = stats.decodeMs
-            inboundVideoPacketsLost = stats.packetsLost
-            iceCurrentRoundTripTimeMs = stats.roundTripTimeMs
-        } else {
-            resetVideoStats()
-            return
-        }
+        let videoStats = parseInboundRTPStats(from: videoReport, mediaKind: "video", now: CACurrentMediaTime(), tracker: &videoRTPTracker)
+        applyVideoStats(videoStats)
+        guard videoStats != nil else { return }
 
         guard let audioPeerConnection else {
-            resetAudioStats()
+            applyAudioStats(nil)
             return
         }
 
         let audioReport = await audioPeerConnection.statistics()
-        if let stats = parseInboundRTPStats(from: audioReport, mediaKind: "audio", now: Date().timeIntervalSince1970, tracker: &audioRTPTracker) {
-            inboundAudioKbps = stats.kbps
-            inboundAudioPlayoutDelayMs = stats.playoutDelayMs
-            inboundAudioJitterMs = stats.jitterMs
-            inboundAudioPacketsLost = stats.packetsLost
-            audioIceCurrentRoundTripTimeMs = stats.roundTripTimeMs
-        } else {
-            resetAudioStats()
-        }
+        let audioStats = parseInboundRTPStats(from: audioReport, mediaKind: "audio", now: CACurrentMediaTime(), tracker: &audioRTPTracker)
+        applyAudioStats(audioStats)
     }
-    
-    private func measureLatency() async {
-        latencyMeasurementStart = Date()
-        
-        // Send ping message through data channel
-        let pingMessage: [String: Any] = ["type": "ping", "timestamp": Date().timeIntervalSince1970]
-        
-        guard let data = try? JSONSerialization.data(withJSONObject: pingMessage) else {
-            return
-        }
-        
-        let buffer = RTCDataBuffer(data: data, isBinary: true)
-        dataChannel?.sendData(buffer)
-    }
-    
+
     func sendInputEvent(_ event: InputEvent) {
-        guard let data = try? JSONEncoder().encode(event),
-              let dataChannel = dataChannel,
-              dataChannel.readyState == .open else {
-            return
-        }
-        
-        let buffer = RTCDataBuffer(data: data, isBinary: true)
-        dataChannel.sendData(buffer)
     }
     
     func disconnect(endingSession: Bool = false) {
@@ -1182,17 +1211,17 @@ class WebRTCManager: NSObject {
         if endingSession {
             audioDeviceChangeDebounceTask?.cancel()
             audioDeviceChangeDebounceTask = nil
+            stopAudioDeviceChangeMonitoring()
+            statsPollingEnabled = false
+            streamHealthState.withLock { $0.statsPollingEnabled = false }
             lastConnectedDevice = nil
             audioSettings = ConnectionAudioSettings(defaults: audioDefaults)
         }
         signalingLost = false
         streamGeneration = UUID()
         updatingAudio = false
-        connectionTimer?.invalidate()
-        connectionTimer = nil
-
-        streamHealthTimer?.invalidate()
-        streamHealthTimer = nil
+        stopLatencyMonitoring()
+        stopStreamHealthMonitoring()
 
         janusKeepAliveTimer?.invalidate()
         janusKeepAliveTimer = nil
@@ -1209,9 +1238,15 @@ class WebRTCManager: NSObject {
         webSocketTask = nil
         signalingSession?.invalidateAndCancel()
         signalingSession = nil
-        
-        dataChannel?.close()
-        dataChannel = nil
+
+        if let videoTrack {
+            videoTrack.remove(self)
+            if isVideoViewAttached, let videoView {
+                videoTrack.remove(videoView)
+            }
+        }
+        videoTrack = nil
+        isVideoViewAttached = false
         
         peerConnection?.close()
         peerConnection = nil
@@ -1219,20 +1254,19 @@ class WebRTCManager: NSObject {
         clearAudioPeer()
         
         videoView = nil
-        isConnected = false
-        isConnecting = false
-        hasEverConnectedToStream = false
-        isStreamStalled = false
-        lastDisconnectReason = nil
-        lastVideoFrameAgeSeconds = nil
-        connectFailureMessage = nil
+        setIfChanged(\.isConnected, to: false)
+        setIfChanged(\.isConnecting, to: false)
+        setIfChanged(\.hasEverConnectedToStream, to: false)
+        setIfChanged(\.isStreamStalled, to: false)
+        setIfChanged(\.lastDisconnectReason, to: nil)
+        setIfChanged(\.lastVideoFrameAgeSeconds, to: nil)
+        setIfChanged(\.connectFailureMessage, to: nil)
         connectedIceTime = nil
-        latency = 0
-        videoSize = nil
+        setIfChanged(\.videoSize, to: nil)
         setFrameCaptureEnabled(false)
-        inboundFps = nil
-        resetVideoStats()
-        resetAudioStats()
+        setIfChanged(\.inboundFps, to: nil)
+        applyVideoStats(nil)
+        applyAudioStats(nil)
         streamHealthState.withLock { $0.reset() }
     }
 
@@ -1268,29 +1302,13 @@ class WebRTCManager: NSObject {
 
 // MARK: - RTCPeerConnectionDelegate
 extension WebRTCManager: RTCPeerConnectionDelegate {
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {
-        Task { @MainActor in
-            print("Signaling state changed: \(stateChanged)")
-        }
-    }
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
 
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
-        Task { @MainActor in
-            print("Media stream added")
-        }
-    }
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
 
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
-        Task { @MainActor in
-            print("Media stream removed")
-        }
-    }
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
 
-    nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
-        Task { @MainActor in
-            print("Should negotiate")
-        }
-    }
+    nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCIceConnectionState) {
         let pcID = ObjectIdentifier(peerConnection)
@@ -1298,36 +1316,37 @@ extension WebRTCManager: RTCPeerConnectionDelegate {
             // Drive UI connection state from the video peer connection only.
             // Audio may connect/disconnect independently when split into a separate PeerConnection.
             guard let videoPC = self.peerConnection, pcID == ObjectIdentifier(videoPC) else {
-                print("(audio) ICE connection state changed: \(stateChanged)")
                 return
             }
 
-            self.isConnected = (stateChanged == .connected || stateChanged == .completed)
-            if self.isConnected {
-                self.isConnecting = false
-                self.hasEverConnectedToStream = true
+            let connected = (stateChanged == .connected || stateChanged == .completed)
+            self.setIfChanged(\.isConnected, to: connected)
+            if connected {
+                self.setIfChanged(\.isConnecting, to: false)
+                self.setIfChanged(\.hasEverConnectedToStream, to: true)
                 self.connectedIceTime = CACurrentMediaTime()
-                self.lastDisconnectReason = nil
-            } else {
-                if stateChanged == .disconnected {
-                    self.lastDisconnectReason = "Video connection lost"
-                    self.isConnecting = false
-                } else if stateChanged == .failed {
-                    self.lastDisconnectReason = "Video connection failed"
-                    self.isConnecting = false
-                } else if stateChanged == .closed {
-                    self.lastDisconnectReason = "Video connection closed"
-                    self.isConnecting = false
+                self.setIfChanged(\.lastDisconnectReason, to: nil)
+                if !self.isVideoRenderingPaused {
+                    self.startStreamHealthMonitoring()
+                }
+            } else if stateChanged == .disconnected || stateChanged == .failed || stateChanged == .closed {
+                self.stopStreamHealthMonitoring()
+                self.setIfChanged(\.isStreamStalled, to: false)
+                self.setIfChanged(\.lastVideoFrameAgeSeconds, to: nil)
+                self.setIfChanged(\.isConnecting, to: false)
+                switch stateChanged {
+                case .disconnected: self.setIfChanged(\.lastDisconnectReason, to: "Video connection lost")
+                case .failed: self.setIfChanged(\.lastDisconnectReason, to: "Video connection failed")
+                case .closed: self.setIfChanged(\.lastDisconnectReason, to: "Video connection closed")
+                default: break
                 }
             }
-            print("ICE connection state changed: \(stateChanged)")
         }
     }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCIceGatheringState) {
         let pcID = ObjectIdentifier(peerConnection)
         Task { @MainActor in
-            print("ICE gathering state changed: \(stateChanged)")
             guard stateChanged == .complete, let handleId = self.janusHandleID(forPeerConnectionID: pcID) else { return }
             try? await self.sendJanusTrickleCompleted(handleId: handleId)
         }
@@ -1348,17 +1367,9 @@ extension WebRTCManager: RTCPeerConnectionDelegate {
         }
     }
 
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {
-        Task { @MainActor in
-            print("ICE candidates removed")
-        }
-    }
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
 
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
-        Task { @MainActor in
-            print("Data channel opened")
-        }
-    }
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams: [RTCMediaStream]) {
         let pcID = ObjectIdentifier(peerConnection)
@@ -1369,55 +1380,19 @@ extension WebRTCManager: RTCPeerConnectionDelegate {
                let track = trackBox.value as? RTCAudioTrack {
                 track.isEnabled = self.audioEnabled
                 track.source.volume = self.playbackVolume
+                self.applyPlayoutDelayHintIfPossible()
                 return
             }
             guard let videoPC = self.peerConnection, pcID == ObjectIdentifier(videoPC) else { return }
             self.applyPlayoutDelayHintIfPossible()
             guard let track = trackBox.value as? RTCVideoTrack else { return }
             self.videoTrack = track
-            if let videoView = self.videoView {
-                track.add(videoView)
-            }
+            self.isVideoViewAttached = false
+            self.updateVideoViewAttachment()
             track.add(self)
         }
     }
 }
-
-// MARK: - RTCDataChannelDelegate
-extension WebRTCManager: RTCDataChannelDelegate {
-    nonisolated func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        let readyState = dataChannel.readyState
-        Task { @MainActor in
-            print("Data channel state changed: \(readyState)")
-        }
-    }
-
-    nonisolated func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        guard buffer.isBinary,
-              let message = try? JSONDecoder().decode(InputMessage.self, from: buffer.data) else {
-            return
-        }
-
-        Task { @MainActor in
-            await self.handleDataChannelMessage(message)
-        }
-    }
-    
-    private func handleDataChannelMessage(_ message: InputMessage) async {
-        switch message.type {
-        case "pong":
-            if let startTime = latencyMeasurementStart {
-                latency = Int(Date().timeIntervalSince(startTime) * 1000)
-                latencyMeasurementStart = nil
-            }
-        case "video-frame":
-            // Handle video frame metadata if needed
-            break
-        default:
-            break
-        }
-    }
- }
 
 // MARK: - RTCVideoRenderer
 extension WebRTCManager: RTCVideoRenderer {
@@ -1425,10 +1400,22 @@ extension WebRTCManager: RTCVideoRenderer {
         guard let frame else { return }
 
         let now = CACurrentMediaTime()
-        let minInterval: CFTimeInterval = 1.0 / 12.0
+        let minInterval: CFTimeInterval = 0.5
 
-        let (fpsToPublish, shouldCapture): (Double?, Bool) = streamHealthState.withLock { state in
+        let fpsToPublish: Double? = streamHealthState.withLock { state in
             state.lastVideoFrameTime = now
+
+            if state.isFrameCaptureEnabled,
+               now - state.lastFrameCaptureTime >= minInterval,
+               let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
+                state.lastFrameCaptureTime = now
+                state.currentFrameBox = SendableBox(value: cvBuffer.pixelBuffer)
+                state.ocrFrameSequence &+= 1
+            }
+
+            guard state.statsPollingEnabled, !state.isVideoRenderingPaused else {
+                return nil
+            }
 
             if state.fpsWindowStartTime == 0 {
                 state.fpsWindowStartTime = now
@@ -1437,47 +1424,31 @@ extension WebRTCManager: RTCVideoRenderer {
 
             state.fpsFrameCount += 1
 
-            let fps: Double?
-            if now - state.lastFpsPublishTime >= 0.5 {
-                let dt = now - state.fpsWindowStartTime
-                // Both the title and the statistics panel display whole frames per second.
-                fps = dt > 0 ? (Double(state.fpsFrameCount) / dt).rounded() : nil
-                state.fpsWindowStartTime = now
-                state.fpsFrameCount = 0
-                state.lastFpsPublishTime = now
-            } else {
-                fps = nil
-            }
+            guard now - state.lastFpsPublishTime >= 0.5 else { return nil }
+            let dt = now - state.fpsWindowStartTime
+            // Both the title and the statistics panel display whole frames per second.
+            let fps = dt > 0 ? (Double(state.fpsFrameCount) / dt).rounded() : nil
+            state.fpsWindowStartTime = now
+            state.fpsFrameCount = 0
+            state.lastFpsPublishTime = now
 
-            let capture: Bool
-            if state.isFrameCaptureEnabled, now - state.lastFrameCaptureTime >= minInterval {
-                state.lastFrameCaptureTime = now
-                capture = true
-            } else {
-                capture = false
-            }
-
-            return (fps, capture)
+            guard let fps, fps != state.lastPublishedFps else { return nil }
+            state.lastPublishedFps = fps
+            return fps
         }
 
         if let fpsToPublish {
             Task { @MainActor in
-                if self.inboundFps != fpsToPublish { self.inboundFps = fpsToPublish }
+                guard self.statsPollingEnabled, !self.isVideoRenderingPaused else { return }
+                self.setIfChanged(\.inboundFps, to: fpsToPublish)
             }
-        }
-
-        guard shouldCapture, let cvBuffer = frame.buffer as? RTCCVPixelBuffer else { return }
-        let box = SendableBox(value: cvBuffer.pixelBuffer)
-        Task { @MainActor in
-            guard self.streamHealthState.withLock({ $0.isFrameCaptureEnabled }) else { return }
-            self.currentFrame = box.value
         }
     }
 
     nonisolated func setSize(_ size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         Task { @MainActor in
-            self.videoSize = size
+            self.setIfChanged(\.videoSize, to: size)
         }
     }
 }
@@ -1521,8 +1492,13 @@ final class WebRTCManager: NSObject {
     var lastVideoFrameAgeSeconds: Int?
     var latency: Int = 0
     var currentFrame: CVPixelBuffer?
+    var ocrFrameSequence: UInt64 { 0 }
     var audioEnabled = false
     var micEnabled = false
+
+    func setStatsPollingEnabled(_ enabled: Bool) {}
+
+    func setVideoRenderingPaused(_ paused: Bool) {}
     
     func connect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async throws {
         isConnected = false

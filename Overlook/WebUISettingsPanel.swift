@@ -945,11 +945,14 @@ struct WebUISettingsPanel: View {
         do {
             try await client.setStreamerParams(params)
             try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, client === kvmDeviceManager.glkvmClient else { return true }
             let st = try? await client.getStreamerState()
+            guard !Task.isCancelled, client === kvmDeviceManager.glkvmClient else { return true }
             streamerState = st
             syncStreamerDraft(from: st)
             return true
         } catch {
+            guard !Task.isCancelled, client === kvmDeviceManager.glkvmClient else { return false }
             recordError("\(errorPrefix): \(error)")
             return false
         }

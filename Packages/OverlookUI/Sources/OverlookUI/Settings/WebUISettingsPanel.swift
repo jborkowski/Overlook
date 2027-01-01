@@ -52,7 +52,12 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .connections: "device devices network saved add scan rename name address host port password forget startup automatically launch connect disconnect"
         case .keyboard: "capture exclusive control release escape accessibility paste layout keymap input frame border outline color colour opacity transparency"
         case .shortcuts: "copy clipboard paste record hotkey command insert delete keyboard actions"
-        case .mouse: "control pointer mode absolute relative polling sensitivity scroll rate direction jiggle"
+        case .mouse:
+            #if os(macOS)
+            "control pointer mode absolute relative polling sensitivity natural scrolling rate direction jiggle"
+            #else
+            "control pointer mode absolute relative polling sensitivity scroll rate direction jiggle"
+            #endif
         case .video: "screen display quality latency fps bitrate frame rate gop resolution orientation cursor edid hdmi streamer delay power low power thermal"
         case .audio: "sound speaker microphone mic input output playback reconnect"
         case .appearance: "theme light dark system color mode"
@@ -368,7 +373,7 @@ struct WebUISettingsPanel: View {
                 case .connections: connectionsPage
                 case .keyboard: keyboardPage
                 case .shortcuts: shortcutsPage
-                case .mouse: remoteControls { mousePage }
+                case .mouse: mousePage
                 case .video: remoteControls { videoPage }
                 case .audio: audioPage
                 case .appearance: appearancePage

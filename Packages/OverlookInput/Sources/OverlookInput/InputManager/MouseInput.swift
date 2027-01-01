@@ -162,6 +162,17 @@ extension InputManager {
     }
 
     #if os(macOS)
+    public func handleMacMouseScroll(deltaX: CGFloat, deltaY: CGFloat, isDirectionInvertedFromDevice: Bool,
+                                     timestamp: TimeInterval = CACurrentMediaTime()) {
+        guard isMouseCaptureEnabled else { return }
+        // AppKit already applies the system preference to both axes. Flip only if an override disagrees.
+        let invert = naturalScrollingOverride.map { $0 != isDirectionInvertedFromDevice } ?? false
+        sendMouseScrollEvent(MouseScrollEvent(deltaX: invert ? -deltaX : deltaX,
+                                              deltaY: invert ? -deltaY : deltaY, timestamp: timestamp))
+    }
+    #endif
+
+    #if os(macOS)
     private func handleMouseEvent(_ event: NSEvent) {
         guard isMouseCaptureEnabled else { return }
 
@@ -184,12 +195,9 @@ extension InputManager {
             sendMouseMoveEvent(mouseEvent)
 
         case .scrollWheel:
-            let scrollEvent = MouseScrollEvent(
-                deltaX: event.scrollingDeltaX,
-                deltaY: event.scrollingDeltaY,
-                timestamp: event.timestamp
-            )
-            sendMouseScrollEvent(scrollEvent)
+            handleMacMouseScroll(deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
+                                 isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice,
+                                 timestamp: event.timestamp)
 
         default:
             break

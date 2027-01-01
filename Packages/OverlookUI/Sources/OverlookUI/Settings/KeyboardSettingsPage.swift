@@ -142,6 +142,23 @@ extension WebUISettingsPanel {
     }
 
     @ViewBuilder var mousePage: some View {
+        #if os(macOS)
+        @Bindable var inputManager = inputManager
+        Section {
+            Toggle("Natural scrolling", isOn: $inputManager.usesNaturalScrolling)
+            if inputManager.naturalScrollingOverride != nil {
+                Button("Use System Setting") { inputManager.naturalScrollingOverride = nil }
+            }
+        } header: {
+            Text("From This Mac")
+        } footer: {
+            sectionFooter("By default, Overlook follows macOS. Changing Natural scrolling here affects only input sent from this Mac, not the KVM’s scrolling settings.")
+        }
+        #endif
+        remoteControls { deviceMouseSettings }
+    }
+
+    @ViewBuilder private var deviceMouseSettings: some View {
         Section {
             Toggle("Mouse control", isOn: configBinding(
                 get: { $0.mouseControl }, set: { $0.mouseControl = $1 }, defaultValue: true

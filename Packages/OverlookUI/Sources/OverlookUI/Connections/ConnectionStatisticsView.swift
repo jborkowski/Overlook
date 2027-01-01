@@ -26,6 +26,9 @@ struct ConnectionStatisticsView: View {
                         let reading = webRTCManager.inboundVideoDecoder.flatMap { $0.isEmpty ? nil : "\(codec) · \($0)" } ?? codec
                         statistic("Codec", reading)
                     }
+                    if let path = (webRTCManager.videoView as? MetalVideoView)?.renderPath {
+                        statistic("Metal input", path)
+                    }
                     metric("Video bitrate", webRTCManager.inboundVideoKbps, "kbps")
                     metric("Playout delay", webRTCManager.inboundVideoPlayoutDelayMs)
                     metric("Jitter", webRTCManager.inboundVideoJitterMs)

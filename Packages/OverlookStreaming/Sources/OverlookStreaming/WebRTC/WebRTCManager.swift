@@ -83,7 +83,7 @@ public final class WebRTCManager: NSObject, InputTransport {
     @ObservationIgnored var peerConnection: RTCPeerConnection?
     @ObservationIgnored var audioPeerConnection: RTCPeerConnection?
     @ObservationIgnored var videoTrack: RTCVideoTrack?
-    @ObservationIgnored var isVideoViewAttached = false
+    @ObservationIgnored var isVideoRendererAttached = false
     @ObservationIgnored var isVideoRenderingPaused = false
     @ObservationIgnored var statsPollingEnabled = false
     @ObservationIgnored var statsPollInterval: TimeInterval = 2.0
@@ -346,18 +346,8 @@ public final class WebRTCManager: NSObject, InputTransport {
         signalingSession?.invalidateAndCancel()
         signalingSession = nil
 
-#if os(iOS)
-        detachIOSVideoRenderers()
-#elseif os(macOS)
-        if let videoTrack {
-            videoTrack.remove(self)
-            if isVideoViewAttached, let videoView {
-                videoTrack.remove(videoView)
-            }
-        }
-#endif
+        detachVideoRenderer()
         videoTrack = nil
-        isVideoViewAttached = false
 
         peerConnection?.close()
         peerConnection = nil
@@ -382,9 +372,6 @@ public final class WebRTCManager: NSObject, InputTransport {
         applyAudioStats(nil)
         streamHealthState.withLock { state in
             state.reset()
-#if os(iOS)
-            state.isVideoRenderingPaused = isVideoRenderingPaused
-#endif
         }
     }
 }
@@ -473,15 +460,7 @@ extension WebRTCManager: RTCPeerConnectionDelegate {
             }
             guard let videoPC = self.peerConnection, pcID == ObjectIdentifier(videoPC) else { return }
             guard let track = trackBox.value as? RTCVideoTrack else { return }
-#if os(iOS)
-            self.detachIOSVideoRenderers()
-#endif
-            self.videoTrack = track
-            self.isVideoViewAttached = false
-            self.updateVideoViewAttachment()
-#if os(macOS)
-            track.add(self)
-#endif
+            self.setVideoTrack(track)
         }
     }
 }

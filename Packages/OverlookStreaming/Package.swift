@@ -39,6 +39,13 @@ let package = Package(
                 .copy("Video/VideoShaders.metal"),
             ]
         ),
+        .executableTarget(
+            name: "MetalVideoBenchmark",
+            dependencies: [
+                "OverlookStreaming",
+                .product(name: "WebRTC", package: "WebRTC"),
+            ]
+        ),
         .testTarget(
             name: "OverlookStreamingTests",
             dependencies: [

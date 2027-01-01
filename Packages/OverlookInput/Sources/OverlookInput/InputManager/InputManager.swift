@@ -38,6 +38,24 @@ public final class InputManager {
     public var releaseKey = KeyboardRelease.selected(in: .standard) {
         didSet { UserDefaults.standard.set(releaseKey.rawValue, forKey: KeyboardRelease.preferenceKey) }
     }
+    private static let naturalScrollingPreferenceKey = "overlook.naturalScrolling"
+    @ObservationIgnored private let scrollingDefaults: UserDefaults
+    public var naturalScrollingOverride: Bool? {
+        didSet {
+            if let naturalScrollingOverride {
+                scrollingDefaults.set(naturalScrollingOverride, forKey: Self.naturalScrollingPreferenceKey)
+            } else {
+                scrollingDefaults.removeObject(forKey: Self.naturalScrollingPreferenceKey)
+            }
+        }
+    }
+    public var usesNaturalScrolling: Bool {
+        get {
+            // Used only to display the system-controlled state; scroll events carry their actual direction.
+            naturalScrollingOverride ?? (UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true)
+        }
+        set { naturalScrollingOverride = newValue }
+    }
     public var hasExclusiveControl: Bool { exclusiveKeyboard != nil }
     @ObservationIgnored var pendingCommandKeyCode: UInt16?
     @ObservationIgnored var activeCommandKeyCode: UInt16?
@@ -142,7 +160,11 @@ public final class InputManager {
     public internal(set) var isGLKVMAbsoluteMouseMode = true
     public private(set) var isStreamRequested = true
 
-    public init() {
+    public init(scrollingDefaults: UserDefaults = .standard) {
+        #if os(macOS)
+        self.scrollingDefaults = scrollingDefaults
+        naturalScrollingOverride = scrollingDefaults.object(forKey: Self.naturalScrollingPreferenceKey) as? Bool
+        #endif
         // Key and button releases that happen while another window or app is focused never
         // reach Overlook, so release everything still held on the remote when focus leaves.
         #if os(macOS)

@@ -56,7 +56,7 @@ Both text-transfer shortcuts are configurable per KVM under **Settings → Short
 
 ## Viewer and display
 
-- **Settings → Connections → Stream details** shows frame rate, resolution, latency, bitrate, jitter, decoding, packet loss and round-trip measurements. Click anywhere on the **Stream details** row.
+- **Settings → Connections → Stream details** shows frame rate, resolution, latency, bitrate, jitter, decoding, packet loss and round-trip measurements. **Metal input** shows whether the GPU reads the decoded frame directly (**Zero-copy**) or needs a texture copy (**Upload**).
 - **Clean View** hides the title bar and toolbar for sharing a window. With keyboard control released, press **⌃⌘C** or use **View → Clean View** to restore the controls. Video and the connection continue during the switch.
 - **View Only** pauses remote keyboard, mouse and typed-paste input. You can still select text with OCR or drag the video to move the window. Toggle it from the toolbar or with **⇧⌘M** while shortcuts are local. A new device starts in Control mode.
 - **Fit** resizes the window to the guest video within the available screen space. **Window → Window Size** offers **0.25×** to **2×**. At **1×**, one video pixel maps to one display pixel. Local window resizing preserves the remote resolution.
@@ -65,6 +65,8 @@ Both text-transfer shortcuts are configurable per KVM under **Settings → Short
 Open **Settings → Video → Choose Profile…** to change the display the remote computer detects. Search for a resolution, refresh rate or manufacturer. The chooser marks the active profile. Select a preset and choose **Apply Profile** when ready. Custom EDID accepts hexadecimal data and validates each block. Overlook reads the result back from the KVM. Applying can briefly interrupt video.
 
 Video settings include Low latency and Smart processing and quality presets from Low to Maximum. Custom exposes the streamer parameters. Other settings cover mouse tracking, scrolling, appearance and KVM hardware. Use the sidebar search to find a control. **Reset Input and Video…** restarts KVM services after confirmation. The viewer’s **Power** button controls the remote PC.
+
+On Mac, **Settings → Mouse → Natural scrolling** controls both scroll axes in the remote viewer. By default, Overlook follows macOS. Turn the toggle on to move content with your fingers or off for traditional wheel direction. The choice applies to every connection on this Mac. Choose **Use System Setting** to follow macOS again. The KVM’s **Reverse scrolling** setting is separate.
 
 ## Audio
 

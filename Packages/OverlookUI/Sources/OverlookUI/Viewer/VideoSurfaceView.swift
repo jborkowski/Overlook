@@ -134,9 +134,10 @@ struct VideoSurfaceView: View {
                                 videoSize: currentVideoSize()
                             )
                         },
-                        onScrollWheel: { deltaX, deltaY in
+                        onScrollWheel: { event in
                             guard !isOCRModeEnabled, !isViewOnly else { return }
-                            inputManager.handleVideoMouseScroll(deltaX: deltaX, deltaY: deltaY)
+                            inputManager.handleMacMouseScroll(deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
+                                                              isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice)
                         }
                     )
                         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -474,7 +475,7 @@ struct VideoViewRepresentable: NSViewRepresentable {
     let isMouseMoveEnabled: Bool
     let onMouseMove: (CGPoint, CGSize) -> Void
     let onMouseButton: (MouseButton, Bool, CGPoint) -> Void
-    let onScrollWheel: (CGFloat, CGFloat) -> Void
+    let onScrollWheel: (NSEvent) -> Void
 
     func makeNSView(context: Context) -> TrackingContainerView {
         let container = TrackingContainerView()
@@ -507,7 +508,7 @@ final class TrackingContainerView: NSView {
     }
     var onMouseMove: ((CGPoint, CGSize) -> Void)?
     var onMouseButton: ((MouseButton, Bool, CGPoint) -> Void)?
-    var onScrollWheel: ((CGFloat, CGFloat) -> Void)?
+    var onScrollWheel: ((NSEvent) -> Void)?
 
     private var trackingAreaRef: NSTrackingArea?
 
@@ -639,7 +640,7 @@ final class TrackingContainerView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         super.scrollWheel(with: event)
-        onScrollWheel?(event.scrollingDeltaX, event.scrollingDeltaY)
+        onScrollWheel?(event)
     }
 
     /// Clean view makes the window non-movable, so that drags go to the remote. In view-only

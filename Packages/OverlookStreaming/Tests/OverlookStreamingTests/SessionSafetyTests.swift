@@ -4,6 +4,10 @@ import OverlookDevice
 import OverlookInput
 @testable import OverlookStreaming
 #if canImport(WebRTC)
+#if os(macOS)
+import AppKit
+#endif
+import Synchronization
 import WebRTC
 #endif
 
@@ -231,6 +235,53 @@ struct SessionSafetyTests {
     }
 
 #if canImport(WebRTC)
+    #if os(macOS)
+    private final class VideoProbe: NSView, RTCVideoRenderer {
+        nonisolated let frames = Mutex(0)
+        nonisolated func renderFrame(_ frame: RTCVideoFrame?) {
+            if frame != nil { frames.withLock { $0 += 1 } }
+        }
+        nonisolated func setSize(_ size: CGSize) {}
+    }
+
+    @Test
+    @MainActor
+    func videoRenderingPauseResumeOCRAndDisconnect() {
+        RTCInitializeSSL()
+        let factory = RTCPeerConnectionFactory()
+        let source = factory.videoSource()
+        let capturer = RTCVideoCapturer(delegate: source)
+        let track = factory.videoTrack(with: source, trackId: "test")
+        let rtc = WebRTCManager()
+        let view = VideoProbe()
+        rtc.videoView = view
+        rtc.setVideoTrack(track)
+        rtc.setFrameCaptureEnabled(true)
+        var buffer: CVPixelBuffer?
+        #expect(CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess)
+        func send(_ index: Int64, expectedCount: Int) {
+            let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: buffer!), rotation: ._0, timeStampNs: index * 100_000_000)
+            source.capturer(capturer, didCapture: frame)
+            #expect(view.frames.withLock { $0 } == expectedCount)
+        }
+        send(1, expectedCount: 1)
+        #expect(rtc.currentFrame != nil)
+        rtc.setVideoRenderingPaused(true)
+        send(2, expectedCount: 1)
+        rtc.setVideoRenderingPaused(false)
+        send(3, expectedCount: 2)
+        rtc.disconnect()
+        #expect(rtc.currentFrame == nil)
+
+        let headless = WebRTCManager()
+        headless.setVideoTrack(track)
+        headless.setFrameCaptureEnabled(true)
+        send(4, expectedCount: 2)
+        #expect(headless.currentFrame != nil)
+        headless.disconnect()
+    }
+    #endif
+
     /// Use the real connection path but stop before opening a signaling socket.
     @Test
     @MainActor

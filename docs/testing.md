@@ -17,7 +17,7 @@ For iPad, replace `generic/platform=macOS` with `generic/platform=iOS` (device) 
 
 ## Run the Swift package tests
 
-Run all 19 test suites across the four test packages with `just`:
+Run all 20 test suites across the four test packages with `just`:
 
 ```bash
 just test
@@ -36,8 +36,8 @@ swift test --package-path Packages/OverlookStreaming
 | --- | --- | --- |
 | `OverlookFoundation` | 4 | Capture frame color and opacity, display profiles, power profiles, session recovery decisions |
 | `OverlookDevice` | 9 | App Intents / `overlook://` URL routing, ATX state and requests, device selection, hardware and system config saves, 2FA sign-in, TLS pinning, virtual-drive transfers |
-| `OverlookInput` | 4 | Exclusive keyboard capture and clipboard routing, keyboard/paste mapping, remote login password typing, software keyboard input |
-| `OverlookStreaming` | 2 | WebRTC-linked session safety and GPU `MetalVideoView` shader compilation, color conversion, crop, rotation, and `RTCI420Buffer` upload deduplication |
+| `OverlookInput` | 5 | Exclusive keyboard capture and clipboard routing, keyboard/paste mapping, natural scrolling overrides, remote login password typing, software keyboard input |
+| `OverlookStreaming` | 2 | WebRTC-linked session safety (including pause, resume, OCR capture and disconnect) and GPU `MetalVideoView` shader compilation, color conversion, crop, rotation, frame reuse and in-flight texture lifetimes |
 
 Device tests use isolated preferences and a fake credential store. The session suite exercises the real settings getter and connection path with an invalid signaling URL so no socket opens and no microphone or KVM is needed. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
 
@@ -53,6 +53,23 @@ To verify the iPad software-keyboard tests compile for iOS Simulator:
 )
 ```
 
+## CPU optimization plan
+
+1. **Reproduce the load.** Compare Release builds on the same Mac, power mode, display, window size, KVM, network and remote workload. Record resolution, frame rate, codec, decoder (if reported) and Metal input in **Settings → Connections → Stream details**, then close Settings. Keep audio and OCR off initially. A single Activity Monitor reading cannot separate decode, rendering and network costs.
+2. **Measure steady state.** Warm up for 30 seconds. Run `just profile-energy` three times each for a static desktop and repeatable moving content. Discard the first `top` sample of each run and compare median CPU, idle wakeups and memory. Repeat with the viewer minimized for over 35 seconds to check background suspension. Test scrolling, audio, Stream details and OCR separately to isolate their costs.
+3. **Attribute the largest cost.** Record the busiest interval with Instruments Time Profiler. If WebRTC decode dominates, check the negotiated decoder and VideoToolbox use before changing codec preferences. If texture uploads dominate, identify which source supplies non-IOSurface or I420 frames. If window updates dominate, compare incoming frame rate with drawable submissions in Metal System Trace and check for redundant redraws. For OCR-only spikes, measure Vision requests separately from streaming.
+4. **Accept a change** only if the drop exceeds run-to-run variation at the same delivered frame rate and quality, without worse input latency, packet loss, wakeups or energy use. Check resize, colors, pause/resume and reconnect. Increasing GPU utilization alone is not a goal.
+
+### Isolate renderer CPU time
+
+Run the Release benchmark against `OverlookStreaming`:
+
+```bash
+swift run --package-path Packages/OverlookStreaming -c release MetalVideoBenchmark
+```
+
+This reports median process CPU microseconds per frame over five 120-frame batches after warm-up, rendering 1920 × 1080 frames offscreen. NV12 redraw reuses the same decoded frame. The fallback cases use buffers without IOSurfaces; both should report zero I420 uploads. The benchmark waits for each command buffer and excludes WebRTC decode, network traffic and window presentation. Use it to compare renderer paths, not to predict Activity Monitor percentages.
+
 ## Check the viewer and energy use on an iPad
 
 Use a signed build on a physical iPad and a test KVM. Use disposable text for password tests.
@@ -66,6 +83,7 @@ Use a signed build on a physical iPad and a test KVM. Use disposable text for pa
 
 ## Check the viewer on a Mac
 
+- In **Settings → Mouse**, try **Natural scrolling** on and off with a wheel and trackpad. Check both axes with macOS set to the opposite direction. Relaunch to check persistence, then choose **Use System Setting**. Verify that View Only and OCR selection still block remote scrolling.
 - Click the video, try ⌘Space in the remote desktop, and press the release shortcut shown in the viewer. Then check that ⌘Space opens the Mac launcher again. Repeat using the built-in keyboard and an external keyboard if available.
 - Copy and paste inside a scratch document on the remote. Use **Clipboard → Type Mac Clipboard on Remote** for Mac text, then **Copy Screen Text to Mac…** to select visible text in the opposite direction. Try the second action in **View Only** as well.
 - Change a connection’s clipboard shortcut or audio choice, quit and reopen Overlook, and check that connection again. To test reconnect, interrupt a disposable session and restore its network. A manual **Disconnect** should stop retries.

@@ -45,35 +45,39 @@ public struct ColorConversionUniforms {
 public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
     private struct RenderState: @unchecked Sendable {
         var pendingFrame: RTCVideoFrame?
-        var videoSize: CGSize = .zero
-        var frameSequence: UInt64 = 0
         var displayScheduled = false
     }
 
-    private struct PlanarTextureSet {
-        var y: MTLTexture
-        var u: MTLTexture
-        var v: MTLTexture
-        var width: Int
-        var height: Int
-        var chromaWidth: Int
-        var chromaHeight: Int
-    }
+    private final class UploadSlot {
+        private var textures: [MTLTexture?] = [nil, nil, nil]
 
-    private final class RetainedFrameResources: @unchecked Sendable {
-        let frame: RTCVideoFrame
-        let textures: [CVMetalTexture]
-
-        init(frame: RTCVideoFrame, textures: [CVMetalTexture]) {
-            self.frame = frame
-            self.textures = textures
+        func copyPlane(_ index: Int, device: MTLDevice, format: MTLPixelFormat,
+                       width: Int, height: Int, bytes: UnsafeRawPointer?, stride: Int) -> MTLTexture? {
+            guard let bytes, width > 0, height > 0 else { return nil }
+            if textures[index]?.width != width || textures[index]?.height != height || textures[index]?.pixelFormat != format {
+                let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: format, width: width, height: height, mipmapped: false
+                )
+                descriptor.usage = .shaderRead
+                descriptor.storageMode = .shared
+                textures[index] = device.makeTexture(descriptor: descriptor)
+            }
+            guard let texture = textures[index] else { return nil }
+            texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                            withBytes: bytes, bytesPerRow: stride)
+            return texture
         }
     }
 
+    private enum Backing {
+        case mapped([CVMetalTexture])
+        case uploaded(UploadSlot)
+    }
+
     private enum PixelSource {
-        case biPlanar(y: MTLTexture, uv: MTLTexture, retained: [CVMetalTexture])
-        case bgra(texture: MTLTexture, retained: [CVMetalTexture])
-        case triPlanar(y: MTLTexture, u: MTLTexture, v: MTLTexture)
+        case biPlanar(y: MTLTexture, uv: MTLTexture, backing: Backing)
+        case bgra(texture: MTLTexture, backing: Backing)
+        case triPlanar(y: MTLTexture, u: MTLTexture, v: MTLTexture, backing: Backing)
     }
 
     nonisolated private let renderState = Mutex(RenderState())
@@ -85,21 +89,28 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
     private var textureCache: CVMetalTextureCache?
 
     private var currentFrame: RTCVideoFrame?
-    private var currentFrameSequence: UInt64 = 0
-    private var uploadedSequence: UInt64 = 0
-
-    private var planarRing: [PlanarTextureSet?] = [nil, nil, nil]
-    private var planarRingIndex = 0
-    private var activePlanarSlotIndex: Int?
+    private var resolvedFrame: ResolvedFrame?
+    private var uploadRing = [UploadSlot(), UploadSlot(), UploadSlot()]
+    private var uploadIndex = 0
 
     private var lastCachedWidth = 0
     private var lastCachedHeight = 0
     private var lastCachedFormat: OSType = 0
-    private var drawsSinceCacheFlush = 0
 
     public private(set) var drawCallCount = 0
     public private(set) var zeroCopyFrameCount = 0
     public private(set) var i420UploadCount = 0
+
+    public var renderPath: String? {
+        switch resolvedFrame?.source {
+        case .biPlanar(_, _, .mapped): "NV12 · Zero-copy"
+        case .biPlanar(_, _, .uploaded): "NV12 · Upload"
+        case .bgra(_, .mapped): "BGRA · Zero-copy"
+        case .bgra(_, .uploaded): "BGRA · Upload"
+        case .triPlanar: "I420 · Upload"
+        case nil: nil
+        }
+    }
 
     public init(
         frame frameRect: CGRect = .zero,
@@ -170,18 +181,13 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         return nil
     }
 
-    nonisolated public func setSize(_ size: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
-        renderState.withLock { state in
-            state.videoSize = size
-        }
-    }
+    // The frame's crop and rotation determine the displayed size.
+    nonisolated public func setSize(_ size: CGSize) {}
 
     nonisolated public func renderFrame(_ frame: RTCVideoFrame?) {
         guard let frame else { return }
         let shouldSchedule = renderState.withLock { state -> Bool in
             state.pendingFrame = frame
-            state.frameSequence &+= 1
             guard !state.displayScheduled else { return false }
             state.displayScheduled = true
             return true
@@ -190,7 +196,11 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.renderState.withLock { $0.displayScheduled = false }
+                let hasPendingFrame = self.renderState.withLock { state in
+                    state.displayScheduled = false
+                    return state.pendingFrame != nil
+                }
+                guard hasPendingFrame else { return }
                 self.requestDisplay()
             }
         }
@@ -199,13 +209,9 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
     public func clear() {
         renderState.withLock { state in
             state.pendingFrame = nil
-            state.videoSize = .zero
-            state.frameSequence &+= 1
         }
         currentFrame = nil
-        currentFrameSequence = 0
-        uploadedSequence = 0
-        activePlanarSlotIndex = nil
+        resolvedFrame = nil
         requestDisplay()
     }
 
@@ -244,16 +250,13 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
             return false
         }
 
-        let snapshot = renderState.withLock { state -> (frame: RTCVideoFrame?, sequence: UInt64) in
-            if let pending = state.pendingFrame {
-                state.pendingFrame = nil
-                return (pending, state.frameSequence)
-            }
-            return (nil, state.frameSequence)
+        let pendingFrame = renderState.withLock { state in
+            defer { state.pendingFrame = nil }
+            return state.pendingFrame
         }
-        if let newFrame = snapshot.frame {
+        if let newFrame = pendingFrame {
             currentFrame = newFrame
-            currentFrameSequence = snapshot.sequence
+            resolvedFrame = nil
         }
 
         guard let frame = currentFrame else {
@@ -264,9 +267,10 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
             return true
         }
 
-        guard let resolved = resolveSourceAndUniforms(for: frame) else {
-            return false
+        if resolvedFrame == nil {
+            resolvedFrame = resolveSourceAndUniforms(for: frame)
         }
+        guard let resolved = resolvedFrame else { return false }
 
         let displaySize = rotatedDisplaySize(width: resolved.cropWidth, height: resolved.cropHeight, rotation: frame.rotation)
         let scale = Self.aspectFitScale(drawableSize: targetSize, videoSize: displaySize)
@@ -291,32 +295,28 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         encoder.setVertexBytes(&quadUniforms, length: MemoryLayout<VideoQuadUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&quadUniforms, length: MemoryLayout<VideoQuadUniforms>.stride, index: 0)
 
-        var retainedCVTextures: [CVMetalTexture] = []
         switch resolved.source {
-        case let .biPlanar(y, uv, retained):
+        case let .biPlanar(y, uv, _):
             var colorUniforms = resolved.colorUniforms
             encoder.setFragmentTexture(y, index: 0)
             encoder.setFragmentTexture(uv, index: 1)
             encoder.setFragmentBytes(&colorUniforms, length: MemoryLayout<ColorConversionUniforms>.stride, index: 1)
-            retainedCVTextures = retained
-        case let .triPlanar(y, u, v):
+        case let .triPlanar(y, u, v, _):
             var colorUniforms = resolved.colorUniforms
             encoder.setFragmentTexture(y, index: 0)
             encoder.setFragmentTexture(u, index: 1)
             encoder.setFragmentTexture(v, index: 2)
             encoder.setFragmentBytes(&colorUniforms, length: MemoryLayout<ColorConversionUniforms>.stride, index: 1)
-        case let .bgra(texture, retained):
+        case let .bgra(texture, _):
             encoder.setFragmentTexture(texture, index: 0)
-            retainedCVTextures = retained
         }
 
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
         drawCallCount += 1
 
-        let retained = RetainedFrameResources(frame: frame, textures: retainedCVTextures)
         commandBuffer.addCompletedHandler { _ in
-            _ = retained
+            withExtendedLifetime(resolved) {}
         }
         return true
     }
@@ -395,13 +395,14 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         )
     }
 
-    private struct ResolvedFrame {
-        var source: PixelSource
-        var colorUniforms: ColorConversionUniforms
-        var cropWidth: Int
-        var cropHeight: Int
-        var uvMin: SIMD2<Float>
-        var uvMax: SIMD2<Float>
+    private struct ResolvedFrame: @unchecked Sendable {
+        let frame: RTCVideoFrame
+        let source: PixelSource
+        let colorUniforms: ColorConversionUniforms
+        let cropWidth: Int
+        let cropHeight: Int
+        let uvMin: SIMD2<Float>
+        let uvMax: SIMD2<Float>
     }
 
     private func resolveSourceAndUniforms(for frame: RTCVideoFrame) -> ResolvedFrame? {
@@ -427,11 +428,13 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
                 forPixelFormat: format, ycbcrMatrix: matrix, width: cropW, height: cropH
             )
 
-            if let zeroCopy = makeZeroCopySource(pixelBuffer: pb, format: format, width: bufW, height: bufH) {
+            if let source = makeZeroCopySource(pixelBuffer: pb, format: format, width: bufW, height: bufH)
+                ?? uploadPixelBuffer(pb, format: format) {
                 let uvMin = SIMD2<Float>(Float(cropX) / Float(bufW), Float(cropY) / Float(bufH))
                 let uvMax = SIMD2<Float>(Float(cropX + cropW) / Float(bufW), Float(cropY + cropH) / Float(bufH))
                 return ResolvedFrame(
-                    source: zeroCopy,
+                    frame: frame,
+                    source: source,
                     colorUniforms: uniforms,
                     cropWidth: cropW,
                     cropHeight: cropH,
@@ -469,17 +472,6 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         fallbackWidth: Int,
         fallbackHeight: Int
     ) -> ResolvedFrame? {
-        if let cachedSource = reusePlanarSlotIfCurrent() {
-            return ResolvedFrame(
-                source: cachedSource,
-                colorUniforms: uniforms,
-                cropWidth: fallbackWidth,
-                cropHeight: fallbackHeight,
-                uvMin: SIMD2<Float>(0, 0),
-                uvMax: SIMD2<Float>(1, 1)
-            )
-        }
-
         let sourceFrame = (frame.buffer is RTCYUVPlanarBuffer) ? frame : frame.newI420()
         guard let planarBuffer = sourceFrame.buffer as? RTCYUVPlanarBuffer,
               let uploadedSource = uploadPlanarBuffer(planarBuffer) else {
@@ -490,6 +482,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         guard width > 0, height > 0 else { return nil }
 
         return ResolvedFrame(
+            frame: frame,
             source: uploadedSource,
             colorUniforms: uniforms,
             cropWidth: width,
@@ -505,7 +498,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         width: Int,
         height: Int
     ) -> PixelSource? {
-        guard let cache = textureCache else { return nil }
+        guard let cache = textureCache, CVPixelBufferGetIOSurface(pixelBuffer) != nil else { return nil }
 
         flushTextureCacheIfNeeded(width: width, height: height, format: format, cache: cache)
 
@@ -522,7 +515,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
                 return nil
             }
             zeroCopyFrameCount += 1
-            return .biPlanar(y: yTex, uv: uvTex, retained: [yCVTex, uvCVTex])
+            return .biPlanar(y: yTex, uv: uvTex, backing: .mapped([yCVTex, uvCVTex]))
 
         case kCVPixelFormatType_32BGRA:
             guard let bgraCVTex = createCVMetalTexture(cache: cache, pixelBuffer: pixelBuffer, format: .bgra8Unorm, width: width, height: height, planeIndex: 0),
@@ -530,7 +523,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
                 return nil
             }
             zeroCopyFrameCount += 1
-            return .bgra(texture: bgraTex, retained: [bgraCVTex])
+            return .bgra(texture: bgraTex, backing: .mapped([bgraCVTex]))
 
         default:
             return nil
@@ -567,24 +560,47 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         format: OSType,
         cache: CVMetalTextureCache
     ) {
-        drawsSinceCacheFlush += 1
-        if width != lastCachedWidth || height != lastCachedHeight || format != lastCachedFormat || drawsSinceCacheFlush >= 60 {
+        if width != lastCachedWidth || height != lastCachedHeight || format != lastCachedFormat {
             CVMetalTextureCacheFlush(cache, 0)
             lastCachedWidth = width
             lastCachedHeight = height
             lastCachedFormat = format
-            drawsSinceCacheFlush = 0
         }
     }
 
-    private func reusePlanarSlotIfCurrent() -> PixelSource? {
-        guard uploadedSequence == currentFrameSequence,
-              currentFrameSequence != 0,
-              let slotIndex = activePlanarSlotIndex,
-              let set = planarRing[slotIndex] else {
+    private func nextUploadSlot() -> UploadSlot {
+        uploadIndex = (uploadIndex + 1) % uploadRing.count
+        // A slow GPU can still be sampling this slot when the ring wraps.
+        if !isKnownUniquelyReferenced(&uploadRing[uploadIndex]) {
+            uploadRing[uploadIndex] = UploadSlot()
+        }
+        return uploadRing[uploadIndex]
+    }
+
+    // Keep the original pixels for Metal's crop, scaling and color conversion even
+    // when Core Video can't map the buffer directly into GPU textures.
+    private func uploadPixelBuffer(_ buffer: CVPixelBuffer, format: OSType) -> PixelSource? {
+        guard let device, CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let slot = nextUploadSlot()
+        switch format {
+        case kCVPixelFormatType_32BGRA:
+            guard let texture = slot.copyPlane(0, device: device, format: .bgra8Unorm,
+                                               width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer),
+                                               bytes: CVPixelBufferGetBaseAddress(buffer), stride: CVPixelBufferGetBytesPerRow(buffer))
+            else { return nil }
+            return .bgra(texture: texture, backing: .uploaded(slot))
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+            func copyPlane(_ i: Int, _ format: MTLPixelFormat) -> MTLTexture? {
+                slot.copyPlane(i, device: device, format: format,
+                               width: CVPixelBufferGetWidthOfPlane(buffer, i), height: CVPixelBufferGetHeightOfPlane(buffer, i),
+                               bytes: CVPixelBufferGetBaseAddressOfPlane(buffer, i), stride: CVPixelBufferGetBytesPerRowOfPlane(buffer, i))
+            }
+            guard let y = copyPlane(0, .r8Unorm), let uv = copyPlane(1, .rg8Unorm) else { return nil }
+            return .biPlanar(y: y, uv: uv, backing: .uploaded(slot))
+        default:
             return nil
         }
-        return .triPlanar(y: set.y, u: set.u, v: set.v)
     }
 
     private func uploadPlanarBuffer(_ buffer: RTCYUVPlanarBuffer) -> PixelSource? {
@@ -593,53 +609,15 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         let height = Int(buffer.height)
         let chromaW = Int(buffer.chromaWidth)
         let chromaH = Int(buffer.chromaHeight)
-        guard width > 0, height > 0, chromaW > 0, chromaH > 0 else { return nil }
-
-        planarRingIndex = (planarRingIndex + 1) % planarRing.count
-        let set: PlanarTextureSet
-        if let existing = planarRing[planarRingIndex],
-           existing.width == width,
-           existing.height == height,
-           existing.chromaWidth == chromaW,
-           existing.chromaHeight == chromaH {
-            set = existing
-        } else {
-            guard let yTex = Self.makeR8Texture(device: device, width: width, height: height),
-                  let uTex = Self.makeR8Texture(device: device, width: chromaW, height: chromaH),
-                  let vTex = Self.makeR8Texture(device: device, width: chromaW, height: chromaH) else {
-                return nil
-            }
-            set = PlanarTextureSet(
-                y: yTex, u: uTex, v: vTex,
-                width: width, height: height,
-                chromaWidth: chromaW, chromaHeight: chromaH
-            )
-            planarRing[planarRingIndex] = set
-        }
-
-        set.y.replace(
-            region: MTLRegionMake2D(0, 0, width, height),
-            mipmapLevel: 0,
-            withBytes: buffer.dataY,
-            bytesPerRow: Int(buffer.strideY)
-        )
-        set.u.replace(
-            region: MTLRegionMake2D(0, 0, chromaW, chromaH),
-            mipmapLevel: 0,
-            withBytes: buffer.dataU,
-            bytesPerRow: Int(buffer.strideU)
-        )
-        set.v.replace(
-            region: MTLRegionMake2D(0, 0, chromaW, chromaH),
-            mipmapLevel: 0,
-            withBytes: buffer.dataV,
-            bytesPerRow: Int(buffer.strideV)
-        )
-
-        uploadedSequence = currentFrameSequence
-        activePlanarSlotIndex = planarRingIndex
+        let slot = nextUploadSlot()
+        guard let y = slot.copyPlane(0, device: device, format: .r8Unorm, width: width, height: height,
+                                     bytes: buffer.dataY, stride: Int(buffer.strideY)),
+              let u = slot.copyPlane(1, device: device, format: .r8Unorm, width: chromaW, height: chromaH,
+                                     bytes: buffer.dataU, stride: Int(buffer.strideU)),
+              let v = slot.copyPlane(2, device: device, format: .r8Unorm, width: chromaW, height: chromaH,
+                                     bytes: buffer.dataV, stride: Int(buffer.strideV)) else { return nil }
         i420UploadCount += 1
-        return .triPlanar(y: set.y, u: set.u, v: set.v)
+        return .triPlanar(y: y, u: u, v: v, backing: .uploaded(slot))
     }
 
     private func rotatedDisplaySize(width: Int, height: Int, rotation: RTCVideoRotation) -> CGSize {
@@ -659,18 +637,6 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
             return nil
         }
         return unsafeDowncast(value, to: CFString.self)
-    }
-
-    private static func makeR8Texture(device: MTLDevice, width: Int, height: Int) -> MTLTexture? {
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r8Unorm,
-            width: width,
-            height: height,
-            mipmapped: false
-        )
-        descriptor.usage = .shaderRead
-        descriptor.storageMode = .shared
-        return device.makeTexture(descriptor: descriptor)
     }
 
     private static func makePipeline(

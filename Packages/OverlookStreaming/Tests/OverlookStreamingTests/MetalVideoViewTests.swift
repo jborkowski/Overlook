@@ -314,6 +314,11 @@ struct MetalVideoViewTests {
         #expect(view.zeroCopyFrameCount == initialZeroCopy + 1)
         #expect(view.i420UploadCount == initialI420)
         assertPixel(center, expected: (r: 95, g: 180, b: 42, a: 255), tolerance: 2)
+
+        let resized = try renderCurrentStateToPixels(view: view, width: 96, height: 48, device: device, queue: queue)
+        #expect(view.zeroCopyFrameCount == initialZeroCopy + 1)
+        assertPixel(sample(resized, width: 96, x: 48, y: 24), expected: (r: 95, g: 180, b: 42, a: 255), tolerance: 2)
+        assertTag(sample(resized, width: 96, x: 4, y: 24), is: .black)
     }
 
     // MARK: - Sub-Rectangle Crop & Half-Texel Clamp
@@ -474,39 +479,34 @@ struct MetalVideoViewTests {
         )
         assertTag(sample(pOdd, width: 641, x: 640, y: 480), is: .green)
 
-        // Non-IOSurface BGRA CVPixelBuffer falls back via RTCCVPixelBuffer.toI420() (BT.601 video range).
-        for (value, expectedBlack) in [(UInt8(0), true), (UInt8(255), false)] {
-            var pb: CVPixelBuffer?
-            let status = CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &pb)
-            let bgra = try #require(status == kCVReturnSuccess ? pb : nil)
-            CVPixelBufferLockBaseAddress(bgra, [])
-            let base = CVPixelBufferGetBaseAddress(bgra)!.assumingMemoryBound(to: UInt8.self)
-            let stride = CVPixelBufferGetBytesPerRow(bgra)
-            for row in 0..<64 {
-                for col in 0..<64 {
-                    let o = row * stride + col * 4
-                    base[o] = value
-                    base[o + 1] = value
-                    base[o + 2] = value
-                    base[o + 3] = 255
-                }
-            }
-            CVPixelBufferUnlockBaseAddress(bgra, [])
-            let pixels = try renderFrameToPixels(
-                view: view,
-                frame: RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: bgra), rotation: ._0, timeStampNs: 13),
-                width: 64,
-                height: 64,
-                device: device,
-                queue: queue
-            )
-            let c = sample(pixels, width: 64, x: 32, y: 32)
-            if expectedBlack {
-                assertPixel(c, expected: (r: 0, g: 0, b: 0, a: 255), tolerance: 3)
-            } else {
-                assertPixel(c, expected: (r: 255, g: 255, b: 255, a: 255), tolerance: 3)
-            }
+        let initialI420 = view.i420UploadCount
+        let initialZeroCopy = view.zeroCopyFrameCount
+        let bgra = try makeBGRAPixelBuffer(width: 64, height: 64, b: 33, g: 192, r: 240, a: 255, useIOSurface: false)
+        let black = try makeBGRAPixelBuffer(width: 64, height: 64, b: 0, g: 0, r: 0, a: 255, useIOSurface: false)
+        let nv12 = try makeNV12Buffer(
+            width: 64, height: 64, pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            ycbcrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2, useIOSurface: false
+        ) { x, _ in
+            x < 32 ? (16, 128, 128) : (172, 44, 21)
         }
+        // Encode beyond the upload ring depth before letting the GPU read any slot.
+        let commandBuffer = try #require(queue.makeCommandBuffer())
+        var targets = [MTLTexture]()
+        for buffer in [bgra, nv12, nv12, black] {
+            let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: buffer), rotation: ._0, timeStampNs: 13)
+            view.renderFrame(frame)
+            targets.append(try encodeCurrentState(view: view, width: 64, height: 64, device: device, commandBuffer: commandBuffer))
+        }
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        #expect(commandBuffer.status == .completed)
+        #expect(view.i420UploadCount == initialI420 && view.zeroCopyFrameCount == initialZeroCopy)
+        assertPixel(sample(readPixels(targets[0]), width: 64, x: 32, y: 32),
+                    expected: (r: 240, g: 192, b: 33, a: 255), tolerance: 1)
+        let pixels = readPixels(targets[1])
+        assertTag(sample(pixels, width: 64, x: 16, y: 32), is: .black)
+        assertTag(sample(pixels, width: 64, x: 48, y: 32), is: .green)
+        assertTag(sample(readPixels(targets[3]), width: 64, x: 32, y: 32), is: .black)
     }
 
     // MARK: - Clear to Black
@@ -547,6 +547,22 @@ struct MetalVideoViewTests {
         device: MTLDevice,
         queue: MTLCommandQueue
     ) throws -> [UInt8] {
+        let commandBuffer = try #require(queue.makeCommandBuffer())
+        let texture = try encodeCurrentState(view: view, width: width, height: height, device: device, commandBuffer: commandBuffer)
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        #expect(commandBuffer.status == .completed, "Command buffer failed: \(String(describing: commandBuffer.error))")
+        return readPixels(texture)
+    }
+
+    @MainActor
+    private func encodeCurrentState(
+        view: MetalVideoView,
+        width: Int,
+        height: Int,
+        device: MTLDevice,
+        commandBuffer: MTLCommandBuffer
+    ) throws -> MTLTexture {
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm,
             width: width,
@@ -563,18 +579,18 @@ struct MetalVideoViewTests {
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
-        let commandBuffer = try #require(queue.makeCommandBuffer())
         let rendered = view.renderToRenderPass(
             descriptor: pass,
             targetSize: CGSize(width: width, height: height),
             commandBuffer: commandBuffer
         )
         #expect(rendered)
+        return texture
+    }
 
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        #expect(commandBuffer.status == .completed, "Command buffer failed: \(String(describing: commandBuffer.error))")
-
+    private func readPixels(_ texture: MTLTexture) -> [UInt8] {
+        let width = texture.width
+        let height = texture.height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
         texture.getBytes(
             &bytes,
@@ -637,6 +653,7 @@ struct MetalVideoViewTests {
         height: Int,
         pixelFormat: OSType,
         ycbcrMatrix: CFString,
+        useIOSurface: Bool = true,
         pixel: (Int, Int) -> (UInt8, UInt8, UInt8)
     ) throws -> CVPixelBuffer {
         let attrs: [CFString: Any] = [
@@ -644,7 +661,7 @@ struct MetalVideoViewTests {
             kCVPixelBufferMetalCompatibilityKey: true,
         ]
         var pixelBuffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, pixelFormat, attrs as CFDictionary, &pixelBuffer)
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, pixelFormat, useIOSurface ? attrs as CFDictionary : nil, &pixelBuffer)
         let pb = try #require(status == kCVReturnSuccess ? pixelBuffer : nil)
         CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, ycbcrMatrix, .shouldPropagate)
 
@@ -676,7 +693,8 @@ struct MetalVideoViewTests {
         b: UInt8,
         g: UInt8,
         r: UInt8,
-        a: UInt8
+        a: UInt8,
+        useIOSurface: Bool = true
     ) throws -> CVPixelBuffer {
         let attrs: [CFString: Any] = [
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
@@ -688,7 +706,7 @@ struct MetalVideoViewTests {
             width,
             height,
             kCVPixelFormatType_32BGRA,
-            attrs as CFDictionary,
+            useIOSurface ? attrs as CFDictionary : nil,
             &pixelBuffer
         )
         let pb = try #require(status == kCVReturnSuccess ? pixelBuffer : nil)

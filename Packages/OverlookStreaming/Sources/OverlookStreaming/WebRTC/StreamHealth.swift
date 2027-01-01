@@ -11,6 +11,7 @@ struct SendableBox<T>: @unchecked Sendable {
 }
 
 struct StreamHealthState: Sendable {
+    var renderer: SendableBox<WebRTCManager.VideoRendererView>?
     var lastVideoFrameTime: CFTimeInterval?
     var fpsWindowStartTime: CFTimeInterval = 0
     var fpsFrameCount: Int = 0
@@ -118,7 +119,7 @@ extension WebRTCManager {
                 }
             }
         }
-        updateVideoViewAttachment()
+        updateVideoRendererAttachment()
         if paused {
             stopStreamHealthMonitoring()
         } else {
@@ -132,40 +133,34 @@ extension WebRTCManager {
         }
     }
 
-    func updateVideoViewAttachment() {
-        guard let videoTrack, let videoView else {
-            isVideoViewAttached = false
-            return
-        }
-        if isVideoRenderingPaused {
-#if os(iOS)
-            detachIOSVideoRenderers()
-#elseif os(macOS)
-            if isVideoViewAttached {
-                videoTrack.remove(videoView)
-                isVideoViewAttached = false
-            }
-#endif
-        } else if !isVideoViewAttached {
-            videoTrack.add(videoView)
-#if os(iOS)
-            videoTrack.add(self)
-#elseif os(macOS)
-            videoView.needsLayout = true
-            videoView.needsDisplay = true
-#endif
-            isVideoViewAttached = true
-        }
+    func setVideoTrack(_ track: RTCVideoTrack) {
+        detachVideoRenderer()
+        videoTrack = track
+        updateVideoRendererAttachment()
     }
 
-#if os(iOS)
-    func detachIOSVideoRenderers() {
-        guard isVideoViewAttached, let videoTrack else { return }
-        if let videoView { videoTrack.remove(videoView) }
-        videoTrack.remove(self)
-        isVideoViewAttached = false
-    }
+    func updateVideoRendererAttachment() {
+        guard !isVideoRenderingPaused, let videoTrack else {
+            detachVideoRenderer()
+            return
+        }
+        guard !isVideoRendererAttached else { return }
+        // Share one WebRTC frame callback between stream health, OCR and display.
+        streamHealthState.withLock { $0.renderer = videoView.map(SendableBox.init(value:)) }
+        isVideoRendererAttached = true
+        videoTrack.add(self)
+#if os(macOS)
+        videoView?.needsLayout = true
+        videoView?.needsDisplay = true
 #endif
+    }
+
+    func detachVideoRenderer() {
+        guard isVideoRendererAttached else { return }
+        streamHealthState.withLock { $0.renderer = nil }
+        videoTrack?.remove(self)
+        isVideoRendererAttached = false
+    }
 
     func startLatencyMonitoring() {
         stopLatencyMonitoring()
@@ -396,10 +391,10 @@ extension WebRTCManager: RTCVideoRenderer {
         let now = CACurrentMediaTime()
         let minInterval: CFTimeInterval = 0.5
 
+        var renderer: VideoRendererView?
         let fpsToPublish: Double? = streamHealthState.withLock { state in
-#if os(iOS)
             guard !state.isVideoRenderingPaused else { return nil }
-#endif
+            renderer = state.renderer?.value
             state.lastVideoFrameTime = now
 
             if state.isFrameCaptureEnabled,
@@ -410,7 +405,7 @@ extension WebRTCManager: RTCVideoRenderer {
                 state.ocrFrameSequence &+= 1
             }
 
-            guard state.statsPollingEnabled, !state.isVideoRenderingPaused else {
+            guard state.statsPollingEnabled else {
                 return nil
             }
 
@@ -434,6 +429,7 @@ extension WebRTCManager: RTCVideoRenderer {
             return fps
         }
 
+        renderer?.renderFrame(frame)
         if let fpsToPublish {
             Task { @MainActor in
                 guard self.statsPollingEnabled, !self.isVideoRenderingPaused, !self.isStreamPausedForBackground else { return }
@@ -445,9 +441,8 @@ extension WebRTCManager: RTCVideoRenderer {
     nonisolated public func setSize(_ size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         Task { @MainActor in
-#if os(iOS)
-            guard self.isVideoViewAttached else { return }
-#endif
+            guard self.isVideoRendererAttached else { return }
+            self.videoView?.setSize(size)
             self.setIfChanged(\.videoSize, to: size)
         }
     }

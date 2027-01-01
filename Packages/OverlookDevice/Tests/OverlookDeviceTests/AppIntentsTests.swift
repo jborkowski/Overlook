@@ -8,14 +8,14 @@ struct AppIntentsTests {
     @Test func urlParsingDeviceMatchingRoutingAndSpotlightEntity() {
         // URL parsing
         let validURLs: [(String, String)] = [
-            ("overlook://connect?target=RizoKVM", "RizoKVM"),
-            ("overlook://connect?host=solkvm.rhinoceros-ray.ts.net:443", "solkvm.rhinoceros-ray.ts.net:443"),
+            ("overlook://connect?target=DeskKVM", "DeskKVM"),
+            ("overlook://connect?host=labkvm.example.ts.net:443", "labkvm.example.ts.net:443"),
             ("overlook://connect?device=Office%20PC", "Office PC"),
-            ("overlook://connect/RizoKVM", "RizoKVM"),
-            ("overlook://connect/rizokvm.ts.net:443", "rizokvm.ts.net:443"),
+            ("overlook://connect/DeskKVM", "DeskKVM"),
+            ("overlook://connect/deskkvm.ts.net:443", "deskkvm.ts.net:443"),
             ("overlook://connect/Office%20PC", "Office PC"),
-            ("overlook://RizoKVM", "RizoKVM"),
-            ("OVERLOOK://rizokvm.ts.net:8443", "rizokvm.ts.net:8443"),
+            ("overlook://DeskKVM", "DeskKVM"),
+            ("OVERLOOK://deskkvm.ts.net:8443", "deskkvm.ts.net:8443"),
         ]
         for (raw, expected) in validURLs {
             let url = URL(string: raw)!
@@ -27,11 +27,11 @@ struct AppIntentsTests {
         let validDisconnectURLs: [(String, String?)] = [
             ("overlook://disconnect", nil),
             ("overlook://disconnect/", nil),
-            ("overlook://disconnect/RizoKVM", "RizoKVM"),
-            ("overlook://disconnect?target=RizoKVM", "RizoKVM"),
-            ("overlook://disconnect?host=solkvm.rhinoceros-ray.ts.net:443", "solkvm.rhinoceros-ray.ts.net:443"),
+            ("overlook://disconnect/DeskKVM", "DeskKVM"),
+            ("overlook://disconnect?target=DeskKVM", "DeskKVM"),
+            ("overlook://disconnect?host=labkvm.example.ts.net:443", "labkvm.example.ts.net:443"),
             ("overlook://disconnect?device=Office%20PC", "Office PC"),
-            ("OVERLOOK://DISCONNECT/RizoKVM", "RizoKVM"),
+            ("OVERLOOK://DISCONNECT/DeskKVM", "DeskKVM"),
         ]
         for (raw, expected) in validDisconnectURLs {
             let url = URL(string: raw)!
@@ -41,7 +41,7 @@ struct AppIntentsTests {
         }
 
         let invalidURLs = [
-            "https://connect?target=RizoKVM",
+            "https://connect?target=DeskKVM",
             "overlook://connect",
             "overlook://connect/",
             "overlook://connect?target=%20%20",
@@ -49,7 +49,7 @@ struct AppIntentsTests {
             "overlook://foo/bar",
             "overlook://disconnect?target=%20%20",
             "overlook://disconnect/a/b",
-            "https://disconnect/RizoKVM",
+            "https://disconnect/DeskKVM",
         ]
         for raw in invalidURLs {
             let url = URL(string: raw)!
@@ -64,45 +64,45 @@ struct AppIntentsTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let manager = KVMDeviceManager(deviceDefaults: defaults, credentials: TestCredentials())
 
-        let rizo = manager.saveManualDevice(host: "rizokvm.rhinoceros-ray.ts.net", port: 443, customName: "RizoKVM")
-        let sol = manager.saveManualDevice(host: "solkvm.rhinoceros-ray.ts.net", port: 443, customName: "SolKVM")
-        manager.setAutomaticConnection(to: rizo)
+        let desk = manager.saveManualDevice(host: "deskkvm.example.ts.net", port: 443, customName: "DeskKVM")
+        let lab = manager.saveManualDevice(host: "labkvm.example.ts.net", port: 443, customName: "LabKVM")
+        manager.setAutomaticConnection(to: desk)
 
         #expect(manager.savedDevices.count == 2)
-        #expect(manager.device(matchingQuery: "rizokvm.rhinoceros-ray.ts.net:443")?.id == rizo.id)
-        #expect(manager.device(matchingQuery: "rizokvm")?.id == rizo.id)
-        #expect(manager.device(matchingQuery: "SOLKVM")?.id == sol.id)
-        #expect(manager.device(matchingQuery: "solkvm.rhinoceros-ray.ts.net")?.id == sol.id)
+        #expect(manager.device(matchingQuery: "deskkvm.example.ts.net:443")?.id == desk.id)
+        #expect(manager.device(matchingQuery: "deskkvm")?.id == desk.id)
+        #expect(manager.device(matchingQuery: "LABKVM")?.id == lab.id)
+        #expect(manager.device(matchingQuery: "labkvm.example.ts.net")?.id == lab.id)
         #expect(manager.device(matchingQuery: "missing") == nil)
 
         // Requesting an explicit open suppresses automatic startup connection.
-        #expect(manager.requestOpen(url: URL(string: "overlook://connect/SolKVM")!))
+        #expect(manager.requestOpen(url: URL(string: "overlook://connect/LabKVM")!))
         #expect(manager.takeStartupDevice() == nil)
         let pending = manager.takeOpenRequest()
-        #expect(pending?.id == sol.id)
+        #expect(pending?.id == lab.id)
         #expect(manager.takeOpenRequest() == nil)
         #expect(!manager.requestOpen(url: URL(string: "overlook://connect/NonExistent")!))
         #expect(manager.openRequest == nil)
 
         // Cold launch in the opposite order: auto-connect starts before the URL arrives.
         let startupManager = KVMDeviceManager(deviceDefaults: defaults, credentials: TestCredentials())
-        #expect(startupManager.takeStartupDevice()?.id == rizo.id)
+        #expect(startupManager.takeStartupDevice()?.id == desk.id)
         let startupAttempt = startupManager.beginConnectionAttempt()!
-        #expect(startupManager.handleURL(URL(string: "overlook://connect/SolKVM")!))
+        #expect(startupManager.handleURL(URL(string: "overlook://connect/LabKVM")!))
         #expect(startupManager.takeOpenRequest() == nil)
-        #expect(startupManager.openRequest?.device.id == sol.id)
+        #expect(startupManager.openRequest?.device.id == lab.id)
         startupManager.endConnectionAttempt(startupAttempt)
-        #expect(startupManager.takeOpenRequest()?.id == sol.id)
+        #expect(startupManager.takeOpenRequest()?.id == lab.id)
         #expect(startupManager.takeOpenRequest() == nil)
 
         // A Shortcut can also queue an explicit open during a non-startup attempt.
         let attempt = manager.beginConnectionAttempt()!
-        manager.requestOpen(sol)
+        manager.requestOpen(lab)
         let queued = manager.openRequest
         #expect(manager.takeOpenRequest() == nil)
         #expect(manager.openRequest == queued)
         manager.endConnectionAttempt(attempt)
-        #expect(manager.takeOpenRequest()?.id == sol.id)
+        #expect(manager.takeOpenRequest()?.id == lab.id)
         #expect(manager.takeOpenRequest() == nil)
 
         // Ambiguous short hostname must not guess.
@@ -112,23 +112,23 @@ struct AppIntentsTests {
         #expect(manager.device(matchingQuery: "kvm.beta.ts.net")?.displayName == "Beta")
 
         // Entity & Spotlight attributes
-        let entity = KVMDeviceEntity(device: rizo)
-        #expect(entity.id == "rizokvm.rhinoceros-ray.ts.net:443")
-        #expect(entity.name == "RizoKVM")
-        #expect(entity.address == "rizokvm.rhinoceros-ray.ts.net:443")
+        let entity = KVMDeviceEntity(device: desk)
+        #expect(entity.id == "deskkvm.example.ts.net:443")
+        #expect(entity.name == "DeskKVM")
+        #expect(entity.address == "deskkvm.example.ts.net:443")
         let attrs = entity.attributeSet
-        #expect(attrs.displayName == "RizoKVM")
-        #expect(attrs.contentDescription == "rizokvm.rhinoceros-ray.ts.net:443")
-        #expect(attrs.keywords?.contains("RizoKVM") == true)
-        #expect(attrs.keywords?.contains("rizokvm.rhinoceros-ray.ts.net") == true)
+        #expect(attrs.displayName == "DeskKVM")
+        #expect(attrs.contentDescription == "deskkvm.example.ts.net:443")
+        #expect(attrs.keywords?.contains("DeskKVM") == true)
+        #expect(attrs.keywords?.contains("deskkvm.example.ts.net") == true)
 
         // Disconnect URL routing, open-request cancellation, and targeting
         #expect(!manager.shouldDisconnect(for: nil))
-        #expect(!manager.shouldDisconnect(for: rizo))
-        manager.connectedDevice = rizo
+        #expect(!manager.shouldDisconnect(for: desk))
+        manager.connectedDevice = desk
         #expect(manager.shouldDisconnect(for: nil))
-        #expect(manager.shouldDisconnect(for: rizo))
-        #expect(!manager.shouldDisconnect(for: sol))
+        #expect(manager.shouldDisconnect(for: desk))
+        #expect(!manager.shouldDisconnect(for: lab))
         manager.connectedDevice = nil
 
         #expect(manager.handleURL(URL(string: "overlook://disconnect")!))
@@ -136,21 +136,21 @@ struct AppIntentsTests {
         #expect(anyDisconnect != nil && anyDisconnect?.target == nil)
         #expect(manager.takeDisconnectRequest() == nil)
 
-        #expect(manager.handleURL(URL(string: "overlook://disconnect/SolKVM")!))
-        let solDisconnect = manager.disconnectRequest
-        #expect(solDisconnect?.target?.id == sol.id)
+        #expect(manager.handleURL(URL(string: "overlook://disconnect/LabKVM")!))
+        let labDisconnect = manager.disconnectRequest
+        #expect(labDisconnect?.target?.id == lab.id)
         #expect(!manager.handleURL(URL(string: "overlook://disconnect/NonExistent")!))
-        #expect(manager.disconnectRequest == solDisconnect)
-        #expect(manager.takeDisconnectRequest()?.target?.id == sol.id)
+        #expect(manager.disconnectRequest == labDisconnect)
+        #expect(manager.takeDisconnectRequest()?.target?.id == lab.id)
 
-        #expect(manager.handleURL(URL(string: "overlook://connect/SolKVM")!))
-        #expect(manager.handleURL(URL(string: "overlook://disconnect/RizoKVM")!))
-        #expect(manager.openRequest?.device.id == sol.id)
-        #expect(manager.takeDisconnectRequest()?.target?.id == rizo.id)
-        #expect(manager.handleURL(URL(string: "overlook://disconnect/SolKVM")!))
+        #expect(manager.handleURL(URL(string: "overlook://connect/LabKVM")!))
+        #expect(manager.handleURL(URL(string: "overlook://disconnect/DeskKVM")!))
+        #expect(manager.openRequest?.device.id == lab.id)
+        #expect(manager.takeDisconnectRequest()?.target?.id == desk.id)
+        #expect(manager.handleURL(URL(string: "overlook://disconnect/LabKVM")!))
         #expect(manager.openRequest == nil)
-        #expect(manager.takeDisconnectRequest()?.target?.id == sol.id)
-        #expect(manager.handleURL(URL(string: "overlook://connect/RizoKVM")!))
+        #expect(manager.takeDisconnectRequest()?.target?.id == lab.id)
+        #expect(manager.handleURL(URL(string: "overlook://connect/DeskKVM")!))
         #expect(manager.handleURL(URL(string: "overlook://disconnect")!))
         #expect(manager.openRequest == nil)
         #expect(manager.takeDisconnectRequest()?.target == nil)
@@ -160,8 +160,8 @@ struct AppIntentsTests {
         #expect(coldDisconnectManager.handleURL(URL(string: "overlook://disconnect")!))
         #expect(coldDisconnectManager.takeStartupDevice() == nil)
         #expect(coldDisconnectManager.disconnectRequest != nil)
-        #expect(coldDisconnectManager.handleURL(URL(string: "overlook://connect/SolKVM")!))
+        #expect(coldDisconnectManager.handleURL(URL(string: "overlook://connect/LabKVM")!))
         #expect(coldDisconnectManager.disconnectRequest == nil)
-        #expect(coldDisconnectManager.takeOpenRequest()?.id == sol.id)
+        #expect(coldDisconnectManager.takeOpenRequest()?.id == lab.id)
     }
 }

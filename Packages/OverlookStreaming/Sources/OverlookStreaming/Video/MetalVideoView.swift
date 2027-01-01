@@ -160,7 +160,32 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         framebufferOnly = true
         delegate = self
+        #if os(visionOS)
+        updateContentScaleFactor()
+        registerForTraitChanges([UITraitDisplayScale.self]) { (self: MetalVideoView, _) in
+            self.updateContentScaleFactor()
+        }
+        #endif
     }
+
+    #if os(visionOS)
+    private func updateContentScaleFactor() {
+        let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2.0
+        if contentScaleFactor != scale {
+            contentScaleFactor = scale
+        }
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateContentScaleFactor()
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        updateContentScaleFactor()
+    }
+    #endif
 
     @available(*, unavailable)
     required init(coder: NSCoder) {

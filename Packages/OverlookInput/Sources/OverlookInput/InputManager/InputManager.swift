@@ -96,7 +96,7 @@ public final class InputManager {
     @ObservationIgnored var pendingRelativeMouseMove: PendingRelativeMouseMove?
     @ObservationIgnored var mouseMoveSenderTask: Task<Void, Never>?
     public static let highMouseMoveSendIntervalNs: UInt64 = 8_333_333
-    public static let lowPowerMouseMoveSendIntervalNs: UInt64 = 16_666_667
+    public static let lowPowerMouseMoveSendIntervalNs: UInt64 = 33_333_333
     public internal(set) var mouseMoveSendIntervalNs: UInt64 = InputManager.highMouseMoveSendIntervalNs
 
     @ObservationIgnored var suppressedKeyUps: Set<UInt16> = []

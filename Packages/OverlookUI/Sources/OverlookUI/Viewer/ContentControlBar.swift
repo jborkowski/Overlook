@@ -27,6 +27,9 @@ struct ContentControlBar: View {
         case fit
         #else
         case keyboard
+        #if os(visionOS)
+        case nextPinchRightClick
+        #endif
         #endif
         case clean, typeClipboard, typeRemotePassword, copyText, viewOnly, audio, media, power, settings
 
@@ -37,6 +40,9 @@ struct ContentControlBar: View {
             case .fit: "Fit"
             #else
             case .keyboard: "Keyboard"
+            #if os(visionOS)
+            case .nextPinchRightClick: "Next Pinch Right-Click"
+            #endif
             #endif
             case .clean: "Clean View"
             case .typeClipboard: RemoteKeyboardAction.paste.title
@@ -57,6 +63,9 @@ struct ContentControlBar: View {
             case .fit: "arrow.up.left.and.arrow.down.right"
             #else
             case .keyboard: "keyboard"
+            #if os(visionOS)
+            case .nextPinchRightClick: "contextualmenu.and.cursorarrow"
+            #endif
             #endif
             case .clean: "rectangle.dashed"
             case .typeClipboard: "keyboard"
@@ -87,6 +96,10 @@ struct ContentControlBar: View {
     let shortcuts: RemoteKeyboardShortcuts
     let microphoneOn: Bool
     let canOpenDeviceTools: Bool
+    #if os(visionOS)
+    private var nextPinchRightClick = false
+    private var onApplyWindowPreset: (VisionWindowPreset) -> Void = { _ in }
+    #endif
     let connectionsPopoverContent: () -> AnyView
     let audioPopoverContent: () -> AnyView
     let perform: (Action) -> Void
@@ -133,6 +146,18 @@ struct ContentControlBar: View {
         self.perform = perform
     }
 
+    #if os(visionOS)
+    func visionControls(
+        nextPinchRightClick: Bool,
+        onApplyWindowPreset: @escaping (VisionWindowPreset) -> Void
+    ) -> Self {
+        var copy = self
+        copy.nextPinchRightClick = nextPinchRightClick
+        copy.onApplyWindowPreset = onApplyWindowPreset
+        return copy
+    }
+    #endif
+
     #if os(iOS) || os(visionOS)
     @Environment(KVMDeviceManager.self) private var devices
     @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.defaultMode.rawValue
@@ -147,13 +172,14 @@ struct ContentControlBar: View {
     }
 
     var body: some View {
-        let compact = layout == .minimal || layout == .menu
         #if os(visionOS)
+        let compact = layout == .minimal || layout == .menu || layout == .icons
         HStack(spacing: 4) {
             connectionsButton
             if connected {
                 ornamentDivider
                 padButton(.keyboard)
+                padButton(.nextPinchRightClick)
                 clipboardMenu
                 padButton(.viewOnly)
                 audioButton
@@ -162,6 +188,7 @@ struct ContentControlBar: View {
             if compact {
                 compactOverflowMenu
             } else {
+                windowSizeMenu
                 touchModeMenu
                 if connected {
                     padButton(.media)
@@ -175,6 +202,7 @@ struct ContentControlBar: View {
         .padding(.vertical, 4)
         .fixedSize(horizontal: true, vertical: false)
         #else
+        let compact = layout == .minimal || layout == .menu
         HStack(spacing: 0) {
             connectionsButton
             Spacer(minLength: 0)
@@ -206,7 +234,12 @@ struct ContentControlBar: View {
                 Image(systemName: "display.2")
                 if layout != .minimal {
                     Text(devices.connectedDevice?.displayName ?? "Connections")
-                        .font(.headline).lineLimit(1).truncationMode(.middle)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        #if os(visionOS)
+                        .frame(maxWidth: layout == .labeled ? 220 : 140)
+                        #endif
                 }
                 Image(systemName: "chevron.down").font(.caption.bold())
             }
@@ -262,6 +295,14 @@ struct ContentControlBar: View {
 
     private var compactOverflowMenu: some View {
         Menu {
+            #if os(visionOS)
+            Menu {
+                windowSizeMenuContent
+            } label: {
+                Label("Window Size", systemImage: "aspectratio")
+            }
+            Divider()
+            #endif
             touchModeMenuContent
             Divider()
             ForEach([Action.media, .power, .clean, .settings], id: \.self) { action in
@@ -276,6 +317,31 @@ struct ContentControlBar: View {
         #endif
         .accessibilityLabel("Viewer controls")
     }
+
+    #if os(visionOS)
+    private var windowSizeMenu: some View {
+        Menu {
+            windowSizeMenuContent
+        } label: {
+            Image(systemName: "aspectratio")
+                .frame(width: 44, height: 44)
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Window Size")
+    }
+
+    @ViewBuilder
+    private var windowSizeMenuContent: some View {
+        ForEach(VisionWindowPreset.allCases) { preset in
+            Button {
+                onApplyWindowPreset(preset)
+            } label: {
+                Label(preset.title, systemImage: preset.symbol)
+            }
+            .disabled(preset == .fitToVideo && !canFit)
+        }
+    }
+    #endif
 
     private var touchModeMenu: some View {
         Menu {
@@ -307,19 +373,32 @@ struct ContentControlBar: View {
     }
 
     private func padButton(_ action: Action) -> some View {
-        Button {
+        let isSelected = selected(action)
+        #if os(visionOS)
+        let isArmedRightClick = action == .nextPinchRightClick && nextPinchRightClick
+        let activeBackground = Color.accentColor.opacity(isArmedRightClick ? 0.30 : 0.24)
+        let foreground: Color = isArmedRightClick ? .accentColor : .primary
+        let accessibilityValue = isArmedRightClick ? "Armed" : ""
+        #else
+        let activeBackground = Color.accentColor.opacity(0.24)
+        let foreground: Color = .primary
+        let accessibilityValue = ""
+        #endif
+        return Button {
             perform(action)
         } label: {
             Image(systemName: action == .audio && microphoneOn ? "mic.fill" : action.symbol)
                 .frame(width: 44, height: 44)
-                .background(selected(action) ? Color.accentColor.opacity(0.24) : .clear, in: Circle())
+                .foregroundStyle(foreground)
+                .background(isSelected ? activeBackground : .clear, in: Circle())
                 .contentShape(Circle())
         }
         #if os(visionOS)
         .buttonStyle(.borderless)
         #endif
         .accessibilityLabel(action.title)
-        .accessibilityAddTraits(selected(action) ? .isSelected : [])
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .disabled(!enabled(action))
     }
     #else
@@ -392,6 +471,9 @@ struct ContentControlBar: View {
         case .clean: !fullscreen
         #else
         case .keyboard: canCopyScreenText && !viewOnly && !selectingText
+        #if os(visionOS)
+        case .nextPinchRightClick: canCopyScreenText && !viewOnly && !selectingText
+        #endif
         case .clean: connected
         #endif
         case .audio: connected && !connecting
@@ -407,6 +489,9 @@ struct ContentControlBar: View {
     private func selected(_ action: Action) -> Bool {
         switch action {
         case .devices: showingConnections
+        #if os(visionOS)
+        case .nextPinchRightClick: nextPinchRightClick
+        #endif
         case .copyText: selectingText
         case .viewOnly: viewOnly
         case .audio: microphoneOn || showingAudio

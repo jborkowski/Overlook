@@ -36,6 +36,7 @@ struct VideoSurfaceView: View {
     @Binding var showsKeyboard: Bool
 #if os(visionOS)
     @Binding var pendingVirtualModifiers: UIKeyModifierFlags
+    @Binding var nextPinchRightClick: Bool
 #endif
 #if os(iOS) || os(visionOS)
     @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.defaultMode.rawValue
@@ -104,7 +105,8 @@ struct VideoSurfaceView: View {
                         isKeyboardCaptureEnabled: inputManager.isKeyboardCaptureEnabled,
                         touchMode: PadTouchMode.resolved(padTouchModeRaw),
                         showsKeyboard: $showsKeyboard,
-                        pendingModifiers: $pendingVirtualModifiers
+                        pendingModifiers: $pendingVirtualModifiers,
+                        nextPinchRightClick: $nextPinchRightClick
                     )
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .allowsHitTesting(isPadInputEnabled)
@@ -291,6 +293,11 @@ struct VideoSurfaceView: View {
         .onChange(of: isOCRCaptureActive) { _, enabled in
             setOCRMode(enabled)
         }
+#if os(visionOS)
+        .onChange(of: isPadInputEnabled) { _, enabled in
+            if !enabled { nextPinchRightClick = false }
+        }
+#endif
         .onAppear {
 #if os(iOS) || os(visionOS)
             isVisible = true

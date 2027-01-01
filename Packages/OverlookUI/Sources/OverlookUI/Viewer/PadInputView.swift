@@ -15,6 +15,7 @@ struct PadInputView: UIViewRepresentable {
     @Binding var showsKeyboard: Bool
     #if os(visionOS)
     @Binding var pendingModifiers: UIKeyModifierFlags
+    @Binding var nextPinchRightClick: Bool
     #endif
 
     func makeUIView(context: Context) -> PadInputContainerView {
@@ -37,6 +38,18 @@ struct PadInputView: UIViewRepresentable {
             onClearPendingModifiers: {
                 #if os(visionOS)
                 pendingModifiers = []
+                #endif
+            },
+            nextPinchRightClick: {
+                #if os(visionOS)
+                return nextPinchRightClick
+                #else
+                return false
+                #endif
+            }(),
+            onConsumeNextPinchRightClick: {
+                #if os(visionOS)
+                nextPinchRightClick = false
                 #endif
             }
         )
@@ -103,6 +116,11 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var isKeyboardCaptureEnabled = false
     private var showsKeyboard = false
     private var onHideKeyboard: (() -> Void)?
+    #if os(visionOS)
+    private var nextPinchRightClick = false
+    private var rightClickGeneration: UInt64 = 0
+    private var onConsumeNextPinchRightClick: (() -> Void)?
+    #endif
     private let softwareKeyboard = PadSoftwareKeyboardResponder(frame: .zero)
 
     private var pointerModel = PadTouchPointerModel()
@@ -341,13 +359,22 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         isInputEnabled: Bool, isKeyboardCaptureEnabled: Bool, touchMode: PadTouchMode, showsKeyboard: Bool,
         onHideKeyboard: @escaping () -> Void,
         pendingModifiers: @escaping () -> UIKeyModifierFlags = { [] },
-        onClearPendingModifiers: @escaping () -> Void = {}
+        onClearPendingModifiers: @escaping () -> Void = {},
+        nextPinchRightClick: Bool = false,
+        onConsumeNextPinchRightClick: @escaping () -> Void = {}
     ) {
         let videoChanged = self.videoView !== videoView
         let managerChanged = self.inputManager !== inputManager
         let shouldFocus = videoChanged || managerChanged || !self.isInputEnabled ||
             !self.isKeyboardCaptureEnabled || self.showsKeyboard != showsKeyboard
-        if videoChanged || managerChanged { releaseInput() }
+        #if os(visionOS)
+        self.onConsumeNextPinchRightClick = onConsumeNextPinchRightClick
+        if nextPinchRightClick != self.nextPinchRightClick {
+            rightClickGeneration &+= 1
+            self.nextPinchRightClick = nextPinchRightClick
+        }
+        #endif
+        if videoChanged || managerChanged { releaseInput(deferRightClickClear: true) }
         if videoChanged {
             self.videoView?.removeFromSuperview()
             self.videoView = videoView
@@ -368,7 +395,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         self.isInputEnabled = isInputEnabled
         pointerModel.mode = touchMode
         pointerModel.clamp(to: currentVideoRect)
-        updateInputAvailability(shouldFocus: shouldFocus)
+        updateInputAvailability(shouldFocus: shouldFocus, deferRightClickClear: true)
     }
 
     override func layoutSubviews() {
@@ -410,9 +437,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         updateInputAvailability(shouldFocus: true)
     }
 
-    private func updateInputAvailability(shouldFocus: Bool) {
+    private func updateInputAvailability(shouldFocus: Bool, deferRightClickClear: Bool = false) {
         let enabled = canReceiveInput
-        if !enabled { releaseInput() }
+        if !enabled { releaseInput(deferRightClickClear: deferRightClickClear) }
         isUserInteractionEnabled = enabled
         gestureRecognizers?.forEach { $0.isEnabled = enabled }
         if !canReceiveKeyboard {
@@ -433,7 +460,25 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         if isFirstResponder { resignFirstResponder() }
     }
 
-    private func releaseInput() {
+    #if os(visionOS)
+    private func consumeNextPinchRightClick(deferCallback: Bool = false) {
+        guard nextPinchRightClick else { return }
+        nextPinchRightClick = false
+        rightClickGeneration &+= 1
+        let token = rightClickGeneration
+        guard let callback = onConsumeNextPinchRightClick else { return }
+        if deferCallback {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.rightClickGeneration == token else { return }
+                callback()
+            }
+        } else {
+            callback()
+        }
+    }
+    #endif
+
+    private func releaseInput(deferRightClickClear: Bool = false) {
         if !heldKeys.isEmpty || !pointerButtons.isEmpty || isTouchDragging {
             inputManager?.releaseHeldInput(preservingPaste: true)
         }
@@ -456,6 +501,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         pointerModel.resetDragGesture()
         removeVisualFeedback()
         softwareKeyboard.clearPendingModifiers()
+        #if os(visionOS)
+        consumeNextPinchRightClick(deferCallback: deferRightClickClear)
+        #endif
     }
 
     fileprivate func releaseHardwareKeys() {
@@ -616,14 +664,31 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         let button: MouseButton
         if gesture === rightTap {
             button = .right
+            #if os(visionOS)
+            consumeNextPinchRightClick()
+            #endif
             triggerLightHaptic()
             showTapPulse(at: cursor, color: .systemOrange)
         } else if gesture === middleTap {
             button = .middle
+            #if os(visionOS)
+            consumeNextPinchRightClick()
+            #endif
             triggerLightHaptic()
             showTapPulse(at: cursor, color: .systemPurple)
         } else {
+            #if os(visionOS)
+            if nextPinchRightClick {
+                consumeNextPinchRightClick()
+                button = .right
+                triggerLightHaptic()
+                showTapPulse(at: cursor, color: .systemOrange)
+            } else {
+                button = .left
+            }
+            #else
             button = .left
+            #endif
             singleTapDelivered = true
             pendingFirstTapCursorPoint = nil
         }
@@ -763,7 +828,12 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
                       let touch = spatialTouches.first {
                 let point = touch.location(in: self)
                 let now = CACurrentMediaTime()
-                if allowsDirectTouch(at: point), pointerModel.shouldBeginDoubleTapDrag(at: point, time: now) {
+                #if os(visionOS)
+                let allowDoubleTapDrag = !nextPinchRightClick
+                #else
+                let allowDoubleTapDrag = true
+                #endif
+                if allowDoubleTapDrag, allowsDirectTouch(at: point), pointerModel.shouldBeginDoubleTapDrag(at: point, time: now) {
                     if !singleTapDelivered, let firstTapCursor = pendingFirstTapCursorPoint {
                         sendButton(.left, isDown: true, at: firstTapCursor)
                         sendButton(.left, isDown: false, at: firstTapCursor)
@@ -842,7 +912,13 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         } else if let tapTouch = singleTapTouch, touches.contains(tapTouch) {
             let point = tapTouch.location(in: self)
             let now = CACurrentMediaTime()
-            if singleTapMaxTouches == 1,
+            #if os(visionOS)
+            let allowTapRegistration = !nextPinchRightClick
+            #else
+            let allowTapRegistration = true
+            #endif
+            if allowTapRegistration,
+               singleTapMaxTouches == 1,
                let startPoint = singleTapStartPoint,
                let startTime = singleTapStartTime,
                now - startTime <= pointerModel.doubleTapWindow,

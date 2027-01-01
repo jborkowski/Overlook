@@ -38,6 +38,9 @@ public struct ContentView: View {
     @State private var showsKeyboard = false
     #if os(visionOS)
     @State private var pendingVirtualModifiers: UIKeyModifierFlags = []
+    @State private var nextPinchRightClick = false
+    @State private var windowGeometryController = VisionWindowGeometryController()
+    @State private var visionWindowWidth: CGFloat = VisionWindowPreset.defaultFallbackSize.width
     @State private var backgroundPauseTask: Task<Void, Never>?
     private static let visionOSBackgroundPauseDelay: Duration = .seconds(5)
     #endif
@@ -124,12 +127,18 @@ public struct ContentView: View {
             }
             .ornament(
                 visibility: !isCleanView || showsKeyboard ? .visible : .hidden,
-                attachmentAnchor: .scene(.bottom)
+                attachmentAnchor: .scene(.bottom),
+                contentAlignment: .top
             ) {
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
+                    if !isCleanView {
+                        viewerToolbar
+                            .glassBackgroundEffect(in: Capsule())
+                    }
                     if showsKeyboard {
                         SpatialVirtualKeyBar(
                             pendingModifiers: $pendingVirtualModifiers,
+                            maxWidth: min(920, max(320, visionWindowWidth - 48)),
                             onSendKey: { key, modifiers in
                                 inputManager.sendSpecialKey(key, modifiers: modifiers)
                             },
@@ -140,18 +149,19 @@ public struct ContentView: View {
                         )
                         .glassBackgroundEffect(in: Capsule())
                     }
-                    if !isCleanView {
-                        viewerToolbar
-                            .glassBackgroundEffect(in: Capsule())
-                    }
                 }
+                .padding(.top, 10)
             }
             .onChange(of: showsKeyboard) { _, showing in
                 if !showing { pendingVirtualModifiers = [] }
             }
-            .onGeometryChange(for: ContentControlBar.Layout.self) { geometry in
-                ContentControlBar.Layout(width: geometry.size.width)
-            } action: { toolbarLayout = $0 }
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.size.width
+            } action: { width in
+                visionWindowWidth = width
+                toolbarLayout = ContentControlBar.Layout(width: width)
+            }
+            .visionWindowGeometry(controller: windowGeometryController, videoSize: webRTCManager.videoSize)
             .preferredColorScheme(preferredColorScheme)
         #elseif os(iOS)
         VStack(spacing: 0) {
@@ -214,7 +224,8 @@ public struct ContentView: View {
                 isViewOnly: isViewOnly,
                 onReconnect: { session.reconnectToConnectedDevice(context: sessionContext) },
                 showsKeyboard: $showsKeyboard,
-                pendingVirtualModifiers: $pendingVirtualModifiers
+                pendingVirtualModifiers: $pendingVirtualModifiers,
+                nextPinchRightClick: $nextPinchRightClick
             )
             .disabled(hasViewerOverlay)
             #elseif os(iOS)
@@ -364,6 +375,7 @@ public struct ContentView: View {
                     showsKeyboard = false
                     #if os(visionOS)
                     pendingVirtualModifiers = []
+                    nextPinchRightClick = false
                     #endif
                     inputManager.releaseHeldInput()
                 }
@@ -409,7 +421,13 @@ public struct ContentView: View {
             }
             .onChange(of: session.isConnected) { _, connected in
                 updateVideoRenderingPause()
-                if connected { session.syncKVMStreamerThrottle(powerProfile.shouldThrottleKVM, context: sessionContext) }
+                if connected {
+                    session.syncKVMStreamerThrottle(powerProfile.shouldThrottleKVM, context: sessionContext)
+                } else {
+                    #if os(visionOS)
+                    nextPinchRightClick = false
+                    #endif
+                }
             }
             .onChange(of: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init), initial: true) { _, _ in
                 if !session.isSuspended { inputManager.setGLKVMClient(kvmDeviceManager.glkvmClient) }
@@ -739,7 +757,7 @@ public struct ContentView: View {
         #if os(iOS) || os(visionOS)
         let isFullscreen = false
         #endif
-        return ContentControlBar(
+        let bar = ContentControlBar(
             layout: toolbarLayout,
             fullscreen: isFullscreen,
             connected: session.isConnected,
@@ -768,6 +786,14 @@ public struct ContentView: View {
             case .fit: fitWindowToGuest()
             #else
             case .keyboard: showsKeyboard.toggle()
+            #if os(visionOS)
+            case .nextPinchRightClick:
+                guard canSendPadInput else {
+                    nextPinchRightClick = false
+                    return
+                }
+                nextPinchRightClick.toggle()
+            #endif
             #endif
             case .clean: isCleanView = true
             case .typeClipboard:
@@ -790,6 +816,14 @@ public struct ContentView: View {
             case .settings: openSettings()
             }
         }
+        #if os(visionOS)
+        return bar.visionControls(
+            nextPinchRightClick: nextPinchRightClick,
+            onApplyWindowPreset: { windowGeometryController.apply($0, videoSize: webRTCManager.videoSize) }
+        )
+        #else
+        return bar
+        #endif
     }
 
     @ViewBuilder
@@ -948,6 +982,10 @@ public struct ContentView: View {
                 isCleanView = false
                 showsKeyboard = false
                 isOCRModeEnabled = false
+                #if os(visionOS)
+                pendingVirtualModifiers = []
+                nextPinchRightClick = false
+                #endif
             }
         )
     }
@@ -1180,6 +1218,9 @@ public struct ContentView: View {
     }
 
     private func setViewOnly(_ viewOnly: Bool) {
+        #if os(visionOS)
+        if viewOnly { nextPinchRightClick = false }
+        #endif
         inputManager.setViewOnly(viewOnly)
     }
 
@@ -1190,6 +1231,7 @@ public struct ContentView: View {
             showsKeyboard = false
             #if os(visionOS)
             pendingVirtualModifiers = []
+            nextPinchRightClick = false
             #endif
             inputManager.stopFullInputCapture()
         }
@@ -1200,6 +1242,7 @@ public struct ContentView: View {
 #if os(visionOS)
 private struct SpatialVirtualKeyBar: View {
     @Binding var pendingModifiers: UIKeyModifierFlags
+    let maxWidth: CGFloat
     let onSendKey: (UIKeyboardHIDUsage, UIKeyModifierFlags) -> Void
     let onHide: () -> Void
 
@@ -1273,7 +1316,7 @@ private struct SpatialVirtualKeyBar: View {
             .padding(.vertical, 8)
             .controlSize(.small)
         }
-        .frame(maxWidth: 920)
+        .frame(maxWidth: maxWidth)
     }
 
     @ViewBuilder

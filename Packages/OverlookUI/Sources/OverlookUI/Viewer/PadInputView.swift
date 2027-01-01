@@ -112,6 +112,7 @@ class PadKeyboardResponder: UIView {
 // A pinch can drift farther than UIKit's tap tolerance as the fingers close.
 private final class PinchTapRecognizer: UIGestureRecognizer {
     private var origin: CGPoint?
+    var onBegin: ((CGPoint) -> Void)?
     static let allowableMovement: CGFloat = 22
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -119,7 +120,9 @@ private final class PinchTapRecognizer: UIGestureRecognizer {
             state = .failed
             return
         }
-        origin = touch.location(in: view)
+        let point = touch.location(in: view)
+        origin = point
+        onBegin?(point)
     }
 
     private func isWithinTolerance(_ touches: Set<UITouch>) -> Bool {
@@ -159,6 +162,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var isKeyboardCaptureEnabled = false
     private var showsKeyboard = false
     private var onHideKeyboard: (() -> Void)?
+    private var pinchAnchor: PinchAnchor?
     #if os(visionOS)
     private var nextPinchRightClick = false
     private var pendingRightClickClear = false
@@ -266,6 +270,11 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         middleTap.numberOfTouchesRequired = 3
         rightTap.require(toFail: middleTap)
         #if os(visionOS)
+        // Capture before UIKit can cancel or delay delivery to the view.
+        leftTap.onBegin = { [weak self] point in
+            guard let self else { return }
+            pinchAnchor = allowsDirectTouch(at: point) ? PinchAnchor(origin: point, cursor: pointerModel.virtualPosition) : nil
+        }
         touchMove.require(toFail: leftTap)
         rightDrag.numberOfTouchesRequired = 2
         rightDrag.minimumPressDuration = 0.38
@@ -559,6 +568,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         pointerModel.resetDragGesture()
         removeVisualFeedback()
         softwareKeyboard.clearPendingModifiers(deferExternalCallback: deferCallbacks)
+        pinchAnchor = nil
         #if os(visionOS)
         consumeNextPinchRightClick(deferCallback: deferCallbacks)
         #endif
@@ -671,7 +681,8 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private func endDoubleTapDrag(at rawPoint: CGPoint? = nil) {
         guard doubleTapDragTouch != nil else { return }
         doubleTapDragTouch = nil
-        let cursor = rawPoint.map { cursorPointForTouch($0) } ?? pointerModel.virtualPosition ?? doubleTapDragLastPoint
+        let releasePoint = pinchAnchor?.isDragging == false ? nil : rawPoint
+        let cursor = releasePoint.map { cursorPointForTouch($0) } ?? pointerModel.virtualPosition ?? doubleTapDragLastPoint
         sendButton(.left, isDown: false, at: cursor)
         hideHoldRing()
     }
@@ -728,7 +739,8 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         let rawPoint = gesture.location(in: self)
         guard allowsDirectTouch(at: rawPoint) else { return }
         focusKeyboard()
-        let cursor = cursorPointForTouch(rawPoint)
+        let target = gesture === leftTap ? pinchAnchor?.target : nil
+        let cursor = cursorPointForTouch(target ?? rawPoint)
         let button: MouseButton
         if gesture === rightTap {
             button = .right
@@ -798,13 +810,15 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             let rawPoint = gesture.location(in: self)
             lastLongPressPoint = rawPoint
             lastLongPressTime = CACurrentMediaTime()
-            let cursor = cursorPointForTouch(rawPoint)
+            let target = button == .left ? pinchAnchor?.target : nil
+            let cursor = cursorPointForTouch(target ?? rawPoint)
             if button == .left { triggerMediumHaptic() } else { triggerLightHaptic() }
             sendButton(button, isDown: true, at: cursor)
             showHoldRing(at: cursor, color: ringColor)
         case .changed:
             guard canReceiveMouse, longPressDragButton == button else { return }
             let rawPoint = gesture.location(in: self)
+            if button == .left, pinchAnchor?.allowsDrag(to: rawPoint) == false { return }
             let now = CACurrentMediaTime()
             let dt = max(now - lastLongPressTime, 1.0 / 240.0)
             let delta = CGSize(width: rawPoint.x - lastLongPressPoint.x, height: rawPoint.y - lastLongPressPoint.y)
@@ -893,6 +907,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
                 isSpatialTouch($0) && $0.phase != .ended && $0.phase != .cancelled
             }.count
             if activeSpatialCount > 1 {
+                pinchAnchor = nil
                 singleTapMaxTouches = max(singleTapMaxTouches, activeSpatialCount)
                 if doubleTapDragTouch != nil { endDoubleTapDrag() }
             } else if activeSpatialCount == 1, canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging,
@@ -918,7 +933,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
                     doubleTapDragTouch = touch
                     doubleTapDragLastPoint = point
                     doubleTapDragLastTime = now
-                    let cursor = cursorPointForTouch(point)
+                    let cursor = cursorPointForTouch(pinchAnchor?.target ?? point)
                     triggerLightHaptic()
                     sendButton(.left, isDown: true, at: cursor)
                     showHoldRing(at: cursor, color: Self.leftDragRingColor)
@@ -958,6 +973,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         super.touchesMoved(touches, with: event)
         if let dragTouch = doubleTapDragTouch, touches.contains(dragTouch), canReceiveMouse {
             let point = dragTouch.location(in: self)
+            if pinchAnchor?.allowsDrag(to: point) == false { return }
             let now = CACurrentMediaTime()
             let dt = max(now - doubleTapDragLastTime, 1.0 / 240.0)
             let delta = CGSize(width: point.x - doubleTapDragLastPoint.x, height: point.y - doubleTapDragLastPoint.y)
@@ -993,10 +1009,12 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
                let startPoint = singleTapStartPoint,
                let startTime = singleTapStartTime,
                now - startTime <= pointerModel.doubleTapWindow,
-               hypot(point.x - startPoint.x, point.y - startPoint.y) <= Self.dragAllowableMovement,
-               allowsDirectTouch(at: point) {
-                pendingFirstTapCursorPoint = cursorPointForTouch(point)
-                pointerModel.registerTapUp(at: point, time: now)
+               hypot(point.x - startPoint.x, point.y - startPoint.y) <= Self.dragAllowableMovement {
+                let tapPoint = pinchAnchor?.target ?? point
+                if allowsDirectTouch(at: tapPoint) {
+                    pendingFirstTapCursorPoint = cursorPointForTouch(tapPoint)
+                    pointerModel.registerTapUp(at: tapPoint, time: now)
+                }
             }
             singleTapTouch = nil
             singleTapStartPoint = nil

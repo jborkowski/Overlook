@@ -442,7 +442,7 @@ private struct PadTouchModeSettingsSection: View {
             #endif
         } footer: {
             #if os(visionOS)
-            Text("Direct Touch clicks where you look or tap. Trackpad moves the remote pointer relative to your drag with smooth acceleration.")
+            Text("Trackpad clicks at the remote cursor. Pinch and move your hand to move it. Direct Touch clicks where you look or tap.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             #else

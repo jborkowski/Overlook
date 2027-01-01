@@ -23,13 +23,7 @@ public enum PadTouchMode: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    public static var defaultMode: PadTouchMode {
-        #if os(visionOS)
-        .direct
-        #else
-        .trackpad
-        #endif
-    }
+    public static let defaultMode: PadTouchMode = .trackpad
 
     public static func resolved(_ rawValue: String?) -> Self {
         rawValue.flatMap(Self.init(rawValue:)) ?? .defaultMode

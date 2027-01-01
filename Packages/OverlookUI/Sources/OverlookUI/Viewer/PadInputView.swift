@@ -4,6 +4,17 @@ import UIKit
 import OverlookFoundation
 import OverlookInput
 import OverlookStreaming
+#if os(visionOS)
+import GameController
+
+extension UIWindow {
+    var isActiveKeyboardWindow: Bool {
+        // A visible scene can stay foregroundActive with its own key window behind another app.
+        isKeyWindow && traitCollection.activeAppearance != .inactive &&
+            windowScene?.activationState == .foregroundActive && UIApplication.shared.applicationState == .active
+    }
+}
+#endif
 
 struct PadInputView: UIViewRepresentable {
     var gestures = ViewerGesturePreferences()
@@ -64,12 +75,32 @@ struct PadInputView: UIViewRepresentable {
 class PadKeyboardResponder: UIView {
     weak var inputOwner: PadInputContainerView?
 
+    #if os(visionOS)
+    private static weak var keyboardOwner: PadKeyboardResponder?
+
+    override var canBecomeFirstResponder: Bool {
+        Self.keyboardOwner === self && inputOwner?.canReceiveKeyboard == true
+    }
+
+    func claimKeyboard() {
+        guard inputOwner?.canReceiveKeyboard == true else { return }
+        if let previous = Self.keyboardOwner, previous !== self {
+            guard previous.resignFirstResponder() else { return }
+        }
+        Self.keyboardOwner = self
+        if !isFirstResponder, !becomeFirstResponder() { Self.keyboardOwner = nil }
+    }
+    #else
     override var canBecomeFirstResponder: Bool { inputOwner?.canReceiveKeyboard == true }
+    #endif
 
     @discardableResult
     override func resignFirstResponder() -> Bool {
         let wasFirstResponder = isFirstResponder
         let didResign = super.resignFirstResponder()
+        #if os(visionOS)
+        if didResign, Self.keyboardOwner === self { Self.keyboardOwner = nil }
+        #endif
         if wasFirstResponder, didResign { inputOwner?.releaseHardwareKeys() }
         return didResign
     }
@@ -171,6 +202,8 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var pinchMotion = PinchSequence.Motion.pointer
     private var pendingClicks: Task<Void, Never>?
     private let motionLabel = UILabel()
+    private lazy var actionMenu = UIEditMenuInteraction(delegate: self)
+    private var pendingMenu: Task<Void, Never>?
     private var nextPinchRightClick = false
     private var pendingRightClickClear = false
     private var onConsumeNextPinchRightClick: (() -> Void)?
@@ -241,12 +274,12 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     private var isTouchDragging: Bool { longPressDragButton != nil || doubleTapDragTouch != nil }
     #else
-    private var isTouchDragging: Bool { longPressDragButton != nil }
+    private var isTouchDragging: Bool { longPressDragButton != nil || pendingMenu != nil }
     #endif
     private var canReceiveInput: Bool { isInputEnabled && window?.isKeyWindow == true }
     fileprivate var canReceiveKeyboard: Bool {
         #if os(visionOS)
-        guard window?.windowScene?.activationState == .foregroundActive else { return false }
+        guard window?.isActiveKeyboardWindow == true else { return false }
         #endif
         return canReceiveInput && isKeyboardCaptureEnabled
     }
@@ -285,7 +318,11 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         configureHoldRingLayer()
 
         #if os(visionOS)
+        registerForTraitChanges([UITraitActiveAppearance.self]) { (view: PadInputContainerView, _) in
+            if view.traitCollection.activeAppearance == .inactive { view.loseWindowFocus() }
+        }
         addInteraction(UIPointerInteraction(delegate: self))
+        addInteraction(actionMenu)
         motionLabel.backgroundColor = UIColor.black.withAlphaComponent(0.7)
         motionLabel.textColor = .white
         motionLabel.textAlignment = .center
@@ -476,7 +513,6 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         let videoChanged = self.videoView !== videoView
         let managerChanged = self.inputManager !== inputManager
         #if os(visionOS)
-        // A visible visionOS window can remain key in its scene while another app is in use.
         let shouldFocus = self.showsKeyboard != showsKeyboard && (showsKeyboard || softwareKeyboard.isFirstResponder)
         self.onConsumeNextPinchRightClick = onConsumeNextPinchRightClick
         if !nextPinchRightClick {
@@ -556,6 +592,8 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             NotificationCenter.default.removeObserver(self, name: UIWindow.didResignKeyNotification, object: window)
             #if os(visionOS)
             NotificationCenter.default.removeObserver(self, name: UIScene.willDeactivateNotification, object: window.windowScene)
+            NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
+            NotificationCenter.default.removeObserver(self, name: .GCKeyboardDidDisconnect, object: nil)
             #endif
             if window.isKeyWindow { inputManager?.cancelPaste() }
             releaseInput()
@@ -571,23 +609,35 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             NotificationCenter.default.addObserver(self, selector: #selector(windowKeyStatusChanged(_:)), name: UIWindow.didResignKeyNotification, object: window)
             #if os(visionOS)
             if let scene = window.windowScene {
-                NotificationCenter.default.addObserver(self, selector: #selector(sceneWillDeactivate(_:)), name: UIScene.willDeactivateNotification, object: scene)
+                NotificationCenter.default.addObserver(self, selector: #selector(focusLost(_:)), name: UIScene.willDeactivateNotification, object: scene)
             }
+            NotificationCenter.default.addObserver(self, selector: #selector(focusLost(_:)), name: UIApplication.willResignActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(focusLost(_:)), name: .GCKeyboardDidDisconnect, object: nil)
             #endif
         }
         updateWindowInput()
     }
 
     #if os(visionOS)
-    @objc private func sceneWillDeactivate(_ notification: Notification) {
+    @objc private func focusLost(_ notification: Notification) {
+        if notification.name == .GCKeyboardDidDisconnect, !isFirstResponder, !softwareKeyboard.isFirstResponder { return }
+        loseWindowFocus()
+    }
+
+    private func loseWindowFocus() {
+        inputManager?.cancelPaste()
         releaseInput()
         resignKeyboard()
+        if showsKeyboard { onHideKeyboard?() }
     }
     #endif
 
     @objc private func windowKeyStatusChanged(_ notification: Notification) {
         if notification.name == UIWindow.didResignKeyNotification { inputManager?.cancelPaste() }
         updateWindowInput()
+        #if os(visionOS)
+        if notification.name == UIWindow.didResignKeyNotification, showsKeyboard { onHideKeyboard?() }
+        #endif
     }
 
     private func updateWindowInput() {
@@ -625,7 +675,11 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private func focusKeyboard() {
         guard canReceiveKeyboard else { return }
         let responder: PadKeyboardResponder = showsKeyboard ? softwareKeyboard : self
+        #if os(visionOS)
+        responder.claimKeyboard()
+        #else
         if !responder.isFirstResponder { responder.becomeFirstResponder() }
+        #endif
     }
 
     private func resignKeyboard() {
@@ -712,6 +766,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         softwareKeyboard.clearPendingModifiers(deferExternalCallback: deferCallbacks)
         pinchAnchor = nil
         #if os(visionOS)
+        pendingMenu?.cancel()
+        pendingMenu = nil
+        actionMenu.dismissMenu()
         pendingClicks?.cancel()
         pendingClicks = nil
         _ = pinches.takeClicks()
@@ -964,6 +1021,42 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     }
 
     @objc private func handleTouchDrag(_ gesture: UILongPressGestureRecognizer) {
+        #if os(visionOS)
+        if gesture.state == .began, !pinches.pending {
+            guard canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging else { return }
+            consumeNextPinchRightClick()
+            focusKeyboard()
+            let point = gesture.location(in: self)
+            let cursor = cursorPointForTouch(pinchAnchor?.target ?? point)
+            // Ignore drift while closing the pinch. Only motion after the ring starts a drag.
+            pinchAnchor = PinchAnchor(origin: point, cursor: cursor)
+            lastLongPressPoint = point
+            lastLongPressTime = CACurrentMediaTime()
+            showHoldRing(at: cursor, color: Self.leftDragRingColor)
+            pendingMenu = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                guard let self else { return }
+                pendingMenu = nil
+                hideHoldRing()
+                guard canReceiveMouse, pointerButtons.isEmpty, inputManager?.isTypingPassword == false,
+                      touchDrag.state == .began || touchDrag.state == .changed else { return }
+                actionMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: cursor))
+            }
+            return
+        }
+        if let pendingMenu {
+            let moving = gesture.state == .changed
+            if moving, pinchAnchor?.allowsDrag(to: gesture.location(in: self)) != true { return }
+            pendingMenu.cancel()
+            self.pendingMenu = nil
+            guard moving, canReceiveMouse, let cursor = pointerModel.virtualPosition else {
+                hideHoldRing()
+                return
+            }
+            longPressDragButton = .left
+            sendButton(.left, isDown: true, at: cursor)
+        }
+        #endif
         handleLongPressDrag(gesture, button: .left, ringColor: Self.leftDragRingColor)
     }
 
@@ -1309,6 +1402,29 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 }
 
 #if os(visionOS)
+extension PadInputContainerView: @MainActor UIEditMenuInteractionDelegate {
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard canReceiveMouse, let inputManager else { return nil }
+        let copy = UIAction(title: "Copy Screen Text…", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+            guard let self, canReceiveMouse else { return }
+            self.inputManager?.performRemoteKeyboardAction(.copyScreenText)
+        }
+        let paste = UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard"),
+                             attributes: inputManager.canTypeMacClipboard ? [] : .disabled) { [weak self] _ in
+            guard let self, canReceiveMouse else { return }
+            self.inputManager?.performRemoteKeyboardAction(.paste)
+        }
+        let point = configuration.sourcePoint
+        let rightClick = UIAction(title: "Right-Click", image: UIImage(systemName: "contextualmenu.and.cursorarrow")) { [weak self] _ in
+            guard let self, canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging else { return }
+            sendButton(.right, isDown: true, at: point)
+            sendButton(.right, isDown: false, at: point)
+        }
+        return UIMenu(children: [copy, paste, rightClick])
+    }
+}
+
 extension PadInputContainerView: UIPointerInteractionDelegate {
     func pointerInteraction(_ interaction: UIPointerInteraction, regionFor request: UIPointerRegionRequest,
                             defaultRegion: UIPointerRegion) -> UIPointerRegion? {

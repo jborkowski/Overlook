@@ -326,7 +326,7 @@ struct RemoteKeyboardShortcutRow: View {
         }
         #if os(iOS) || os(visionOS)
         .background(alignment: .topLeading) {
-            ShortcutKeyRecorder(isRecording: isRecording, onKey: handleRecording)
+            ShortcutKeyRecorder(isRecording: isRecording, onKey: handleRecording, onFocusLost: stopRecording)
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
         }
@@ -478,7 +478,11 @@ private struct ViewerGestureSettings: View {
         } header: {
             Text("Touch gestures")
         } footer: {
+            #if os(visionOS)
+            Text("Move when the ring appears to drag. Keep holding still for Copy Screen Text, Paste, and Right-Click.")
+            #else
             Text("Pointer speed applies to Trackpad mode. Hold until the ring appears, then move to drag.")
+            #endif
         }
         #endif
     }
@@ -521,8 +525,19 @@ private struct PadTouchModeSettingsSection: View {
 private struct ShortcutKeyRecorder: UIViewRepresentable {
     let isRecording: Bool
     let onKey: (UIKey) -> Void
+    let onFocusLost: () -> Void
 
-    func makeUIView(context: Context) -> KeyView { KeyView() }
+    func makeUIView(context: Context) -> KeyView {
+        let view = KeyView()
+        #if os(visionOS)
+        view.registerForTraitChanges([UITraitActiveAppearance.self]) { (view: KeyView, _) in
+            guard view.traitCollection.activeAppearance == .inactive, view.onKey != nil else { return }
+            view.resignFirstResponder()
+            onFocusLost()
+        }
+        #endif
+        return view
+    }
 
     func updateUIView(_ uiView: KeyView, context: Context) {
         uiView.onKey = isRecording ? onKey : nil
@@ -538,7 +553,12 @@ private struct ShortcutKeyRecorder: UIViewRepresentable {
     final class KeyView: UIView {
         var onKey: ((UIKey) -> Void)?
 
-        override var canBecomeFirstResponder: Bool { onKey != nil }
+        override var canBecomeFirstResponder: Bool {
+            #if os(visionOS)
+            guard window?.isActiveKeyboardWindow == true else { return false }
+            #endif
+            return onKey != nil
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -546,7 +566,7 @@ private struct ShortcutKeyRecorder: UIViewRepresentable {
         }
 
         func updateFirstResponder() {
-            if onKey != nil, window != nil {
+            if canBecomeFirstResponder, window != nil {
                 if !isFirstResponder { becomeFirstResponder() }
             } else if isFirstResponder {
                 resignFirstResponder()
@@ -554,7 +574,7 @@ private struct ShortcutKeyRecorder: UIViewRepresentable {
         }
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            guard let onKey else {
+            guard canBecomeFirstResponder, let onKey else {
                 super.pressesBegan(presses, with: event)
                 return
             }

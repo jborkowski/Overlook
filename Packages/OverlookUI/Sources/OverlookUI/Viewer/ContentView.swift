@@ -1128,7 +1128,11 @@ public struct ContentView: View {
         #else
         guard let window = webRTCManager.videoView?.window else { return }
         let hasFocus = { @MainActor [weak window] in
+            #if os(visionOS)
+            window?.isActiveKeyboardWindow == true && canSendPadInput
+            #else
             window?.isKeyWindow == true && canSendPadInput && UIApplication.shared.applicationState == .active
+            #endif
         }
         #endif
         guard hasFocus() else { return }

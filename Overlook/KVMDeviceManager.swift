@@ -6,8 +6,8 @@ import CryptoKit
 import Security
 import Synchronization
 
-private let keychainLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook", category: "keychain")
-private let tlsLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook", category: "tls")
+private let keychainLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "me.thebo.Overlook", category: "keychain")
+private let tlsLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "me.thebo.Overlook", category: "tls")
 
 @MainActor
 @Observable
@@ -1240,7 +1240,7 @@ actor DeviceCredentialStore: DeviceCredentialStoring {
         case password
 
         var service: String {
-            "\(Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook").\(rawValue)"
+            "\(Bundle.main.bundleIdentifier ?? "me.thebo.Overlook").\(rawValue)"
         }
     }
 

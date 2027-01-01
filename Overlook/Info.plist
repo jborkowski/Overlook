@@ -6,7 +6,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.rcawston.Overlook</string>
+			<string>me.thebo.Overlook</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>overlook</string>
@@ -18,5 +18,12 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_comet._tcp</string>
+		<string>_kvm._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Overlook needs local network access to discover and connect to KVM devices on your network.</string>
 </dict>
 </plist>

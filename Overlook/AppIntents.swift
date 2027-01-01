@@ -4,7 +4,7 @@ import CoreSpotlight
 import Foundation
 import OSLog
 
-private let intentsLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook", category: "intents")
+private let intentsLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "me.thebo.Overlook", category: "intents")
 
 enum OverlookURL {
     /// Extracts a machine identifier (name, host, or `host:port`) from an `overlook://` URL.

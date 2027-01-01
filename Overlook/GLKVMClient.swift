@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 import Synchronization
 
-private let glkvmLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.rcawston.Overlook", category: "glkvm")
+private let glkvmLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "me.thebo.Overlook", category: "glkvm")
 
 typealias GLKVMJSONObject = [String: JSONValue]
 

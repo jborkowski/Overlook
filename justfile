@@ -14,7 +14,7 @@ setup-notary key key_id issuer profile="overlook-notary":
     xcrun notarytool store-credentials "{{profile}}" --key "{{key}}" --key-id "{{key_id}}" --issuer "{{issuer}}"
 
 # Build, thin to arm64, sign (Developer ID + notarize, or Apple Development fallback), package DMG/ZIP, and upload GitHub Release.
-release-arm64 version="1.7.0" identity="" notary_profile="overlook-notary":
+release-arm64 version="1.8.0" identity="" notary_profile="overlook-notary":
     #!/usr/bin/env bash
     set -euo pipefail
 

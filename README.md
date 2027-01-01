@@ -91,10 +91,25 @@ Select an image to view it at full size.
 
 The pictured configuration is a Mac connected to a GL.iNet KVM displaying an Omarchy desktop. The ATX panel can show power off even while the PC is running. Check the remote screen before using a hardware button.
 
+## Architecture
+
+`Overlook/` is a thin app shell (`OverlookApp.swift`, assets, entitlements, and `Info.plist`) wired to six local Swift packages under `Packages/`:
+
+```text
+Overlook/                App entry point, commands, assets, entitlements
+Packages/
+├── OverlookFoundation/  Core models, profiles, shortcuts, session recovery
+├── OverlookOCR/         On-device Vision text recognition
+├── OverlookDevice/      GLKVM HTTP client, device store, virtual media, App Intents
+├── OverlookInput/       Exclusive keyboard capture, HID mapping, paste runner
+├── OverlookStreaming/   WebRTC session, Metal renderer, CoreAudio bridge (pins WebRTC)
+└── OverlookUI/          Shared Mac/iPad views, settings, viewer chrome
+```
+
 ## Guides and development
 
 - Connection setup, keyboard layouts, file sharing, device trust, and troubleshooting. [User guide](docs/guide.md)
-- Build verification and the eleven standalone Swift test suites. [Development checks](docs/testing.md)
+- Build verification and the 19 Swift test suites (`just test`). [Development checks](docs/testing.md)
 - The Mac and iPad Debug and Release build jobs. [Xcode workflow](.github/workflows/objective-c-xcode.yml)
 
 ## License

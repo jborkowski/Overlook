@@ -1,0 +1,359 @@
+import Foundation
+import Observation
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
+import OverlookFoundation
+import OverlookDevice
+import OverlookInput
+import OverlookStreaming
+
+@MainActor
+@Observable
+final class ViewerSessionCoordinator {
+    struct Context {
+        let webRTCManager: WebRTCManager
+        let inputManager: InputManager
+        let kvmDeviceManager: KVMDeviceManager
+        let sessionRecovery: SessionRecovery
+        let powerProfile: PowerProfile
+    }
+
+    var deviceChoice: KVMDevice?
+    var isConnected = false
+    var isReconnecting = false
+
+    var passwordPrompt: PasswordPrompt?
+    var pendingPassword = ""
+    var pendingTwoFactorCode = ""
+    var pendingRememberPassword = false
+    var connectionErrorMessage: String?
+    var pendingCertificateChange: PendingCertificateChange?
+
+    var showingConnections = false
+    var didAutoOpenConnections = false
+    var pendingAutoOpenConnections = false
+
+    var isVideoRenderingPaused = false
+
+    #if os(iOS)
+    var isSuspended = false
+    #else
+    var isSystemSleeping = false
+    @ObservationIgnored var backgroundPauseTask: Task<Void, Never>?
+    private static let backgroundStreamPauseDelay: Duration = .seconds(30)
+
+    var isSuspended: Bool { isSystemSleeping }
+    #endif
+
+    func selectedDevice(in context: Context) -> KVMDevice? {
+        KVMDevice.selection(in: context.kvmDeviceManager.availableDevices, preferring: deviceChoice)
+    }
+
+    func connectToDevice(
+        _ device: KVMDevice,
+        password: String? = nil,
+        twoFactorCode: String? = nil,
+        rememberPassword: Bool? = nil,
+        context: Context,
+        onHideOverlaysForMobile: () -> Void = {}
+    ) {
+        guard let attempt = context.kvmDeviceManager.beginConnectionAttempt() else { return }
+        #if os(iOS)
+        showingConnections = false
+        onHideOverlaysForMobile()
+        #endif
+        Task { @MainActor in
+            defer { context.kvmDeviceManager.endConnectionAttempt(attempt) }
+            do {
+                let connectedDevice = try await context.kvmDeviceManager.connectToDevice(
+                    device, attempt: attempt, password: password, twoFactorCode: twoFactorCode,
+                    rememberPassword: rememberPassword)
+                guard context.kvmDeviceManager.isCurrentAttempt(attempt) else { return }
+                deviceChoice = connectedDevice
+                isConnected = true
+                showingConnections = false
+
+                do {
+                    try await context.kvmDeviceManager.finishConnection(to: connectedDevice, attempt: attempt, prepareInput: { client in
+                        #if os(iOS)
+                        guard !self.isSuspended else { return }
+                        #endif
+                        context.inputManager.setGLKVMClient(client)
+                        context.inputManager.setKeyboardDevice(connectedDevice)
+                        #if os(macOS)
+                        context.inputManager.startFullInputCapture()
+                        #endif
+                    }) {
+                        guard !self.isSuspended else { return }
+                        let client = context.kvmDeviceManager.glkvmClient
+                        let turn = try? await client?.getTurnCredentials()
+                        guard context.kvmDeviceManager.isCurrentAttempt(attempt),
+                              context.kvmDeviceManager.glkvmClient === client, !self.isSuspended else { return }
+                        // A re-login can still have the previous WebRTC session.
+                        context.webRTCManager.disconnect()
+                        try await context.webRTCManager.connect(to: connectedDevice, turnCredentials: turn)
+                    }
+                } catch {
+                    guard context.kvmDeviceManager.isCurrentAttempt(attempt), !(error is CancellationError) else { return }
+                    print("WebRTC connect failed (API is still connected): \(error)")
+                }
+            } catch let mismatch as DeviceCertificateMismatch {
+                guard context.kvmDeviceManager.isCurrentAttempt(attempt) else { return }
+                if let connected = context.kvmDeviceManager.connectedDevice, mismatch.concerns(connected) {
+                    endSession(context: context)
+                }
+                pendingCertificateChange = PendingCertificateChange(
+                    device: device, password: password,
+                    twoFactorCode: twoFactorCode, rememberPassword: rememberPassword, mismatch: mismatch)
+            } catch {
+                guard context.kvmDeviceManager.isCurrentAttempt(attempt), !(error is CancellationError) else { return }
+                if let kvmError = error as? KVMError, kvmError.promptsForPassword {
+                    // Prefill only. The password is sent when the user clicks Connect.
+                    let savedPassword = kvmError == .passwordRejected ? nil : await context.kvmDeviceManager.savedPassword(for: device)
+                    guard context.kvmDeviceManager.isCurrentAttempt(attempt) else { return }
+                    // With 2FA, keep what was typed: the code may be what was missing or wrong.
+                    pendingPassword = (kvmError.needsTwoFactorCode ? password : nil) ?? savedPassword ?? ""
+                    pendingTwoFactorCode = ""
+                    pendingRememberPassword = rememberPassword ?? context.kvmDeviceManager.hasSavedPassword(for: device)
+                    passwordPrompt = PasswordPrompt(
+                        device: device,
+                        message: kvmError.passwordPromptMessage(for: device, prefilled: password == nil && savedPassword != nil),
+                        needsTwoFactorCode: kvmError.needsTwoFactorCode)
+                } else {
+                    print("Failed to connect: \(error)")
+                    isConnected = false
+                    connectionErrorMessage = String(describing: error)
+                }
+            }
+        }
+    }
+
+    func recoverySignal(context: Context) -> SessionRecovery.Signal {
+        let session = context.kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init)
+        if isSuspended || isVideoRenderingPaused || context.webRTCManager.isStreamPausedForBackground {
+            return .init(session: session, healthy: true, interrupted: false)
+        }
+        let healthy = context.webRTCManager.isConnected && !context.webRTCManager.isStreamStalled &&
+            !context.inputManager.isGLKVMWebSocketLost && !context.webRTCManager.signalingLost
+        let lost = context.webRTCManager.isStreamStalled || context.inputManager.isGLKVMWebSocketLost ||
+            (context.webRTCManager.hasEverConnectedToStream && !context.webRTCManager.isConnected) ||
+            context.webRTCManager.signalingLost || context.webRTCManager.connectFailureMessage != nil
+        return .init(
+            session: session,
+            healthy: healthy,
+            interrupted: lost && !isReconnecting && !context.kvmDeviceManager.isStartingConnection
+        )
+    }
+
+    func recoverSession(device: KVMDevice?, client: GLKVMClient?, context: Context) async -> SessionRecovery.Result {
+        guard let device, let client else { return .retry }
+        func current() -> Bool {
+            !Task.isCancelled && context.kvmDeviceManager.glkvmClient === client && context.kvmDeviceManager.connectedDevice?.id == device.id
+        }
+        guard current(), !context.kvmDeviceManager.isStartingConnection, !isReconnecting else { return .retry }
+        do {
+            try await client.authCheck()
+        } catch GLKVMClient.ClientError.httpError(let status, _) where status == 401 || status == 403 {
+            return .attention("Your session expired. Choose Reconnect to sign in.")
+        } catch is DeviceCertificateMismatch {
+            return .attention("The KVM certificate changed. Choose Reconnect to review it.")
+        } catch {
+            return .retry
+        }
+        guard current() else { return .retry }
+        await context.inputManager.reconnectGLKVMWebSocket()
+        guard current() else { return .retry }
+        let turn = try? await client.getTurnCredentials()
+        guard current() else { return .retry }
+        await context.webRTCManager.reconnect(to: device, turnCredentials: turn)
+        return .negotiating
+    }
+
+    /// Rebuilds the device WebSocket (input, and what keeps the streamer running) and the
+    /// WebRTC session. If the device no longer accepts the session token, e.g. after kvmd
+    /// restarted, it goes through the normal connect path instead, which asks for the password.
+    func reconnectToConnectedDevice(resuming: Bool = false, context: Context) {
+        guard !isSuspended,
+              !context.kvmDeviceManager.isStartingConnection,
+              !isReconnecting,
+              let device = context.kvmDeviceManager.connectedDevice else { return }
+        let client = context.kvmDeviceManager.glkvmClient
+        if resuming, let client {
+            context.sessionRecovery.prepareForResume(session: ObjectIdentifier(client))
+        } else {
+            context.sessionRecovery.stop()
+        }
+        isReconnecting = true
+        Task { @MainActor in
+            defer {
+                if client === context.kvmDeviceManager.glkvmClient {
+                    isReconnecting = false
+                }
+            }
+            let rejected = if let client { await isSessionRejected(by: client) } else { false }
+            guard !isSuspended, client === context.kvmDeviceManager.glkvmClient else { return }
+            if rejected {
+                connectToDevice(device, context: context)
+                return
+            }
+            if resuming {
+                context.inputManager.setGLKVMClient(client)
+            } else {
+                await context.inputManager.reconnectGLKVMWebSocket()
+            }
+            guard !isSuspended, client === context.kvmDeviceManager.glkvmClient else { return }
+            let turn = try? await client?.getTurnCredentials()
+            guard !isSuspended, client === context.kvmDeviceManager.glkvmClient else { return }
+            await context.webRTCManager.reconnect(to: device, turnCredentials: turn)
+        }
+    }
+
+    /// True only if the device answered and refused the token, or presented a changed
+    /// certificate (the connect path then shows the certificate warning). Other failures, such
+    /// as the device still restarting, are left to the reconnect to report.
+    func isSessionRejected(by client: GLKVMClient) async -> Bool {
+        do {
+            try await client.authCheck()
+            return false
+        } catch GLKVMClient.ClientError.httpError(let statusCode, _) {
+            return statusCode == 401 || statusCode == 403
+        } catch is DeviceCertificateMismatch {
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func syncKVMStreamerThrottle(_ shouldThrottle: Bool, context: Context) {
+        guard let client = context.kvmDeviceManager.glkvmClient else { return }
+        if shouldThrottle {
+            Task {
+                await context.powerProfile.applyKVMThrottleIfNeeded(
+                    readState: {
+                        let state = try await client.getStreamerState()
+                        return PowerProfile.StreamerThrottleSnapshot(
+                            desiredFps: state.params?.desiredFps ?? 60,
+                            h264Bitrate: state.params?.h264Bitrate ?? 2000
+                        )
+                    },
+                    applyParams: { try await client.setStreamerParams($0) }
+                )
+            }
+        } else {
+            Task {
+                await context.powerProfile.restoreKVMThrottleIfNeeded { try await client.setStreamerParams($0) }
+            }
+        }
+    }
+
+    func endSession(
+        showConnectionsOverlay: Bool = true,
+        context: Context,
+        onShowConnections: (() -> Void)? = nil,
+        onResetMobileUI: () -> Void = {}
+    ) {
+        context.sessionRecovery.stop()
+        isReconnecting = false
+        #if os(macOS)
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
+        #else
+        onResetMobileUI()
+        #endif
+        context.powerProfile.setActiveStream(false)
+        context.webRTCManager.setStatsPollingEnabled(false)
+        isVideoRenderingPaused = false
+        context.webRTCManager.setVideoRenderingPaused(false)
+        context.webRTCManager.disconnect(endingSession: true)
+
+        let client = context.kvmDeviceManager.glkvmClient
+        Task {
+            if let client {
+                await context.powerProfile.restoreKVMThrottleIfNeeded { try await client.setStreamerParams($0) }
+            }
+            try? await client?.setHidConnected(false)
+        }
+
+        isConnected = false
+        context.kvmDeviceManager.disconnectFromDevice()
+        context.inputManager.setGLKVMClient(nil)
+        context.inputManager.setKeyboardDevice(nil)
+        context.inputManager.stopFullInputCapture()
+        if showConnectionsOverlay {
+            onShowConnections?()
+        } else {
+            showingConnections = false
+        }
+    }
+
+    #if os(macOS)
+    func updateVideoRenderingPause(shouldPause: Bool, context: Context) {
+        if isVideoRenderingPaused != shouldPause {
+            isVideoRenderingPaused = shouldPause
+        }
+        context.webRTCManager.setVideoRenderingPaused(shouldPause)
+        context.powerProfile.setActiveStream(isConnected && !shouldPause)
+
+        if isConnected && shouldPause {
+            if !context.webRTCManager.isStreamPausedForBackground && backgroundPauseTask == nil {
+                backgroundPauseTask = Task { @MainActor in
+                    try? await Task.sleep(for: Self.backgroundStreamPauseDelay, tolerance: .seconds(5))
+                    guard !Task.isCancelled, isConnected, isVideoRenderingPaused, !context.webRTCManager.isStreamPausedForBackground else { return }
+                    backgroundPauseTask = nil
+                    await pauseStreamForBackground(context: context)
+                }
+            }
+        } else {
+            backgroundPauseTask?.cancel()
+            backgroundPauseTask = nil
+            if isConnected && !shouldPause && context.webRTCManager.isStreamPausedForBackground {
+                Task { @MainActor in
+                    await resumeStreamFromBackground(context: context)
+                }
+            }
+        }
+    }
+
+    func pauseStreamForBackground(context: Context) async {
+        await context.webRTCManager.pauseStreamForBackground()
+        await context.inputManager.setStreamRequested(false)
+    }
+
+    func resumeStreamFromBackground(context: Context) async {
+        guard isConnected,
+              !context.kvmDeviceManager.isStartingConnection,
+              !isReconnecting,
+              let device = context.kvmDeviceManager.connectedDevice else { return }
+        if let client = context.kvmDeviceManager.glkvmClient, await isSessionRejected(by: client) {
+            connectToDevice(device, context: context)
+            return
+        }
+        await context.inputManager.setStreamRequested(true)
+        let turn = try? await context.kvmDeviceManager.glkvmClient?.getTurnCredentials()
+        guard isConnected, context.kvmDeviceManager.connectedDevice?.id == device.id else { return }
+        await context.webRTCManager.resumeStreamFromBackground(turnCredentials: turn)
+    }
+
+    func reconcileSessionOnResume(context: Context) {
+        guard isConnected,
+              !context.kvmDeviceManager.isStartingConnection,
+              !isReconnecting,
+              !isVideoRenderingPaused else { return }
+        if context.webRTCManager.isStreamPausedForBackground {
+            Task { @MainActor in
+                await resumeStreamFromBackground(context: context)
+            }
+            return
+        }
+        if context.webRTCManager.signalingLost ||
+            context.webRTCManager.isStreamStalled ||
+            context.inputManager.isGLKVMWebSocketLost ||
+            (!context.webRTCManager.isConnected && !context.webRTCManager.isConnecting) {
+            reconnectToConnectedDevice(context: context)
+        }
+    }
+    #endif
+}

@@ -1,0 +1,455 @@
+import Foundation
+#if canImport(CoreVideo)
+import CoreVideo
+#endif
+import QuartzCore
+#if canImport(WebRTC)
+@preconcurrency import WebRTC
+
+struct SendableBox<T>: @unchecked Sendable {
+    let value: T
+}
+
+struct StreamHealthState: Sendable {
+    var lastVideoFrameTime: CFTimeInterval?
+    var fpsWindowStartTime: CFTimeInterval = 0
+    var fpsFrameCount: Int = 0
+    var lastFpsPublishTime: CFTimeInterval = 0
+    var lastPublishedFps: Double?
+    var statsPollingEnabled: Bool = false
+    var isVideoRenderingPaused: Bool = false
+    var isFrameCaptureEnabled: Bool = false
+    var lastFrameCaptureTime: CFTimeInterval = 0
+    var currentFrameBox: SendableBox<CVPixelBuffer>?
+    var ocrFrameSequence: UInt64 = 0
+
+    mutating func reset() {
+        lastVideoFrameTime = nil
+        fpsWindowStartTime = 0
+        fpsFrameCount = 0
+        lastFpsPublishTime = 0
+        lastPublishedFps = nil
+        currentFrameBox = nil
+    }
+}
+
+struct InboundRTPTracker {
+    var lastBytesReceived: Int64?
+    var lastBytesTimestamp: TimeInterval?
+    var lastJitterBufferDelaySeconds: Double?
+    var lastJitterBufferEmittedCount: Double?
+
+    mutating func reset() {
+        lastBytesReceived = nil
+        lastBytesTimestamp = nil
+        lastJitterBufferDelaySeconds = nil
+        lastJitterBufferEmittedCount = nil
+    }
+}
+
+struct InboundRTPStats {
+    let kbps: Int?
+    let playoutDelayMs: Int?
+    let jitterMs: Int?
+    let decodeMs: Int?
+    let packetsLost: Int?
+    let roundTripTimeMs: Int?
+    let codec: String?
+    let decoderImplementation: String?
+}
+
+extension WebRTCManager {
+    func setLastVideoFrameTime(_ time: CFTimeInterval?) {
+        streamHealthState.withLock { $0.lastVideoFrameTime = time }
+    }
+
+    func getLastVideoFrameTime() -> CFTimeInterval? {
+        streamHealthState.withLock { $0.lastVideoFrameTime }
+    }
+
+    public func setFrameCaptureEnabled(_ enabled: Bool) {
+        streamHealthState.withLock { state in
+            state.isFrameCaptureEnabled = enabled
+            if !enabled {
+                state.currentFrameBox = nil
+            }
+        }
+    }
+
+    public func setStatsPollingEnabled(_ enabled: Bool) {
+        guard statsPollingEnabled != enabled else { return }
+        statsPollingEnabled = enabled
+        streamHealthState.withLock { state in
+            state.statsPollingEnabled = enabled
+            if enabled {
+                state.fpsWindowStartTime = 0
+                state.fpsFrameCount = 0
+                state.lastFpsPublishTime = 0
+                state.lastPublishedFps = nil
+            }
+        }
+        if enabled, peerConnection != nil {
+            startLatencyMonitoring()
+        } else {
+            stopLatencyMonitoring()
+        }
+    }
+
+    public func setStatsPollInterval(_ interval: TimeInterval) {
+        guard abs(statsPollInterval - interval) > 0.01 else { return }
+        statsPollInterval = interval
+        if statsPollingEnabled && peerConnection != nil {
+            startLatencyMonitoring()
+        }
+    }
+
+    public func setVideoRenderingPaused(_ paused: Bool) {
+        guard isVideoRenderingPaused != paused else { return }
+        isVideoRenderingPaused = paused
+        streamHealthState.withLock { state in
+            state.isVideoRenderingPaused = paused
+            if !paused {
+                state.fpsWindowStartTime = 0
+                state.fpsFrameCount = 0
+                state.lastFpsPublishTime = 0
+                state.lastPublishedFps = nil
+                if state.lastVideoFrameTime != nil {
+                    state.lastVideoFrameTime = CACurrentMediaTime()
+                }
+            }
+        }
+        updateVideoViewAttachment()
+        if paused {
+            stopStreamHealthMonitoring()
+        } else {
+            connectedIceTime = CACurrentMediaTime()
+            setIfChanged(\.isStreamStalled, to: false)
+            setIfChanged(\.lastDisconnectReason, to: nil)
+            setIfChanged(\.lastVideoFrameAgeSeconds, to: nil)
+            if isConnected && !isStreamPausedForBackground {
+                startStreamHealthMonitoring()
+            }
+        }
+    }
+
+    func updateVideoViewAttachment() {
+        guard let videoTrack, let videoView else {
+            isVideoViewAttached = false
+            return
+        }
+        if isVideoRenderingPaused {
+#if os(iOS)
+            detachIOSVideoRenderers()
+#elseif os(macOS)
+            if isVideoViewAttached {
+                videoTrack.remove(videoView)
+                isVideoViewAttached = false
+            }
+#endif
+        } else if !isVideoViewAttached {
+            videoTrack.add(videoView)
+#if os(iOS)
+            videoTrack.add(self)
+#elseif os(macOS)
+            videoView.needsLayout = true
+            videoView.needsDisplay = true
+#endif
+            isVideoViewAttached = true
+        }
+    }
+
+#if os(iOS)
+    func detachIOSVideoRenderers() {
+        guard isVideoViewAttached, let videoTrack else { return }
+        if let videoView { videoTrack.remove(videoView) }
+        videoTrack.remove(self)
+        isVideoViewAttached = false
+    }
+#endif
+
+    func startLatencyMonitoring() {
+        stopLatencyMonitoring()
+        let interval = statsPollInterval
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.measureStreamStats()
+            }
+        }
+        timer.tolerance = interval * 0.25
+        connectionTimer = timer
+        Task { @MainActor [weak self] in
+            await self?.measureStreamStats()
+        }
+    }
+
+    func stopLatencyMonitoring() {
+        connectionTimer?.invalidate()
+        connectionTimer = nil
+    }
+
+    func startStreamHealthMonitoring() {
+        stopStreamHealthMonitoring()
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                guard self.isConnected, !self.isVideoRenderingPaused, !self.isStreamPausedForBackground else { return }
+                let now = CACurrentMediaTime()
+                let lastFrame = self.getLastVideoFrameTime()
+                let age = lastFrame.map { now - $0 }
+                let ageSeconds = age.map { max(0, Int($0.rounded())) }
+
+                if let age, age > self.streamStallThresholdSeconds {
+                    self.setIfChanged(\.lastVideoFrameAgeSeconds, to: ageSeconds)
+                    if !self.isStreamStalled {
+                        self.isStreamStalled = true
+                        self.lastDisconnectReason = "Video stream stalled"
+                    }
+                    return
+                }
+
+                if lastFrame == nil,
+                   let connectedAt = self.connectedIceTime,
+                   now - connectedAt > self.initialFrameTimeoutSeconds {
+                    self.setIfChanged(\.lastVideoFrameAgeSeconds, to: nil)
+                    if !self.isStreamStalled {
+                        self.isStreamStalled = true
+                        self.lastDisconnectReason = "Video stream stalled"
+                    }
+                    return
+                }
+
+                self.setIfChanged(\.lastVideoFrameAgeSeconds, to: self.statsPollingEnabled ? ageSeconds : nil)
+                if self.isStreamStalled {
+                    self.isStreamStalled = false
+                    self.lastDisconnectReason = nil
+                }
+            }
+        }
+        timer.tolerance = 0.5
+        streamHealthTimer = timer
+    }
+
+    func stopStreamHealthMonitoring() {
+        streamHealthTimer?.invalidate()
+        streamHealthTimer = nil
+    }
+
+    private func parseInboundRTPStats(
+        from report: RTCStatisticsReport,
+        mediaKind: String,
+        now: TimeInterval,
+        tracker: inout InboundRTPTracker
+    ) -> InboundRTPStats? {
+        var bytesReceived: Int64?
+        var jitterSeconds: Double?
+        var jitterBufferDelaySeconds: Double?
+        var jitterBufferEmittedCount: Double?
+        var totalDecodeTimeSeconds: Double?
+        var framesDecoded: Double?
+        var packetsLost: Int?
+        var currentRoundTripTimeSeconds: Double?
+        var codecId: String?
+        var decoderImplementation: String?
+
+        for statistic in report.statistics.values {
+            if statistic.type == "candidate-pair" {
+                let selected = (statistic.values["selected"] as? Bool)
+                    ?? ((statistic.values["selected"] as? NSNumber)?.boolValue)
+                    ?? false
+                guard selected else { continue }
+                if let rtt = (statistic.values["currentRoundTripTime"] as? NSNumber)?.doubleValue {
+                    currentRoundTripTimeSeconds = rtt
+                }
+                continue
+            }
+
+            guard statistic.type == "inbound-rtp" else { continue }
+            if let kind = statistic.values["kind"] as? String, kind != mediaKind { continue }
+            if let mediaType = statistic.values["mediaType"] as? String, mediaType != mediaKind { continue }
+
+            bytesReceived = (statistic.values["bytesReceived"] as? NSNumber)?.int64Value
+            jitterSeconds = (statistic.values["jitter"] as? NSNumber)?.doubleValue
+            jitterBufferDelaySeconds = (statistic.values["jitterBufferDelay"] as? NSNumber)?.doubleValue
+            jitterBufferEmittedCount = (statistic.values["jitterBufferEmittedCount"] as? NSNumber)?.doubleValue
+            totalDecodeTimeSeconds = (statistic.values["totalDecodeTime"] as? NSNumber)?.doubleValue
+            framesDecoded = (statistic.values["framesDecoded"] as? NSNumber)?.doubleValue
+            packetsLost = (statistic.values["packetsLost"] as? NSNumber)?.intValue
+            codecId = statistic.values["codecId"] as? String
+            decoderImplementation = statistic.values["decoderImplementation"] as? String
+            break
+        }
+
+        guard let bytesReceived else {
+            tracker.reset()
+            return nil
+        }
+
+        var kbps: Int?
+        if let lastBytes = tracker.lastBytesReceived, let lastTs = tracker.lastBytesTimestamp {
+            let dt = now - lastTs
+            let db = Double(bytesReceived - lastBytes)
+            if dt > 0, db >= 0 {
+                kbps = Int((db * 8.0 / dt) / 1000.0)
+            }
+        }
+
+        let playoutDelayMs: Int? = {
+            guard let jitterBufferDelaySeconds,
+                  let jitterBufferEmittedCount,
+                  jitterBufferEmittedCount > 0 else {
+                return nil
+            }
+            if let lastDelay = tracker.lastJitterBufferDelaySeconds,
+               let lastEmitted = tracker.lastJitterBufferEmittedCount {
+                let dDelay = jitterBufferDelaySeconds - lastDelay
+                let dEmit = jitterBufferEmittedCount - lastEmitted
+                if dDelay >= 0, dEmit > 0 {
+                    return Int(((dDelay / dEmit) * 1000.0).rounded())
+                }
+            }
+            return Int(((jitterBufferDelaySeconds / jitterBufferEmittedCount) * 1000.0).rounded())
+        }()
+
+        let decodeMs: Int? = {
+            guard let totalDecodeTimeSeconds, let framesDecoded, framesDecoded > 0 else { return nil }
+            return Int(((totalDecodeTimeSeconds / framesDecoded) * 1000.0).rounded())
+        }()
+
+        let codec: String? = codecId.flatMap { id in
+            guard let mimeType = report.statistics[id]?.values["mimeType"] as? String else { return nil }
+            if mimeType.hasPrefix("video/") { return String(mimeType.dropFirst("video/".count)) }
+            if mimeType.hasPrefix("audio/") { return String(mimeType.dropFirst("audio/".count)) }
+            return mimeType
+        }
+        let decoder = decoderImplementation.flatMap { $0.isEmpty ? nil : $0 }
+
+        tracker.lastBytesReceived = bytesReceived
+        tracker.lastBytesTimestamp = now
+        tracker.lastJitterBufferDelaySeconds = jitterBufferDelaySeconds
+        tracker.lastJitterBufferEmittedCount = jitterBufferEmittedCount
+
+        return InboundRTPStats(
+            kbps: kbps,
+            playoutDelayMs: playoutDelayMs,
+            jitterMs: jitterSeconds.map { Int(($0 * 1000.0).rounded()) },
+            decodeMs: decodeMs,
+            packetsLost: packetsLost,
+            roundTripTimeMs: currentRoundTripTimeSeconds.map { Int(($0 * 1000.0).rounded()) },
+            codec: codec,
+            decoderImplementation: decoder
+        )
+    }
+
+    func applyVideoStats(_ stats: InboundRTPStats?) {
+        if stats == nil { videoRTPTracker.reset() }
+        setIfChanged(\.inboundVideoKbps, to: stats?.kbps)
+        setIfChanged(\.inboundVideoPlayoutDelayMs, to: stats?.playoutDelayMs)
+        setIfChanged(\.inboundVideoJitterMs, to: stats?.jitterMs)
+        setIfChanged(\.inboundVideoDecodeMs, to: stats?.decodeMs)
+        setIfChanged(\.inboundVideoCodec, to: stats?.codec)
+        setIfChanged(\.inboundVideoDecoder, to: stats?.decoderImplementation)
+        setIfChanged(\.inboundVideoPacketsLost, to: stats?.packetsLost)
+        setIfChanged(\.iceCurrentRoundTripTimeMs, to: stats?.roundTripTimeMs)
+        setIfChanged(\.latency, to: stats?.roundTripTimeMs ?? 0)
+    }
+
+    func applyAudioStats(_ stats: InboundRTPStats?) {
+        if stats == nil { audioRTPTracker.reset() }
+        setIfChanged(\.inboundAudioKbps, to: stats?.kbps)
+        setIfChanged(\.inboundAudioPlayoutDelayMs, to: stats?.playoutDelayMs)
+        setIfChanged(\.inboundAudioJitterMs, to: stats?.jitterMs)
+        setIfChanged(\.inboundAudioPacketsLost, to: stats?.packetsLost)
+        setIfChanged(\.audioIceCurrentRoundTripTimeMs, to: stats?.roundTripTimeMs)
+    }
+
+    private func measureStreamStats() async {
+        guard statsPollingEnabled, !isStreamPausedForBackground, let peerConnection else {
+            applyVideoStats(nil)
+            applyAudioStats(nil)
+            return
+        }
+
+        let videoReport = await peerConnection.statistics()
+        guard !isStreamPausedForBackground, self.peerConnection === peerConnection else { return }
+        let videoStats = parseInboundRTPStats(from: videoReport, mediaKind: "video", now: CACurrentMediaTime(), tracker: &videoRTPTracker)
+        applyVideoStats(videoStats)
+        guard videoStats != nil else { return }
+
+        guard let audioPeerConnection else {
+            applyAudioStats(nil)
+            return
+        }
+
+        let audioReport = await audioPeerConnection.statistics()
+        guard !isStreamPausedForBackground, self.audioPeerConnection === audioPeerConnection else { return }
+        let audioStats = parseInboundRTPStats(from: audioReport, mediaKind: "audio", now: CACurrentMediaTime(), tracker: &audioRTPTracker)
+        applyAudioStats(audioStats)
+    }
+}
+
+// MARK: - RTCVideoRenderer
+extension WebRTCManager: RTCVideoRenderer {
+    nonisolated public func renderFrame(_ frame: RTCVideoFrame?) {
+        guard let frame else { return }
+
+        let now = CACurrentMediaTime()
+        let minInterval: CFTimeInterval = 0.5
+
+        let fpsToPublish: Double? = streamHealthState.withLock { state in
+#if os(iOS)
+            guard !state.isVideoRenderingPaused else { return nil }
+#endif
+            state.lastVideoFrameTime = now
+
+            if state.isFrameCaptureEnabled,
+               now - state.lastFrameCaptureTime >= minInterval,
+               let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
+                state.lastFrameCaptureTime = now
+                state.currentFrameBox = SendableBox(value: cvBuffer.pixelBuffer)
+                state.ocrFrameSequence &+= 1
+            }
+
+            guard state.statsPollingEnabled, !state.isVideoRenderingPaused else {
+                return nil
+            }
+
+            if state.fpsWindowStartTime == 0 {
+                state.fpsWindowStartTime = now
+                state.lastFpsPublishTime = now
+            }
+
+            state.fpsFrameCount += 1
+
+            guard now - state.lastFpsPublishTime >= 0.5 else { return nil }
+            let dt = now - state.fpsWindowStartTime
+            // Both the title and the statistics panel display whole frames per second.
+            let fps = dt > 0 ? (Double(state.fpsFrameCount) / dt).rounded() : nil
+            state.fpsWindowStartTime = now
+            state.fpsFrameCount = 0
+            state.lastFpsPublishTime = now
+
+            guard let fps, fps != state.lastPublishedFps else { return nil }
+            state.lastPublishedFps = fps
+            return fps
+        }
+
+        if let fpsToPublish {
+            Task { @MainActor in
+                guard self.statsPollingEnabled, !self.isVideoRenderingPaused, !self.isStreamPausedForBackground else { return }
+                self.setIfChanged(\.inboundFps, to: fpsToPublish)
+            }
+        }
+    }
+
+    nonisolated public func setSize(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        Task { @MainActor in
+#if os(iOS)
+            guard self.isVideoViewAttached else { return }
+#endif
+            self.setIfChanged(\.videoSize, to: size)
+        }
+    }
+}
+#endif

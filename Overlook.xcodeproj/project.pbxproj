@@ -8,81 +8,21 @@
 
 /* Begin PBXBuildFile section */
 		01000001 /* OverlookApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000001 /* OverlookApp.swift */; };
-		01000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000002 /* ContentView.swift */; };
 		01000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 02000003 /* Assets.xcassets */; };
-		01000006 /* WebRTCManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000006 /* WebRTCManager.swift */; };
-		01000007 /* InputManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000007 /* InputManager.swift */; };
-		01000008 /* OCRManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000008 /* OCRManager.swift */; };
-		01000009 /* KVMDeviceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000009 /* KVMDeviceManager.swift */; };
-		01000011 /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000011 /* JSONValue.swift */; };
-		01000015 /* GLKVMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000015 /* GLKVMClient.swift */; };
-		01000016 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 14000001 /* WebRTC */; };
-		01000017 /* WebUISettingsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000016 /* WebUISettingsPanel.swift */; };
-		01000018 /* OCRViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000017 /* OCRViews.swift */; };
-		01000019 /* ConnectSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000018 /* ConnectSheets.swift */; };
-		0100001A /* ContentControlBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000019 /* ContentControlBar.swift */; };
-		0100001B /* VideoSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200001A /* VideoSurfaceView.swift */; };
-		0100001D /* CoreAudioDevices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200001C /* CoreAudioDevices.swift */; };
-		0100001E /* WebRTCAudioDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200001D /* WebRTCAudioDevice.swift */; };
-		0100001F /* WebRTCFactoryBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 02000021 /* WebRTCFactoryBuilder.m */; };
-		01000020 /* WindowSizeMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000022 /* WindowSizeMenu.swift */; };
-		01000030 /* RemoteKeyboardShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000030 /* RemoteKeyboardShortcuts.swift */; };
-		01000031 /* ExclusiveKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000031 /* ExclusiveKeyboard.swift */; };
-		01000032 /* ATXPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000032 /* ATXPower.swift */; };
-		01000033 /* VirtualMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000033 /* VirtualMedia.swift */; };
-		01000034 /* VirtualMediaPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000034 /* VirtualMediaPanel.swift */; };
-		01000036 /* DisplayProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000036 /* DisplayProfile.swift */; };
-		01000037 /* DisplayProfileChooser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000037 /* DisplayProfileChooser.swift */; };
-		01000038 /* CaptureFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000038 /* CaptureFrame.swift */; };
-		01000039 /* ConnectionNameEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000039 /* ConnectionNameEditor.swift */; };
-		0100003A /* AppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003A /* AppIntents.swift */; };
-		0100003B /* PowerProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003B /* PowerProfile.swift */; };
-		0100003C /* MetalVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003C /* MetalVideoView.swift */; };
-		0100003D /* VideoShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 0200003D /* VideoShaders.metal */; };
-		0100003E /* PadInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003E /* PadInputView.swift */; };
-		6F8FD783960D41AAAAA484CD /* SessionRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C153617ED81413883D96BC2 /* SessionRecovery.swift */; };
+		01000011 /* OverlookFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 14000001 /* OverlookFoundation */; };
+		01000012 /* OverlookOCR in Frameworks */ = {isa = PBXBuildFile; productRef = 14000002 /* OverlookOCR */; };
+		01000013 /* OverlookDevice in Frameworks */ = {isa = PBXBuildFile; productRef = 14000003 /* OverlookDevice */; };
+		01000014 /* OverlookInput in Frameworks */ = {isa = PBXBuildFile; productRef = 14000004 /* OverlookInput */; };
+		01000015 /* OverlookStreaming in Frameworks */ = {isa = PBXBuildFile; productRef = 14000005 /* OverlookStreaming */; };
+		01000016 /* OverlookUI in Frameworks */ = {isa = PBXBuildFile; productRef = 14000006 /* OverlookUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		02000001 /* OverlookApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlookApp.swift; sourceTree = "<group>"; };
-		02000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		02000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		02000005 /* Overlook.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Overlook.entitlements; sourceTree = "<group>"; };
-		02000006 /* WebRTCManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebRTCManager.swift; sourceTree = "<group>"; };
-		02000007 /* InputManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputManager.swift; sourceTree = "<group>"; };
-		02000008 /* OCRManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRManager.swift; sourceTree = "<group>"; };
-		02000009 /* KVMDeviceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KVMDeviceManager.swift; sourceTree = "<group>"; };
-		02000011 /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONValue.swift; sourceTree = "<group>"; };
-		02000015 /* GLKVMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GLKVMClient.swift; sourceTree = "<group>"; };
-		02000016 /* WebUISettingsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebUISettingsPanel.swift; sourceTree = "<group>"; };
-		02000017 /* OCRViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRViews.swift; sourceTree = "<group>"; };
-		02000018 /* ConnectSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectSheets.swift; sourceTree = "<group>"; };
-		02000019 /* ContentControlBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentControlBar.swift; sourceTree = "<group>"; };
-		0200001A /* VideoSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoSurfaceView.swift; sourceTree = "<group>"; };
-		0200001C /* CoreAudioDevices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioDevices.swift; sourceTree = "<group>"; };
-		0200001D /* WebRTCAudioDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebRTCAudioDevice.swift; sourceTree = "<group>"; };
-		0200001E /* RTCAudioDeviceShim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RTCAudioDeviceShim.h; sourceTree = "<group>"; };
-		0200001F /* Overlook-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Overlook-Bridging-Header.h"; sourceTree = "<group>"; };
-		02000020 /* WebRTCFactoryBuilder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WebRTCFactoryBuilder.h; sourceTree = "<group>"; };
-		02000021 /* WebRTCFactoryBuilder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WebRTCFactoryBuilder.m; sourceTree = "<group>"; };
-		02000022 /* WindowSizeMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowSizeMenu.swift; sourceTree = "<group>"; };
 		02000023 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		02000030 /* RemoteKeyboardShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteKeyboardShortcuts.swift; sourceTree = "<group>"; };
-		02000031 /* ExclusiveKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExclusiveKeyboard.swift; sourceTree = "<group>"; };
-		02000032 /* ATXPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ATXPower.swift; sourceTree = "<group>"; };
-		02000033 /* VirtualMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualMedia.swift; sourceTree = "<group>"; };
-		02000034 /* VirtualMediaPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualMediaPanel.swift; sourceTree = "<group>"; };
-		02000036 /* DisplayProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayProfile.swift; sourceTree = "<group>"; };
-		02000037 /* DisplayProfileChooser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayProfileChooser.swift; sourceTree = "<group>"; };
-		02000038 /* CaptureFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFrame.swift; sourceTree = "<group>"; };
-		02000039 /* ConnectionNameEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionNameEditor.swift; sourceTree = "<group>"; };
-		0200003A /* AppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntents.swift; sourceTree = "<group>"; };
-		0200003B /* PowerProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerProfile.swift; sourceTree = "<group>"; };
-		0200003C /* MetalVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalVideoView.swift; sourceTree = "<group>"; };
-		0200003D /* VideoShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = VideoShaders.metal; sourceTree = "<group>"; };
-		0200003E /* PadInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadInputView.swift; sourceTree = "<group>"; };
 		03000001 /* Overlook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Overlook.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		7C153617ED81413883D96BC2 /* SessionRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecovery.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -90,7 +30,12 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				01000016 /* WebRTC in Frameworks */,
+				01000011 /* OverlookFoundation in Frameworks */,
+				01000012 /* OverlookOCR in Frameworks */,
+				01000013 /* OverlookDevice in Frameworks */,
+				01000014 /* OverlookInput in Frameworks */,
+				01000015 /* OverlookStreaming in Frameworks */,
+				01000016 /* OverlookUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -109,40 +54,6 @@
 			isa = PBXGroup;
 			children = (
 				02000001 /* OverlookApp.swift */,
-				02000002 /* ContentView.swift */,
-				02000022 /* WindowSizeMenu.swift */,
-				02000019 /* ContentControlBar.swift */,
-				0200001A /* VideoSurfaceView.swift */,
-				0200003C /* MetalVideoView.swift */,
-				0200003D /* VideoShaders.metal */,
-				0200003E /* PadInputView.swift */,
-				02000017 /* OCRViews.swift */,
-				02000018 /* ConnectSheets.swift */,
-				02000016 /* WebUISettingsPanel.swift */,
-				02000015 /* GLKVMClient.swift */,
-				02000006 /* WebRTCManager.swift */,
-				0200001C /* CoreAudioDevices.swift */,
-				0200001D /* WebRTCAudioDevice.swift */,
-				02000021 /* WebRTCFactoryBuilder.m */,
-				02000020 /* WebRTCFactoryBuilder.h */,
-				0200001E /* RTCAudioDeviceShim.h */,
-				0200001F /* Overlook-Bridging-Header.h */,
-				02000007 /* InputManager.swift */,
-				02000030 /* RemoteKeyboardShortcuts.swift */,
-				02000031 /* ExclusiveKeyboard.swift */,
-				02000032 /* ATXPower.swift */,
-				02000033 /* VirtualMedia.swift */,
-				02000034 /* VirtualMediaPanel.swift */,
-				7C153617ED81413883D96BC2 /* SessionRecovery.swift */,
-				02000036 /* DisplayProfile.swift */,
-				02000037 /* DisplayProfileChooser.swift */,
-				02000038 /* CaptureFrame.swift */,
-				02000039 /* ConnectionNameEditor.swift */,
-				0200003A /* AppIntents.swift */,
-				0200003B /* PowerProfile.swift */,
-				02000008 /* OCRManager.swift */,
-				02000009 /* KVMDeviceManager.swift */,
-				02000011 /* JSONValue.swift */,
 				02000003 /* Assets.xcassets */,
 				02000005 /* Overlook.entitlements */,
 				02000023 /* Info.plist */,
@@ -175,7 +86,12 @@
 			);
 			name = Overlook;
 			packageProductDependencies = (
-				14000001 /* WebRTC */,
+				14000001 /* OverlookFoundation */,
+				14000002 /* OverlookOCR */,
+				14000003 /* OverlookDevice */,
+				14000004 /* OverlookInput */,
+				14000005 /* OverlookStreaming */,
+				14000006 /* OverlookUI */,
 			);
 			productName = Overlook;
 			productReference = 03000001 /* Overlook.app */;
@@ -207,7 +123,12 @@
 			);
 			mainGroup = 05000001;
 			packageReferences = (
-				15000001 /* XCRemoteSwiftPackageReference "WebRTC" */,
+				16000001 /* XCLocalSwiftPackageReference "Packages/OverlookFoundation" */,
+				16000002 /* XCLocalSwiftPackageReference "Packages/OverlookOCR" */,
+				16000003 /* XCLocalSwiftPackageReference "Packages/OverlookDevice" */,
+				16000004 /* XCLocalSwiftPackageReference "Packages/OverlookInput" */,
+				16000005 /* XCLocalSwiftPackageReference "Packages/OverlookStreaming" */,
+				16000006 /* XCLocalSwiftPackageReference "Packages/OverlookUI" */,
 			);
 			productRefGroup = 05000003 /* Products */;
 			projectDirPath = "";
@@ -235,37 +156,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				01000001 /* OverlookApp.swift in Sources */,
-				01000002 /* ContentView.swift in Sources */,
-				01000020 /* WindowSizeMenu.swift in Sources */,
-				0100001A /* ContentControlBar.swift in Sources */,
-				0100001B /* VideoSurfaceView.swift in Sources */,
-				0100003C /* MetalVideoView.swift in Sources */,
-				0100003D /* VideoShaders.metal in Sources */,
-				0100003E /* PadInputView.swift in Sources */,
-				01000017 /* WebUISettingsPanel.swift in Sources */,
-				01000018 /* OCRViews.swift in Sources */,
-				01000019 /* ConnectSheets.swift in Sources */,
-				01000015 /* GLKVMClient.swift in Sources */,
-				01000006 /* WebRTCManager.swift in Sources */,
-				0100001D /* CoreAudioDevices.swift in Sources */,
-				0100001E /* WebRTCAudioDevice.swift in Sources */,
-				0100001F /* WebRTCFactoryBuilder.m in Sources */,
-				01000007 /* InputManager.swift in Sources */,
-				01000030 /* RemoteKeyboardShortcuts.swift in Sources */,
-				01000031 /* ExclusiveKeyboard.swift in Sources */,
-				01000032 /* ATXPower.swift in Sources */,
-				01000033 /* VirtualMedia.swift in Sources */,
-				01000034 /* VirtualMediaPanel.swift in Sources */,
-				6F8FD783960D41AAAAA484CD /* SessionRecovery.swift in Sources */,
-				01000036 /* DisplayProfile.swift in Sources */,
-				01000037 /* DisplayProfileChooser.swift in Sources */,
-				01000038 /* CaptureFrame.swift in Sources */,
-				01000039 /* ConnectionNameEditor.swift in Sources */,
-				0100003A /* AppIntents.swift in Sources */,
-				0100003B /* PowerProfile.swift in Sources */,
-				01000008 /* OCRManager.swift in Sources */,
-				01000009 /* KVMDeviceManager.swift in Sources */,
-				01000011 /* JSONValue.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -408,12 +298,6 @@
 				DEVELOPMENT_TEAM = ATQ45662TX;
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
-				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*]" = (
-					WindowSizeMenu.swift,
-					WebRTCFactoryBuilder.m,
-					CoreAudioDevices.swift,
-					WebRTCAudioDevice.swift,
-				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Overlook/Info.plist;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
@@ -422,10 +306,7 @@
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
 				"INFOPLIST_KEY_UISupportedInterfaceOrientations[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = "$(inherited) @executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -434,10 +315,9 @@
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -Wno-deprecated-declarations";
 				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				"SWIFT_OBJC_BRIDGING_HEADER[sdk=macosx*]" = "Overlook/Overlook-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 2;
 			};
@@ -458,12 +338,6 @@
 				DEVELOPMENT_TEAM = ATQ45662TX;
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
-				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*]" = (
-					WindowSizeMenu.swift,
-					WebRTCFactoryBuilder.m,
-					CoreAudioDevices.swift,
-					WebRTCAudioDevice.swift,
-				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Overlook/Info.plist;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
@@ -472,10 +346,7 @@
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
 				"INFOPLIST_KEY_UISupportedInterfaceOrientations[sdk=iphone*]" = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = "$(inherited) @executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -484,10 +355,9 @@
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -Wno-deprecated-declarations";
 				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				SUPPORTED_PLATFORMS = "macosx iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				"SWIFT_OBJC_BRIDGING_HEADER[sdk=macosx*]" = "Overlook/Overlook-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 2;
 			};
@@ -516,22 +386,63 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCRemoteSwiftPackageReference section */
-		15000001 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/stasel/WebRTC";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 159.0.0;
-			};
+/* Begin XCLocalSwiftPackageReference section */
+		16000001 /* XCLocalSwiftPackageReference "Packages/OverlookFoundation" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/OverlookFoundation;
 		};
-/* End XCRemoteSwiftPackageReference section */
+		16000002 /* XCLocalSwiftPackageReference "Packages/OverlookOCR" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/OverlookOCR;
+		};
+		16000003 /* XCLocalSwiftPackageReference "Packages/OverlookDevice" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/OverlookDevice;
+		};
+		16000004 /* XCLocalSwiftPackageReference "Packages/OverlookInput" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/OverlookInput;
+		};
+		16000005 /* XCLocalSwiftPackageReference "Packages/OverlookStreaming" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/OverlookStreaming;
+		};
+		16000006 /* XCLocalSwiftPackageReference "Packages/OverlookUI" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/OverlookUI;
+		};
+/* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		14000001 /* WebRTC */ = {
+		14000001 /* OverlookFoundation */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 15000001 /* XCRemoteSwiftPackageReference "WebRTC" */;
-			productName = WebRTC;
+			package = 16000001 /* XCLocalSwiftPackageReference "Packages/OverlookFoundation" */;
+			productName = OverlookFoundation;
+		};
+		14000002 /* OverlookOCR */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 16000002 /* XCLocalSwiftPackageReference "Packages/OverlookOCR" */;
+			productName = OverlookOCR;
+		};
+		14000003 /* OverlookDevice */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 16000003 /* XCLocalSwiftPackageReference "Packages/OverlookDevice" */;
+			productName = OverlookDevice;
+		};
+		14000004 /* OverlookInput */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 16000004 /* XCLocalSwiftPackageReference "Packages/OverlookInput" */;
+			productName = OverlookInput;
+		};
+		14000005 /* OverlookStreaming */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 16000005 /* XCLocalSwiftPackageReference "Packages/OverlookStreaming" */;
+			productName = OverlookStreaming;
+		};
+		14000006 /* OverlookUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 16000006 /* XCLocalSwiftPackageReference "Packages/OverlookUI" */;
+			productName = OverlookUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

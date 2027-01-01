@@ -55,74 +55,37 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
 
-      - name: Run WebRTC-linked Swift tests (Debug)
-        if: matrix.platform == 'macOS' && matrix.configuration == 'Debug'
-        run: |
-          set -euo pipefail
-          out="$(mktemp -d)"
-          framework="$PWD/.build/Development/Build/Products/Debug"
-          xcrun clang -fobjc-arc -fmodules -Wno-deprecated-declarations -F "$framework" \
-            -c Overlook/WebRTCFactoryBuilder.m -o "$out/builder.o"
-          xcrun swiftc -swift-version 6 -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
-            -Xcc -Wno-deprecated-declarations -import-objc-header Overlook/Overlook-Bridging-Header.h \
-            Overlook/{AppIntents,ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift \
-            Overlook/{CoreAudioDevices,WebRTCAudioDevice,WebRTCManager,ExclusiveKeyboard,InputManager}.swift \
-            "$out/builder.o" Tests/{TestCredentials,SessionSafetyTests}.swift -o "$out/SessionSafety"
-          "$out/SessionSafety"
-
-          xcrun swiftc -swift-version 6 -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
-            Overlook/MetalVideoView.swift Tests/MetalVideoViewTests.swift -o "$out/MetalVideoView"
-          "$out/MetalVideoView"
-
   test:
-    name: Standalone Swift Tests (macOS)
+    name: Swift Package Tests (macOS + iOS Simulator)
     runs-on: macos-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Type-check iPad tests
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-swiftpm-${{ hashFiles('**/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-swiftpm-
+
+      - name: Run Swift package test suites (macOS)
         run: |
           set -euo pipefail
-          shared=(Overlook/{AppIntents,ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift)
-          check() {
-            local name="$1"
-            shift
-            xcrun --sdk iphonesimulator swiftc -swift-version 6 -typecheck \
-              -target arm64-apple-ios18.0-simulator "$@" "Tests/${name}Tests.swift"
-          }
-          check KeyboardCapture Overlook/{RemoteKeyboardShortcuts,ExclusiveKeyboard}.swift
-          check SoftwareKeyboardInput "${shared[@]}" Overlook/{ExclusiveKeyboard,InputManager}.swift
-          check VirtualMedia "${shared[@]}" Overlook/VirtualMedia.swift
+          swift test --package-path Packages/OverlookFoundation
+          swift test --package-path Packages/OverlookDevice
+          swift test --package-path Packages/OverlookInput
+          swift test --package-path Packages/OverlookStreaming
 
-      - name: Run standalone Swift test suites
+      - name: Build OverlookInput tests (iOS Simulator)
+        working-directory: Packages/OverlookInput
         run: |
           set -euo pipefail
-          out="$(mktemp -d)"
-          shared=(Overlook/{AppIntents,ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift)
-
-          check() {
-            local name="$1"
-            shift
-            xcrun swiftc -swift-version 6 -module-name "${name}Tests" "$@" "Tests/${name}Tests.swift" -o "$out/$name"
-            "$out/$name"
-          }
-
-          check KeyboardCapture Overlook/{RemoteKeyboardShortcuts,ExclusiveKeyboard}.swift
-          check CaptureFrameColor Overlook/CaptureFrame.swift
-          check DisplayProfile Overlook/DisplayProfile.swift
-          check SessionRecovery Overlook/SessionRecovery.swift
-          check PowerProfile Overlook/PowerProfile.swift
-          check DeviceSelection "${shared[@]}" Tests/TestCredentials.swift
-          check SessionSafety "${shared[@]}" Tests/TestCredentials.swift Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
-          check SignIn "${shared[@]}"
-          check ATXPower "${shared[@]}"
-          check ATXClient "${shared[@]}"
-          check SystemConfig "${shared[@]}"
-          check HardwareConfig "${shared[@]}"
-          check KeyboardMapping "${shared[@]}" Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
-          check RemoteLoginPassword "${shared[@]}" Tests/TestCredentials.swift Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
-          check VirtualMedia "${shared[@]}" Overlook/VirtualMedia.swift
-          check TLSPinning "${shared[@]}"
-          check AppIntents "${shared[@]}" Tests/TestCredentials.swift
+          xcodebuild build-for-testing \
+            -scheme OverlookInput \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .build/ios-dd \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO

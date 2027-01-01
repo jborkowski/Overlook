@@ -2,6 +2,13 @@
 
 team_id := "ATQ45662TX"
 
+# Run Swift package tests across all test packages.
+test:
+    swift test --package-path Packages/OverlookFoundation
+    swift test --package-path Packages/OverlookDevice
+    swift test --package-path Packages/OverlookInput
+    swift test --package-path Packages/OverlookStreaming
+
 # Store App Store Connect API key for Apple notarization in the macOS login Keychain (one-time setup).
 setup-notary key key_id issuer profile="overlook-notary":
     xcrun notarytool store-credentials "{{profile}}" --key "{{key}}" --key-id "{{key_id}}" --issuer "{{issuer}}"

@@ -20,6 +20,9 @@ struct WeakBox<T: AnyObject>: @unchecked Sendable {
 
 struct StreamHealthState: Sendable {
     var renderFrameSink: (@Sendable (RTCVideoFrame) -> Void)?
+    var rendererAttachmentID: UUID?
+    var renderedVideoSize: CGSize?
+    var isVideoSizePublicationPending = false
     var lastVideoFrameTime: CFTimeInterval?
     var fpsWindowStartTime: CFTimeInterval = 0
     var fpsFrameCount: Int = 0
@@ -171,7 +174,10 @@ extension WebRTCManager {
         } else {
             sink = nil
         }
-        streamHealthState.withLock { $0.renderFrameSink = sink }
+        streamHealthState.withLock { state in
+            state.renderFrameSink = sink
+            state.rendererAttachmentID = UUID()
+        }
         isVideoRendererAttached = true
         videoTrack.add(self)
 #if os(macOS)
@@ -182,7 +188,12 @@ extension WebRTCManager {
 
     func detachVideoRenderer() {
         guard isVideoRendererAttached else { return }
-        streamHealthState.withLock { $0.renderFrameSink = nil }
+        streamHealthState.withLock { state in
+            state.renderFrameSink = nil
+            state.rendererAttachmentID = nil
+            state.renderedVideoSize = nil
+            state.isVideoSizePublicationPending = false
+        }
         videoTrack?.remove(self)
         isVideoRendererAttached = false
     }
@@ -420,10 +431,20 @@ extension WebRTCManager: RTCVideoRenderer {
         let minInterval: CFTimeInterval = 0.5
 
         var renderFrameSink: (@Sendable (RTCVideoFrame) -> Void)?
+        var sizePublicationAttachmentID: UUID?
         let fpsToPublish: Double? = streamHealthState.withLock { state in
-            guard !state.isVideoRenderingPaused else { return nil }
+            guard !state.isVideoRenderingPaused, let attachmentID = state.rendererAttachmentID else { return nil }
             renderFrameSink = state.renderFrameSink
             state.lastVideoFrameTime = now
+
+            if renderFrameSink != nil,
+               let size = Self.renderedVideoSize(for: frame), size != state.renderedVideoSize {
+                state.renderedVideoSize = size
+                if !state.isVideoSizePublicationPending {
+                    state.isVideoSizePublicationPending = true
+                    sizePublicationAttachmentID = attachmentID
+                }
+            }
 
             if state.isFrameCaptureEnabled,
                now - state.lastFrameCaptureTime >= minInterval,
@@ -458,6 +479,18 @@ extension WebRTCManager: RTCVideoRenderer {
         }
 
         renderFrameSink?(frame)
+        if let attachmentID = sizePublicationAttachmentID {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let size = self.streamHealthState.withLock { state -> CGSize? in
+                    guard state.rendererAttachmentID == attachmentID else { return nil }
+                    state.isVideoSizePublicationPending = false
+                    return state.renderedVideoSize
+                }
+                guard let size, !self.isVideoRenderingPaused, !self.isStreamPausedForBackground else { return }
+                self.setIfChanged(\.videoSize, to: size)
+            }
+        }
         if let fpsToPublish {
             Task { @MainActor in
                 guard self.statsPollingEnabled, !self.isVideoRenderingPaused, !self.isStreamPausedForBackground else { return }
@@ -466,12 +499,42 @@ extension WebRTCManager: RTCVideoRenderer {
         }
     }
 
+    private nonisolated static func renderedVideoSize(for frame: RTCVideoFrame) -> CGSize? {
+        var width = Int(frame.width)
+        var height = Int(frame.height)
+        if let buffer = frame.buffer as? RTCCVPixelBuffer {
+            let pixels = buffer.pixelBuffer
+            switch CVPixelBufferGetPixelFormatType(pixels) {
+            case kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+                // Match MetalVideoView's visible crop, not the adapted RTC dimensions.
+                let pixelWidth = CVPixelBufferGetWidth(pixels)
+                let pixelHeight = CVPixelBufferGetHeight(pixels)
+                guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+                let crop = MetalVideoView.visibleCrop(buffer, width: pixelWidth, height: pixelHeight)
+                width = crop.width
+                height = crop.height
+            default:
+                break // Metal uses the adapted dimensions on the planar conversion path.
+            }
+        }
+        guard width > 0, height > 0 else { return nil }
+        return MetalVideoView.rotatedDisplaySize(width: width, height: height, rotation: frame.rotation)
+    }
+
     nonisolated public func setSize(_ size: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
-        Task { @MainActor in
-            guard self.isVideoRendererAttached else { return }
+        guard size.width > 0, size.height > 0,
+              let attachmentID = streamHealthState.withLock({ $0.rendererAttachmentID }) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isVideoRenderingPaused, !self.isStreamPausedForBackground else { return }
+            let canPublish = self.streamHealthState.withLock { state -> Bool? in
+                guard state.rendererAttachmentID == attachmentID else { return nil }
+                return state.renderedVideoSize == nil
+            }
+            guard let canPublish else { return }
             self.videoView?.setSize(size)
-            self.setIfChanged(\.videoSize, to: size)
+            // Once frames arrive, their visible dimensions supersede RTC's size hint.
+            if canPublish { self.setIfChanged(\.videoSize, to: size) }
         }
     }
 }

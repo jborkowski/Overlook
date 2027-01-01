@@ -58,7 +58,12 @@ enum SettingsPage: String, CaseIterable, Identifiable {
             #else
             "control pointer mode absolute relative polling sensitivity scroll rate direction jiggle"
             #endif
-        case .video: "screen display quality latency fps bitrate frame rate gop resolution orientation cursor edid hdmi streamer delay power low power thermal"
+        case .video:
+            #if os(visionOS)
+            "screen display quality latency fps bitrate frame rate gop resolution orientation cursor edid hdmi streamer delay power low power thermal window size dynamic scaling resize fit to video presets compact desktop large cinema points pixels"
+            #else
+            "screen display quality latency fps bitrate frame rate gop resolution orientation cursor edid hdmi streamer delay power low power thermal"
+            #endif
         case .audio: "sound speaker microphone mic input output playback reconnect"
         case .appearance: "theme light dark system color mode"
         case .hardware: "device info platform model temperature fan hid led outputs keyboard control keymap jiggler video mode streamer msd virtual storage atx power gpio fingerbot strength reset restart troubleshooting maintenance errors history"
@@ -374,7 +379,13 @@ struct WebUISettingsPanel: View {
                 case .keyboard: keyboardPage
                 case .shortcuts: shortcutsPage
                 case .mouse: mousePage
-                case .video: remoteControls { videoPage }
+                case .video:
+                    #if os(visionOS)
+                    Section("Window Size") {
+                        VisionWindowSizeControls()
+                    }
+                    #endif
+                    remoteControls { videoPage }
                 case .audio: audioPage
                 case .appearance: appearancePage
                 case .hardware: hardwarePage

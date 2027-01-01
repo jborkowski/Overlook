@@ -78,6 +78,7 @@ jobs:
           swift test --package-path Packages/OverlookDevice
           swift test --package-path Packages/OverlookInput
           swift test --package-path Packages/OverlookStreaming
+          swift test --package-path Packages/OverlookUI
 
       - name: Build OverlookInput tests (iOS Simulator)
         working-directory: Packages/OverlookInput

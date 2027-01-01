@@ -32,5 +32,9 @@ let package = Package(
                 "OverlookStreaming",
             ]
         ),
+        .testTarget(
+            name: "OverlookUITests",
+            dependencies: ["OverlookUI"]
+        ),
     ]
 )

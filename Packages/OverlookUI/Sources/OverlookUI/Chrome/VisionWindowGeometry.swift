@@ -1,7 +1,5 @@
-#if os(visionOS)
-import CoreGraphics
-import SwiftUI
-import UIKit
+import Foundation
+import Observation
 
 /// Spatial window sizing presets for Apple Vision Pro.
 ///
@@ -86,7 +84,7 @@ public enum VisionWindowPreset: String, CaseIterable, Identifiable, Sendable {
         )
     }
 
-    private static func sanitizedSize(_ size: CGSize?) -> CGSize? {
+    fileprivate static func sanitizedSize(_ size: CGSize?) -> CGSize? {
         guard let size,
               size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0 else {
@@ -108,115 +106,163 @@ public enum VisionWindowPreset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Manages spatial window scene sizing and one-shot initial aspect fitting on visionOS.
 @MainActor
-public final class VisionWindowGeometryController {
-    private weak var windowScene: UIWindowScene?
-    private var currentVideoSize: CGSize?
-    private var didAutoFitInitialVideo = false
-    private var autoFitGeneration: UInt64 = 0
-    private var pendingAutoFitWorkItem: DispatchWorkItem?
+protocol VisionWindowScene: AnyObject {
+    var windowSize: CGSize { get }
+    var isResizingWindow: Bool { get }
+    var resizesUniformly: Bool { get }
+    func resizeWindow(to size: CGSize, uniform: Bool, onError: @escaping @MainActor (Error) -> Void)
+}
 
-    public init() {}
+@MainActor @Observable
+final class VisionWindowGeometryController {
+    private static let preferenceKey = "overlook.vision.dynamicScaling"
+    private let defaults: UserDefaults
+    @ObservationIgnored private weak var scene: (any VisionWindowScene)?
+    @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var active = false
+    @ObservationIgnored private var pendingPreset: VisionWindowPreset?
+    @ObservationIgnored private var submitted = false
 
-    public func attach(to scene: UIWindowScene?) {
-        guard windowScene !== scene else { return }
-        cancelPendingAutoFit()
-        windowScene = scene
-        attemptInitialAutoFitIfNeeded()
+    private(set) var currentSize: CGSize = .zero
+    private(set) var videoSize: CGSize?
+    private(set) var failureMessage: String?
+    var isShowingControls = false
+    var isDynamic: Bool {
+        didSet {
+            guard oldValue != isDynamic else { return }
+            defaults.set(isDynamic, forKey: Self.preferenceKey)
+            schedule()
+        }
     }
 
-    public func updateVideoSize(_ size: CGSize?) {
-        guard let size,
-              size.width.isFinite, size.height.isFinite,
-              size.width > 0, size.height > 0 else {
-            cancelPendingAutoFit()
-            currentVideoSize = nil
-            didAutoFitInitialVideo = false
-            return
-        }
-        currentVideoSize = size
-        attemptInitialAutoFitIfNeeded()
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        isDynamic = defaults.object(forKey: Self.preferenceKey) as? Bool ?? true
     }
 
-    public func apply(_ preset: VisionWindowPreset, currentSize: CGSize? = nil, videoSize: CGSize? = nil) {
-        cancelPendingAutoFit()
-        guard let scene = windowScene else { return }
-        let effectiveCurrent = currentSize ?? resolvedSceneSize(for: scene)
-        let effectiveVideo = videoSize ?? currentVideoSize
-        let target = preset.targetSize(current: effectiveCurrent, videoSize: effectiveVideo)
-        requestSize(target, on: scene)
+    func attach(to scene: (any VisionWindowScene)?) {
+        guard self.scene !== scene else { return }
+        self.scene = scene
+        schedule()
     }
 
-    private func cancelPendingAutoFit() {
-        autoFitGeneration &+= 1
-        pendingAutoFitWorkItem?.cancel()
-        pendingAutoFitWorkItem = nil
+    func setActive(_ active: Bool) {
+        guard self.active != active else { return }
+        self.active = active
+        schedule()
     }
 
-    private func attemptInitialAutoFitIfNeeded() {
-        guard !didAutoFitInitialVideo,
-              let scene = windowScene,
-              let videoSize = currentVideoSize else {
-            return
-        }
-        if #available(visionOS 26.0, *), scene.effectiveGeometry.isInteractivelyResizing {
-            return
-        }
-        didAutoFitInitialVideo = true
-        let current = resolvedSceneSize(for: scene)
-        let target = VisionWindowPreset.fitToVideo.targetSize(current: current, videoSize: videoSize)
-        guard abs(target.width - current.width) > 1 || abs(target.height - current.height) > 1 else {
-            return
-        }
-        cancelPendingAutoFit()
-        let generation = autoFitGeneration
-        // Defer past the current SwiftUI update/layout pass, matching macOS WindowAspectRatioSetter.
-        let workItem = DispatchWorkItem { [weak self, weak scene] in
-            MainActor.assumeIsolated {
-                guard let self,
-                      let scene,
-                      self.autoFitGeneration == generation,
-                      self.windowScene === scene,
-                      self.currentVideoSize != nil else {
-                    return
-                }
-                self.pendingAutoFitWorkItem = nil
-                if #available(visionOS 26.0, *), scene.effectiveGeometry.isInteractivelyResizing {
-                    return
-                }
-                self.requestSize(target, on: scene)
+    func updateVideoSize(_ size: CGSize?) {
+        let valid = VisionWindowPreset.sanitizedSize(size)
+        guard videoSize != valid else { return }
+        videoSize = valid
+        if isDynamic || pendingPreset != nil { schedule() }
+    }
+
+    func windowDidResize(to size: CGSize) {
+        guard let valid = VisionWindowPreset.sanitizedSize(size) else { return }
+        currentSize = valid
+        if scene?.isResizingWindow == true {
+            failureMessage = nil
+            // A drag supersedes a submitted preset, but not one still waiting to run.
+            if submitted { pendingPreset = nil }
+            if submitted || (request == nil && isDynamic && videoSize != nil) {
+                schedule()
             }
         }
-        pendingAutoFitWorkItem = workItem
-        DispatchQueue.main.async(execute: workItem)
     }
 
-    private func requestSize(_ target: CGSize, on scene: UIWindowScene) {
-        guard target.width.isFinite, target.height.isFinite, target.width > 0, target.height > 0 else { return }
+    func apply(_ preset: VisionWindowPreset) {
+        pendingPreset = preset
+        schedule()
+        if scene == nil { failureMessage = "Waiting for the viewer window." }
+    }
+
+    private func schedule(retrying: Bool = false) {
+        request?.cancel()
+        request = nil
+        generation += 1
+        submitted = false
+        failureMessage = nil
+        guard active, let scene else { return }
+        request = Task { [weak self, weak scene, generation] in
+            // Only wait while a change is pending. The final drag event can still
+            // report an interactive resize, with no further size events afterward.
+            if retrying { try? await Task.sleep(for: .milliseconds(300)) }
+            while !Task.isCancelled, scene?.isResizingWindow == true {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard !Task.isCancelled, let self, let scene else { return }
+            let current = VisionWindowPreset.sanitizedSize(scene.windowSize) ?? self.currentSize
+            let uniform = self.isDynamic && self.videoSize != nil
+            let preset = self.pendingPreset ?? .fitToVideo
+            let target = (uniform || self.pendingPreset != nil)
+                ? preset.targetSize(current: current, videoSize: self.videoSize)
+                : current
+            self.windowDidResize(to: current)
+            if Self.matches(current, target), scene.resizesUniformly == uniform {
+                self.pendingPreset = nil
+                self.request = nil
+                return
+            }
+            self.submitted = true
+            scene.resizeWindow(to: target, uniform: uniform) { [weak self] error in
+                guard let self, self.generation == generation else { return }
+                if !retrying {
+                    self.schedule(retrying: true)
+                } else {
+                    self.pendingPreset = nil
+                    self.failureMessage = error.localizedDescription
+                }
+            }
+            // UIKit has no success callback. Check the actual geometry rather
+            // than treating a submitted (or silently constrained) size as applied.
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            self.request = nil
+            self.submitted = false
+            self.pendingPreset = nil
+            self.windowDidResize(to: scene.windowSize)
+            if !scene.isResizingWindow, !Self.matches(self.currentSize, target) || scene.resizesUniformly != uniform {
+                self.failureMessage = self.failureMessage ?? "visionOS couldn’t apply the requested window size. Try again."
+            }
+        }
+    }
+
+    private static func matches(_ size: CGSize, _ target: CGSize) -> Bool {
+        abs(size.width - target.width) <= 1 && abs(size.height - target.height) <= 1
+    }
+}
+
+#if os(visionOS)
+import SwiftUI
+import UIKit
+
+extension UIWindowScene: VisionWindowScene {
+    var windowSize: CGSize {
+        if #available(visionOS 26.0, *) {
+            return effectiveGeometry.coordinateSpace.bounds.size
+        }
+        return (keyWindow ?? windows.first)?.bounds.size ?? .zero
+    }
+
+    var isResizingWindow: Bool {
+        if #available(visionOS 26.0, *) { return effectiveGeometry.isInteractivelyResizing }
+        return false
+    }
+
+    var resizesUniformly: Bool { effectiveGeometry.resizingRestrictions == .uniform }
+
+    func resizeWindow(to size: CGSize, uniform: Bool, onError: @escaping @MainActor (Error) -> Void) {
         let preferences = UIWindowScene.GeometryPreferences.Vision(
-            size: target,
+            size: size,
             minimumSize: VisionWindowPreset.minimumWindowSize,
             maximumSize: VisionWindowPreset.maximumWindowSize,
-            resizingRestrictions: .freeform
+            resizingRestrictions: uniform ? .uniform : .freeform
         )
-        scene.requestGeometryUpdate(preferences) { _ in }
-    }
-
-    private func resolvedSceneSize(for scene: UIWindowScene) -> CGSize {
-        if #available(visionOS 26.0, *) {
-            let boundsSize = scene.effectiveGeometry.coordinateSpace.bounds.size
-            if boundsSize.width.isFinite, boundsSize.height.isFinite, boundsSize.width > 0, boundsSize.height > 0 {
-                return boundsSize
-            }
-        }
-        if let window = scene.keyWindow ?? scene.windows.first {
-            let boundsSize = window.bounds.size
-            if boundsSize.width.isFinite, boundsSize.height.isFinite, boundsSize.width > 0, boundsSize.height > 0 {
-                return boundsSize
-            }
-        }
-        return VisionWindowPreset.defaultFallbackSize
+        requestGeometryUpdate(preferences, errorHandler: onError)
     }
 }
 

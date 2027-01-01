@@ -108,11 +108,15 @@ public struct ContentView: View {
 
     public var body: some View {
         sessionPresentations(sessionCommands(sessionEvents(sessionContent)))
+            #if os(visionOS)
+            .environment(windowGeometryController)
+            #endif
     }
 
     private var sessionContent: some View {
         #if os(visionOS)
         viewer
+            .frame(minWidth: VisionWindowPreset.minWidth, minHeight: VisionWindowPreset.minHeight)
             .ornament(
                 visibility: isCleanView ? .visible : .hidden,
                 attachmentAnchor: .scene(.topTrailing)
@@ -155,11 +159,12 @@ public struct ContentView: View {
             .onChange(of: showsKeyboard) { _, showing in
                 if !showing { pendingVirtualModifiers = [] }
             }
-            .onGeometryChange(for: CGFloat.self) { geometry in
-                geometry.size.width
-            } action: { width in
-                visionWindowWidth = width
-                toolbarLayout = ContentControlBar.Layout(width: width)
+            .onGeometryChange(for: CGSize.self) { geometry in
+                geometry.size
+            } action: { size in
+                visionWindowWidth = size.width
+                toolbarLayout = ContentControlBar.Layout(width: size.width)
+                windowGeometryController.windowDidResize(to: size)
             }
             .visionWindowGeometry(controller: windowGeometryController, videoSize: webRTCManager.videoSize)
             .preferredColorScheme(preferredColorScheme)
@@ -372,9 +377,13 @@ public struct ContentView: View {
     private func windowEvents(_ content: some View) -> some View {
         content
             .onChange(of: scenePhase, initial: true) { _, phase in
+                #if os(visionOS)
+                windowGeometryController.setActive(phase == .active)
+                #endif
                 if phase != .active {
                     showsKeyboard = false
                     #if os(visionOS)
+                    windowGeometryController.isShowingControls = false
                     pendingVirtualModifiers = []
                     nextPinchRightClick = false
                     #endif
@@ -831,10 +840,7 @@ public struct ContentView: View {
             }
         }
         #if os(visionOS)
-        return bar.visionControls(
-            nextPinchRightClick: nextPinchRightClick,
-            onApplyWindowPreset: { windowGeometryController.apply($0, videoSize: webRTCManager.videoSize) }
-        )
+        return bar.visionControls(nextPinchRightClick: nextPinchRightClick)
         #else
         return bar
         #endif
@@ -1123,7 +1129,10 @@ public struct ContentView: View {
     }
 
     private var hasViewerOverlay: Bool {
-        showingAudio || showingSettings || session.showingConnections || hasPresentedSheetOrAlert ||
+        #if os(visionOS)
+        if windowGeometryController.isShowingControls { return true }
+        #endif
+        return showingAudio || showingSettings || session.showingConnections || hasPresentedSheetOrAlert ||
             mediaLibrary != nil || powerControls != nil || inputManager.pasteErrorMessage != nil
     }
 

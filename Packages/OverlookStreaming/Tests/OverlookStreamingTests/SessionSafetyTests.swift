@@ -238,10 +238,83 @@ struct SessionSafetyTests {
     #if os(macOS)
     private final class VideoProbe: NSView, RTCVideoRenderer {
         nonisolated let frames = Mutex(0)
+        nonisolated let size = Mutex<CGSize?>(nil)
         nonisolated func renderFrame(_ frame: RTCVideoFrame?) {
             if frame != nil { frames.withLock { $0 += 1 } }
         }
-        nonisolated func setSize(_ size: CGSize) {}
+        nonisolated func setSize(_ size: CGSize) {
+            self.size.withLock { $0 = size }
+        }
+    }
+
+    @Test
+    @MainActor
+    func videoSizeFollowsRenderedFramesWithoutSetSize() async throws {
+        RTCInitializeSSL()
+        let factory = RTCPeerConnectionFactory()
+        let track = factory.videoTrack(with: factory.videoSource(), trackId: "size-test")
+        let rtc = WebRTCManager()
+        let view = VideoProbe()
+        rtc.videoView = view
+        rtc.setVideoTrack(track)
+        defer { rtc.disconnect() }
+
+        var pixels: CVPixelBuffer?
+        try #require(CVPixelBufferCreate(nil, 128, 96, kCVPixelFormatType_32BGRA, nil, &pixels) == kCVReturnSuccess)
+        let buffer = RTCCVPixelBuffer(
+            pixelBuffer: try #require(pixels), adaptedWidth: 40, adaptedHeight: 20,
+            cropWidth: 80, cropHeight: 48, cropX: 16, cropY: 16
+        )
+        func render(_ rotation: RTCVideoRotation) {
+            rtc.renderFrame(RTCVideoFrame(buffer: buffer, rotation: rotation, timeStampNs: 0))
+        }
+        func flushMainQueue() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+
+        #expect(rtc.videoSize == nil)
+        render(._90) // Call the renderer directly so WebRTC cannot send a size hint.
+        await flushMainQueue()
+        let portrait = CGSize(width: 48, height: 80)
+        let landscape = CGSize(width: 80, height: 48)
+        #expect(view.frames.withLock { $0 } == 1)
+        #expect(view.size.withLock { $0 } == nil)
+        #expect(rtc.videoSize == portrait)
+
+        render(._180)
+        await flushMainQueue()
+        #expect(rtc.videoSize == landscape)
+
+        render(._270)
+        rtc.setVideoRenderingPaused(true)
+        rtc.setVideoRenderingPaused(false)
+        await flushMainQueue()
+        #expect(rtc.videoSize == landscape) // The queued portrait size was from the previous attachment.
+
+        let hint = CGSize(width: 40, height: 20)
+        rtc.setSize(hint)
+        await flushMainQueue()
+        #expect(view.size.withLock { $0 } == hint)
+        #expect(rtc.videoSize == hint) // The size hint still works before the first frame after reattachment.
+
+        render(._270) // Same dimensions as the discarded frame, now on the new attachment.
+        rtc.setSize(hint)
+        await flushMainQueue()
+        #expect(rtc.videoSize == portrait) // A hint cannot overwrite the dimensions Metal displays.
+
+        render(._0)
+        rtc.isStreamPausedForBackground = true
+        await flushMainQueue()
+        #expect(rtc.videoSize == portrait)
+        rtc.isStreamPausedForBackground = false
+
+        render(._90)
+        render(._0)
+        rtc.disconnect()
+        await flushMainQueue()
+        #expect(rtc.videoSize == nil)
     }
 
     @Test

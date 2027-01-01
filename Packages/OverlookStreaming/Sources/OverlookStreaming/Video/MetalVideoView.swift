@@ -331,7 +331,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         }
         guard let resolved = resolvedFrame else { return false }
 
-        let displaySize = rotatedDisplaySize(width: resolved.cropWidth, height: resolved.cropHeight, rotation: frame.rotation)
+        let displaySize = Self.rotatedDisplaySize(width: resolved.cropWidth, height: resolved.cropHeight, rotation: frame.rotation)
         let scale = Self.aspectFitScale(drawableSize: targetSize, videoSize: displaySize)
         var quadUniforms = VideoQuadUniforms(
             scale: scale,
@@ -464,6 +464,15 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         let uvMax: SIMD2<Float>
     }
 
+    nonisolated static func visibleCrop(
+        _ buffer: RTCCVPixelBuffer, width: Int, height: Int
+    ) -> (x: Int, y: Int, width: Int, height: Int) {
+        guard buffer.cropWidth > 0, buffer.cropHeight > 0 else { return (0, 0, width, height) }
+        let x = max(0, min(Int(buffer.cropX), width - 1))
+        let y = max(0, min(Int(buffer.cropY), height - 1))
+        return (x, y, min(Int(buffer.cropWidth), width - x), min(Int(buffer.cropHeight), height - y))
+    }
+
     private func resolveSourceAndUniforms(for frame: RTCVideoFrame) -> ResolvedFrame? {
         if let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
             let pb = cvBuffer.pixelBuffer
@@ -472,15 +481,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
             let bufH = CVPixelBufferGetHeight(pb)
             guard bufW > 0, bufH > 0 else { return nil }
 
-            let hasValidCrop = cvBuffer.cropWidth > 0 && cvBuffer.cropHeight > 0
-            let rawX = hasValidCrop ? Int(cvBuffer.cropX) : 0
-            let rawY = hasValidCrop ? Int(cvBuffer.cropY) : 0
-            let rawW = hasValidCrop ? Int(cvBuffer.cropWidth) : bufW
-            let rawH = hasValidCrop ? Int(cvBuffer.cropHeight) : bufH
-            let cropX = max(0, min(rawX, bufW - 1))
-            let cropY = max(0, min(rawY, bufH - 1))
-            let cropW = max(1, min(rawW, bufW - cropX))
-            let cropH = max(1, min(rawH, bufH - cropY))
+            let (cropX, cropY, cropW, cropH) = Self.visibleCrop(cvBuffer, width: bufW, height: bufH)
 
             let matrix = Self.ycbcrMatrixAttachment(from: pb)
             let uniforms = Self.colorUniforms(
@@ -679,7 +680,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         return .triPlanar(y: y, u: u, v: v, backing: .uploaded(slot))
     }
 
-    private func rotatedDisplaySize(width: Int, height: Int, rotation: RTCVideoRotation) -> CGSize {
+    nonisolated static func rotatedDisplaySize(width: Int, height: Int, rotation: RTCVideoRotation) -> CGSize {
         switch rotation {
         case ._90, ._270:
             return CGSize(width: height, height: width)

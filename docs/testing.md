@@ -17,7 +17,7 @@ For iPad, replace `generic/platform=macOS` with `generic/platform=iOS` (device) 
 
 ## Run the Swift package tests
 
-Run all 22 test suites (21 on macOS, plus `SoftwareKeyboardInputTests` on iOS/visionOS) across the four test packages with `just`:
+Run the macOS suites across all five test packages with `just`. `SoftwareKeyboardInputTests` runs separately on iOS/visionOS.
 
 ```bash
 just test
@@ -30,6 +30,7 @@ swift test --package-path Packages/OverlookFoundation
 swift test --package-path Packages/OverlookDevice
 swift test --package-path Packages/OverlookInput
 swift test --package-path Packages/OverlookStreaming
+swift test --package-path Packages/OverlookUI
 ```
 
 | Package | Suites | Coverage |
@@ -38,6 +39,7 @@ swift test --package-path Packages/OverlookStreaming
 | `OverlookDevice` | 9 | App Intents / `overlook://` URL routing, ATX state and requests, device selection, hardware and system config saves, 2FA sign-in, TLS pinning, virtual-drive transfers |
 | `OverlookInput` | 7 | 6 on macOS (exclusive keyboard capture and clipboard routing, keyboard/paste mapping, `MouseMoveRateTests`, natural scrolling overrides, `PadTouchPointerModelTests`, remote login password typing) + `SoftwareKeyboardInputTests` on iOS/visionOS |
 | `OverlookStreaming` | 2 | WebRTC-linked session safety (including pause, resume, OCR capture and disconnect) and GPU `MetalVideoView` shader compilation, color conversion, crop, rotation, frame reuse and in-flight texture lifetimes |
+| `OverlookUI` | 1 | Vision Pro window fitting during manual resizing, video changes, preset selection and rejected geometry requests |
 
 Device tests use isolated preferences and a fake credential store. The session suite exercises the real settings getter and connection path with an invalid signaling URL so no socket opens and no microphone or KVM is needed. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
 
@@ -86,7 +88,7 @@ Use a signed build on a physical iPad and a test KVM. Use disposable text for pa
 Use a signed build (`just vision`) on Apple Vision Pro (visionOS 26+) or run in the visionOS Simulator with a test KVM.
 
 1. Confirm the `VisionAppIcon` layered icon renders cleanly on the Home View with parallax depth and no dark borders.
-2. Confirm the app opens in a resizable 1280 × 760 window, performs a one-shot initial aspect auto-fit on the first video frame, and respects **Window Size** presets (**Fit to Video**, **Compact**, **Desktop**, **Large**, **Cinema**) and minimum sizing without clipping controls.
+2. Open **Window Size** from the toolbar at wide and narrow widths. Check the button highlights while open and **Settings → Video → Window Size** shows the same values. With **Dynamic Scaling** on, resize during connection, then switch the source from 16:9 to 4:3. Check that the window fits the video after you let go and follows the aspect change at the chosen width. Turn it off, resize freely, and verify the preference survives relaunch. Try **Fit to Video**, **Compact**, **Desktop**, **Large** and **Cinema**. Window dimensions in points should change without changing the source resolution in pixels.
 3. Verify the floating glass `.ornament` toolbar (including narrow compact overflow), toggling the `SpatialVirtualKeyBar` under **Keyboard**, and hiding/restoring chrome via Clean View and its top-trailing **Show Controls** button.
 4. Connect locally and over a VPN. Verify default **Direct Touch** eye-gaze + pinch (`.indirect`) alignment in all four corners, the one-shot **Next Pinch Right-Click** arm and auto-disarm behavior, two-hand pinch-hold right-drag (red hold ring), and **Trackpad** mode / paired mouse or trackpad input with drag, right-click, and two-finger scroll.
    - Click a small target repeatedly with the trackpad, both stationary and immediately after moving. Each click should release before the next, without starting a drag. Pinch the same target with slight hand drift; the click should land where the pinch started. Check that a larger motion still pans and a hold still drags.

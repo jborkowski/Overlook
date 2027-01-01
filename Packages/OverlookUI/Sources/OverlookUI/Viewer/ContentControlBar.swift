@@ -98,7 +98,6 @@ struct ContentControlBar: View {
     let canOpenDeviceTools: Bool
     #if os(visionOS)
     private var nextPinchRightClick = false
-    private var onApplyWindowPreset: (VisionWindowPreset) -> Void = { _ in }
     #endif
     let connectionsPopoverContent: () -> AnyView
     let audioPopoverContent: () -> AnyView
@@ -147,13 +146,9 @@ struct ContentControlBar: View {
     }
 
     #if os(visionOS)
-    func visionControls(
-        nextPinchRightClick: Bool,
-        onApplyWindowPreset: @escaping (VisionWindowPreset) -> Void
-    ) -> Self {
+    func visionControls(nextPinchRightClick: Bool) -> Self {
         var copy = self
         copy.nextPinchRightClick = nextPinchRightClick
-        copy.onApplyWindowPreset = onApplyWindowPreset
         return copy
     }
     #endif
@@ -173,22 +168,22 @@ struct ContentControlBar: View {
 
     var body: some View {
         #if os(visionOS)
-        let compact = layout == .minimal || layout == .menu || layout == .icons
+        let compact = isNarrowVisionLayout || layout == .icons
         HStack(spacing: 4) {
             connectionsButton
             if connected {
-                ornamentDivider
+                if !isNarrowVisionLayout { ornamentDivider }
                 padButton(.keyboard)
                 padButton(.nextPinchRightClick)
-                clipboardMenu
+                if !isNarrowVisionLayout { clipboardMenu }
                 padButton(.viewOnly)
                 audioButton
-                ornamentDivider
+                if !isNarrowVisionLayout { ornamentDivider }
             }
+            VisionWindowSizeButton(labeled: layout == .labeled)
             if compact {
                 compactOverflowMenu
             } else {
-                windowSizeMenu
                 touchModeMenu
                 if connected {
                     padButton(.media)
@@ -228,11 +223,20 @@ struct ContentControlBar: View {
         #endif
     }
 
+    #if os(visionOS)
+    private var isNarrowVisionLayout: Bool { layout == .menu || layout == .minimal }
+    #endif
+
     private var connectionsButton: some View {
-        Button { perform(.devices) } label: {
+        #if os(visionOS)
+        let showsName = !isNarrowVisionLayout
+        #else
+        let showsName = layout != .minimal
+        #endif
+        return Button { perform(.devices) } label: {
             HStack(spacing: 6) {
                 Image(systemName: "display.2")
-                if layout != .minimal {
+                if showsName {
                     Text(devices.connectedDevice?.displayName ?? "Connections")
                         .font(.headline)
                         .lineLimit(1)
@@ -241,10 +245,16 @@ struct ContentControlBar: View {
                         .frame(maxWidth: layout == .labeled ? 220 : 140)
                         #endif
                 }
+                #if os(visionOS)
+                if showsName {
+                    Image(systemName: "chevron.down").font(.caption.bold())
+                }
+                #else
                 Image(systemName: "chevron.down").font(.caption.bold())
+                #endif
             }
             #if os(visionOS)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, showsName ? 12 : 0)
             #endif
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Capsule())
@@ -296,12 +306,13 @@ struct ContentControlBar: View {
     private var compactOverflowMenu: some View {
         Menu {
             #if os(visionOS)
-            Menu {
-                windowSizeMenuContent
-            } label: {
-                Label("Window Size", systemImage: "aspectratio")
+            if isNarrowVisionLayout && connected {
+                Menu("Clipboard", systemImage: selectingText ? "text.viewfinder" : "clipboard") {
+                    clipboardCommands
+                }
+                .disabled(!hasEnabledClipboardCommand)
+                Divider()
             }
-            Divider()
             #endif
             touchModeMenuContent
             Divider()
@@ -317,31 +328,6 @@ struct ContentControlBar: View {
         #endif
         .accessibilityLabel("Viewer controls")
     }
-
-    #if os(visionOS)
-    private var windowSizeMenu: some View {
-        Menu {
-            windowSizeMenuContent
-        } label: {
-            Image(systemName: "aspectratio")
-                .frame(width: 44, height: 44)
-        }
-        .menuStyle(.borderlessButton)
-        .accessibilityLabel("Window Size")
-    }
-
-    @ViewBuilder
-    private var windowSizeMenuContent: some View {
-        ForEach(VisionWindowPreset.allCases) { preset in
-            Button {
-                onApplyWindowPreset(preset)
-            } label: {
-                Label(preset.title, systemImage: preset.symbol)
-            }
-            .disabled(preset == .fitToVideo && !canFit)
-        }
-    }
-    #endif
 
     private var touchModeMenu: some View {
         Menu {

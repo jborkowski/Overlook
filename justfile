@@ -8,6 +8,7 @@ test:
     swift test --package-path Packages/OverlookDevice
     swift test --package-path Packages/OverlookInput
     swift test --package-path Packages/OverlookStreaming
+    swift test --package-path Packages/OverlookUI
 
 # Store App Store Connect API key for Apple notarization in the macOS login Keychain (one-time setup).
 setup-notary key key_id issuer profile="overlook-notary":

@@ -248,6 +248,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         configureHoldRingLayer()
 
         #if os(visionOS)
+        addInteraction(UIPointerInteraction(delegate: self))
         let spatialTouchTypes: [NSNumber] = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
             NSNumber(value: UITouch.TouchType.indirect.rawValue),
@@ -1055,6 +1056,21 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         pointerButtons = buttons
     }
 }
+
+#if os(visionOS)
+extension PadInputContainerView: UIPointerInteractionDelegate {
+    func pointerInteraction(_ interaction: UIPointerInteraction, regionFor request: UIPointerRegionRequest,
+                            defaultRegion: UIPointerRegion) -> UIPointerRegion? {
+        let rect = currentVideoRect
+        guard canReceiveMouse, rect.contains(request.location) else { return nil }
+        return UIPointerRegion(rect: rect, identifier: nil)
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        .hidden()
+    }
+}
+#endif
 
 private final class PadSoftwareKeyboardResponder: PadKeyboardResponder, UIKeyInput {
     var autocapitalizationType: UITextAutocapitalizationType = .none

@@ -6,24 +6,47 @@ team_id := "ATQ45662TX"
 setup-notary key key_id issuer profile="overlook-notary":
     xcrun notarytool store-credentials "{{profile}}" --key "{{key}}" --key-id "{{key_id}}" --issuer "{{issuer}}"
 
-# Build, thin to arm64, sign with Developer ID, notarize, staple, package DMG/ZIP, and upload GitHub Release.
+# Build, thin to arm64, sign (Developer ID + notarize, or Apple Development fallback), package DMG/ZIP, and upload GitHub Release.
 release-arm64 version="1.6.0" identity="" notary_profile="overlook-notary":
     #!/usr/bin/env bash
     set -euo pipefail
 
     sign_id="{{identity}}"
-    if [[ -z "$sign_id" ]]; then
-        sign_id="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:.*({{team_id}})\)".*/\1/p' | head -n 1)"
+    use_dev_id=false
+    if [[ -n "$sign_id" ]]; then
+        if [[ "$sign_id" == "Developer ID Application:"* ]] || \
+           security find-identity -v -p codesigning | grep -F -- "$sign_id" | grep -q "Developer ID Application:"; then
+            use_dev_id=true
+        fi
+    else
+        sign_id="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:.*({{team_id}})\)".*/\1/p' | head -n 1 || true)"
+        if [[ -n "$sign_id" ]]; then
+            use_dev_id=true
+        else
+            while IFS= read -r sha; do
+                [[ -z "$sha" ]] && continue
+                if security find-certificate -a -Z -p -c "Apple Development:" | awk -v target="$sha" '
+                    /^SHA-1 hash:/ { match_sha = ($3 == target) }
+                    /BEGIN CERTIFICATE/,/END CERTIFICATE/ { if (match_sha) print }
+                ' | openssl x509 -noout -subject 2>/dev/null | grep -q "OU *= *{{team_id}}"; then
+                    sign_id="$sha"
+                    break
+                fi
+            done < <(security find-identity -v -p codesigning | awk '/"Apple Development:/ && length($2) == 40 { print $2 }')
+        fi
     fi
     if [[ -z "$sign_id" ]]; then
-        echo "Error: no Developer ID Application certificate found for team {{team_id}}." >&2
-        echo "Create one in Xcode -> Settings -> Accounts -> Manage Certificates -> + -> Developer ID Application." >&2
+        echo "Error: no Developer ID Application or Apple Development certificate found for team {{team_id}}." >&2
         exit 1
     fi
-    if ! xcrun notarytool history --keychain-profile "{{notary_profile}}" >/dev/null 2>&1; then
-        echo "Error: notarization keychain profile '{{notary_profile}}' is not configured." >&2
-        echo "Run: just setup-notary <path-to-AuthKey.p8> <key-id> <issuer-id>" >&2
-        exit 1
+    if [[ "$use_dev_id" == "true" ]]; then
+        if ! xcrun notarytool history --keychain-profile "{{notary_profile}}" >/dev/null 2>&1; then
+            echo "Error: notarization keychain profile '{{notary_profile}}' is not configured." >&2
+            echo "Run: just setup-notary <path-to-AuthKey.p8> <key-id> <issuer-id>" >&2
+            exit 1
+        fi
+    else
+        echo "Warning: no Developer ID Application certificate found for team {{team_id}}; signing with Apple Development ($sign_id, unnotarized)." >&2
     fi
 
     stage=".build/release/stage"
@@ -66,15 +89,20 @@ release-arm64 version="1.6.0" identity="" notary_profile="overlook-notary":
     ln -s /Applications .build/release/dmg/Applications
     hdiutil create -quiet -volname Overlook -srcfolder .build/release/dmg -format UDZO "$dmg"
     hdiutil verify -quiet "$dmg"
-    codesign --force --timestamp --sign "$sign_id" "$dmg"
+    if [[ "$use_dev_id" == "true" ]]; then
+        codesign --force --timestamp --sign "$sign_id" "$dmg"
 
-    xcrun notarytool submit "$dmg" --keychain-profile "{{notary_profile}}" --wait
-    xcrun stapler staple "$dmg"
-    xcrun stapler staple "$app"
-    xcrun stapler validate "$dmg"
-    xcrun stapler validate "$app"
-    spctl --assess --type execute --verbose=4 "$app"
-    spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
+        xcrun notarytool submit "$dmg" --keychain-profile "{{notary_profile}}" --wait
+        xcrun stapler staple "$dmg"
+        xcrun stapler staple "$app"
+        xcrun stapler validate "$dmg"
+        xcrun stapler validate "$app"
+        spctl --assess --type execute --verbose=4 "$app"
+        spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
+        release_notes="Signed with Developer ID Application ({{team_id}}) and notarized by Apple. Build for macOS 27+ Apple Silicon."
+    else
+        release_notes="Signed with Apple Development ({{team_id}}, unnotarized). Build for macOS 27+ Apple Silicon."
+    fi
 
     ditto -c -k --keepParent "$app" "$zip"
 
@@ -85,7 +113,7 @@ release-arm64 version="1.6.0" identity="" notary_profile="overlook-notary":
     else
         gh release create "v{{version}}" --repo jborkowski/Overlook \
             --title "Overlook v{{version}} (macOS 27 arm64)" \
-            --notes "Signed with Developer ID Application ({{team_id}}) and notarized by Apple. Build for macOS 27+ Apple Silicon." \
+            --notes "$release_notes" \
             "$dmg" "$zip"
     fi
     rm -rf .build/release

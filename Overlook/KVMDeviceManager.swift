@@ -44,6 +44,8 @@ final class KVMDeviceManager {
     }
     /// Credential keys (`host:port`) of devices with a password saved in the Keychain.
     private(set) var savedPasswordDeviceKeys: Set<String> = []
+    /// Credential keys (`host:port`) of devices with a remote OS login password saved in the Keychain.
+    private(set) var savedRemoteLoginPasswordDeviceKeys: Set<String> = []
     
     @ObservationIgnored private var networkMonitor: NWPathMonitor?
     @ObservationIgnored private var scanTimer: Timer?
@@ -107,8 +109,17 @@ final class KVMDeviceManager {
         migratePlaintextTokens()
         syncSystemIndexIfNeeded()
         Task {
-            savedPasswordDeviceKeys = await credentials.accounts(of: .password)
+            await refreshSavedCredentialKeys()
         }
+    }
+
+    func refreshSavedRemoteLoginPasswordKeys() async {
+        savedRemoteLoginPasswordDeviceKeys = await credentials.accounts(of: .remoteLoginPassword)
+    }
+
+    private func refreshSavedCredentialKeys() async {
+        savedPasswordDeviceKeys = await credentials.accounts(of: .password)
+        await refreshSavedRemoteLoginPasswordKeys()
     }
     
     private func setupNetworkMonitoring() {
@@ -168,7 +179,7 @@ final class KVMDeviceManager {
                 for await devices in group {
                     allDevices.append(contentsOf: devices)
 
-                    let uniqueDevices = self.removeDuplicates(from: allDevices)
+                    let uniqueDevices = self.removeDuplicates(from: allDevices).map { self.hydratedDevice($0) }
                     await MainActor.run {
                         let pinnedDevices = self.availableDevices.filter { $0.id.hasPrefix("manual-") || $0.id.hasPrefix("saved-") }
                         let combined = self.removeDuplicates(from: pinnedDevices + uniqueDevices)
@@ -530,7 +541,7 @@ final class KVMDeviceManager {
         if authToken.isEmpty, let saved = availableDevices.first(where: { $0.id.hasPrefix("saved-") && $0.matches(host: host, port: port) }) {
             return name.map { renameDevice(saved, to: $0) } ?? saved
         }
-        let device = KVMDevice(
+        let device = hydratedDevice(KVMDevice(
             id: "manual-\(UUID().uuidString)",
             name: "Manual KVM @ \(host):\(port)",
             host: host,
@@ -539,7 +550,7 @@ final class KVMDeviceManager {
             authToken: authToken,
             capabilities: [.videoStreaming, .keyboardInput, .mouseInput],
             customName: name
-        )
+        ))
         
         availableDevices.append(device)
         return device
@@ -738,13 +749,17 @@ final class KVMDeviceManager {
         writePersistedDevices(current)
         deviceDefaults.removeObject(forKey: device.audioPreferenceKey)
         deviceDefaults.removeObject(forKey: RemoteKeyboardShortcuts.connectionKey(device.connectionString))
+        deviceDefaults.removeObject(forKey: pasteKeymapPreferenceKey(host: host, port: port))
+        deviceDefaults.removeObject(forKey: remoteLoginPressReturnKey(for: device))
 
         let key = credentialKey(host: host, port: port)
         let deletion = Task { [credentials] in
             await credentials.delete(.authToken, account: key)
             await credentials.delete(.password, account: key)
+            await credentials.delete(.remoteLoginPassword, account: key)
         }
         savedPasswordDeviceKeys.remove(key)
+        savedRemoteLoginPasswordDeviceKeys.remove(key)
         DeviceCertificatePins.removePin(host: host, port: port, from: deviceDefaults)
 
         availableDevices.removeAll { $0.host == host && $0.port == port }
@@ -773,6 +788,50 @@ final class KVMDeviceManager {
         Task { [credentials] in
             await credentials.delete(.password, account: key)
         }
+    }
+
+    func hasSavedRemoteLoginPassword(for device: KVMDevice) -> Bool {
+        savedRemoteLoginPasswordDeviceKeys.contains(credentialKey(host: device.host, port: device.port))
+    }
+
+    /// The saved remote machine OS login password, read off the main thread.
+    func savedRemoteLoginPassword(for device: KVMDevice) async -> String? {
+        guard hasSavedRemoteLoginPassword(for: device) else { return nil }
+        let key = credentialKey(host: device.host, port: device.port)
+        return await credentials.read(.remoteLoginPassword, account: key)
+    }
+
+    /// Saves the remote machine OS login password verbatim (whitespace preserved).
+    /// Passing an empty password clears any saved password and returns `false`.
+    @discardableResult
+    func saveRemoteLoginPassword(_ password: String, for device: KVMDevice) async -> Bool {
+        if password.isEmpty {
+            await forgetRemoteLoginPassword(for: device).value
+            return false
+        }
+        let key = credentialKey(host: device.host, port: device.port)
+        let saved = await credentials.save(password, as: .remoteLoginPassword, account: key)
+        if saved {
+            savedRemoteLoginPasswordDeviceKeys.insert(key)
+        }
+        return saved
+    }
+
+    @discardableResult
+    func forgetRemoteLoginPassword(for device: KVMDevice) -> Task<Void, Never> {
+        let key = credentialKey(host: device.host, port: device.port)
+        savedRemoteLoginPasswordDeviceKeys.remove(key)
+        return Task { [credentials] in
+            await credentials.delete(.remoteLoginPassword, account: key)
+        }
+    }
+
+    func remoteLoginPressReturn(for device: KVMDevice) -> Bool {
+        deviceDefaults.bool(forKey: remoteLoginPressReturnKey(for: device))
+    }
+
+    func setRemoteLoginPressReturn(_ pressReturn: Bool, for device: KVMDevice) {
+        deviceDefaults.set(pressReturn, forKey: remoteLoginPressReturnKey(for: device))
     }
 
     /// `rememberPassword` applies only after a successful login with `password`:
@@ -933,7 +992,9 @@ final class KVMDeviceManager {
             // the migration at the next launch moves it.
             authToken: pendingToken ?? existingRecord?.authToken ?? "",
             capabilities: device.capabilities,
-            pasteKeymap: device.pasteKeymap ?? existingRecord?.pasteKeymap,
+            pasteKeymap: device.pasteKeymap
+                ?? existingRecord?.pasteKeymap
+                ?? deviceDefaults.string(forKey: pasteKeymapPreferenceKey(host: device.host, port: device.port)),
             customName: customName
         )
 
@@ -973,7 +1034,8 @@ final class KVMDeviceManager {
                 type: record.type,
                 authToken: record.authToken,
                 capabilities: record.capabilities,
-                pasteKeymap: record.pasteKeymap,
+                pasteKeymap: record.pasteKeymap
+                    ?? deviceDefaults.string(forKey: pasteKeymapPreferenceKey(host: record.host, port: record.port)),
                 customName: record.customName
             )
         }
@@ -1018,19 +1080,41 @@ final class KVMDeviceManager {
     func setPasteKeymap(_ keymap: String?, for device: KVMDevice) {
         let host = device.host
         let port = device.port
+        let normalizedKeymap = (keymap?.isEmpty == false) ? keymap : nil
+        let preferenceKey = pasteKeymapPreferenceKey(host: host, port: port)
+        if let normalizedKeymap {
+            deviceDefaults.set(normalizedKeymap, forKey: preferenceKey)
+        } else {
+            deviceDefaults.removeObject(forKey: preferenceKey)
+        }
 
         var current = readPersistedDevices()
-        if let index = current.firstIndex(where: { $0.host == host && $0.port == port }) {
-            current[index].pasteKeymap = keymap
+        if let index = current.firstIndex(where: { $0.host.caseInsensitiveCompare(host) == .orderedSame && $0.port == port }) {
+            current[index].pasteKeymap = normalizedKeymap
             writePersistedDevices(current)
         }
 
-        for index in availableDevices.indices where availableDevices[index].host == host && availableDevices[index].port == port {
-            availableDevices[index].pasteKeymap = keymap
+        for index in availableDevices.indices where availableDevices[index].matches(host: host, port: port) {
+            availableDevices[index].pasteKeymap = normalizedKeymap
         }
-        if connectedDevice?.host == host, connectedDevice?.port == port {
-            connectedDevice?.pasteKeymap = keymap
+        if connectedDevice?.matches(host: host, port: port) == true {
+            connectedDevice?.pasteKeymap = normalizedKeymap
         }
+    }
+
+    private func hydratedDevice(_ device: KVMDevice) -> KVMDevice {
+        guard device.pasteKeymap == nil else { return device }
+        var copy = device
+        copy.pasteKeymap = deviceDefaults.string(forKey: pasteKeymapPreferenceKey(host: device.host, port: device.port))
+        return copy
+    }
+
+    private func pasteKeymapPreferenceKey(host: String, port: Int) -> String {
+        "overlook.pasteKeymap.v1.\(host.lowercased()):\(port)"
+    }
+
+    private func remoteLoginPressReturnKey(for device: KVMDevice) -> String {
+        "overlook.remoteLoginPressReturn.v1.\(device.connectionString.lowercased())"
     }
 
     private func credentialKey(host: String, port: Int) -> String {
@@ -1379,16 +1463,29 @@ protocol DeviceCredentialStoring: Sendable {
 }
 
 /// Stores device credentials as generic-password items in the macOS Keychain:
-/// service `<bundle ID>.auth-token` or `<bundle ID>.password`, account `host:port`.
+/// service `<bundle ID>.auth-token`, `<bundle ID>.password`, or
+/// `<bundle ID>.remote-login-password`, account `host:port`.
 /// Items are never synchronized through iCloud and are only readable after the first
 /// unlock on this Mac. This actor keeps blocking Keychain calls off the main actor.
 actor DeviceCredentialStore: DeviceCredentialStoring {
     enum Kind: String, Sendable {
         case authToken = "auth-token"
         case password
+        case remoteLoginPassword = "remote-login-password"
 
         var service: String {
             "\(Bundle.main.bundleIdentifier ?? "me.thebo.Overlook").\(rawValue)"
+        }
+
+        func label(for account: String) -> String {
+            switch self {
+            case .authToken:
+                return "Overlook session for \(account)"
+            case .password:
+                return "Overlook password for \(account)"
+            case .remoteLoginPassword:
+                return "Overlook remote login password for \(account)"
+            }
         }
     }
 
@@ -1448,7 +1545,7 @@ actor DeviceCredentialStore: DeviceCredentialStoring {
         for dataProtection in keychains {
             var item = baseQuery(kind, account: account, dataProtection: dataProtection)
             item.merge(attributes) { _, new in new }
-            item[kSecAttrLabel as String] = "Overlook \(kind == .password ? "password" : "session") for \(account)"
+            item[kSecAttrLabel as String] = kind.label(for: account)
 
             let status = SecItemAdd(item as CFDictionary, nil)
             if status == errSecSuccess {

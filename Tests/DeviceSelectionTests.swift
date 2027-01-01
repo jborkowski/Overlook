@@ -132,7 +132,8 @@ struct DeviceSelectionTests {
         precondition(restored.authToken == "test-only" && restored.pasteKeymap == "de" && restored.host == old.host)
         precondition(KVMError.authenticationFailed.passwordPromptMessage(for: restored, prefilled: false).contains("Main PC (legacy.example:443)"))
         await checkAutomaticConnections()
-        print("Device selection, renaming, audio preferences and automatic connections passed.")
+        await checkRemoteLoginAndPasteKeymapPersistence()
+        print("Device selection, renaming, audio preferences, automatic connections and remote login persistence passed.")
     }
 
     @MainActor private static func checkAutomaticConnections() async {
@@ -167,7 +168,11 @@ struct DeviceSelectionTests {
         defaults.set(["desk.invalid:443": "desk", "desk.invalid:8443": "lab"], forKey: pins)
         await next.forgetDevice(lab).value
         let firstDeletes = await credentials.deleted
-        precondition(firstDeletes == ["auth-token desk.invalid:8443", "password desk.invalid:8443"])
+        precondition(firstDeletes == [
+            "auth-token desk.invalid:8443",
+            "password desk.invalid:8443",
+            "remote-login-password desk.invalid:8443",
+        ])
         precondition(defaults.dictionary(forKey: pins) as? [String: String] == ["desk.invalid:443": "desk"])
         precondition(RemoteKeyboardShortcuts.load(for: lab.connectionString, from: defaults)[.paste] == RemoteKeyboardAction.paste.defaultShortcut)
         precondition(launch().takeStartupDevice() == nil)
@@ -198,7 +203,11 @@ struct DeviceSelectionTests {
         precondition(!manual.isStartingConnection)
         await manual.forgetDevice(other).value
         let allDeletes = await credentials.deleted
-        precondition(allDeletes == firstDeletes + ["auth-token other.invalid:443", "password other.invalid:443"])
+        precondition(allDeletes == firstDeletes + [
+            "auth-token other.invalid:443",
+            "password other.invalid:443",
+            "remote-login-password other.invalid:443",
+        ])
         precondition(!manual.automaticallyConnects(to: desk))
         precondition(launch().takeStartupDevice() == nil)
 
@@ -214,5 +223,158 @@ struct DeviceSelectionTests {
         precondition(busy.takeStartupDevice() == nil)
         busy.disconnectFromDevice()
         precondition(busy.takeStartupDevice() == nil)
+    }
+
+    @MainActor private static func checkRemoteLoginAndPasteKeymapPersistence() async {
+        let store = InMemoryDeviceCredentials()
+        let suite = "Overlook.RemoteLoginTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        func launch() -> KVMDeviceManager { KVMDeviceManager(deviceDefaults: defaults, credentials: store) }
+
+        let manager = launch()
+        let desk = manager.saveManualDevice(host: "login-desk.invalid", port: 443, customName: "Desk")
+        let lab = manager.saveManualDevice(host: "login-desk.invalid", port: 8443, customName: "Lab")
+
+        // Remote login password defaults to absent and saves verbatim (preserving whitespace).
+        precondition(!manager.hasSavedRemoteLoginPassword(for: desk))
+        let initialSecret = await manager.savedRemoteLoginPassword(for: desk)
+        precondition(initialSecret == nil)
+        let secret = "  pass word! \t "
+        let savedSecret = await manager.saveRemoteLoginPassword(secret, for: desk)
+        precondition(savedSecret)
+        precondition(manager.hasSavedRemoteLoginPassword(for: desk))
+        precondition(!manager.hasSavedRemoteLoginPassword(for: lab))
+        let readDeskSecret = await manager.savedRemoteLoginPassword(for: desk)
+        let readLabSecret = await manager.savedRemoteLoginPassword(for: lab)
+        precondition(readDeskSecret == secret)
+        precondition(readLabSecret == nil)
+        let storedRemote = await store.storedValue(.remoteLoginPassword, account: "login-desk.invalid:443")
+        let storedLogin = await store.storedValue(.password, account: "login-desk.invalid:443")
+        precondition(storedRemote == secret)
+        precondition(storedLogin == nil)
+
+        // Failed Keychain write does not mark the password as saved.
+        await store.setFailSaves(true)
+        let failedSave = await manager.saveRemoteLoginPassword("other-secret", for: lab)
+        precondition(!failedSave)
+        precondition(!manager.hasSavedRemoteLoginPassword(for: lab))
+        await store.setFailSaves(false)
+
+        // Reloading a manager restores saved keys via refreshSavedRemoteLoginPasswordKeys().
+        let reopened = launch()
+        precondition(!reopened.hasSavedRemoteLoginPassword(for: desk))
+        await reopened.refreshSavedRemoteLoginPasswordKeys()
+        precondition(reopened.hasSavedRemoteLoginPassword(for: desk))
+        precondition(!reopened.hasSavedRemoteLoginPassword(for: lab))
+        let reopenedSecret = await reopened.savedRemoteLoginPassword(for: desk)
+        precondition(reopenedSecret == secret)
+
+        // Saving an empty password clears the saved secret and returns false.
+        let clearedSave = await reopened.saveRemoteLoginPassword("", for: desk)
+        precondition(!clearedSave)
+        precondition(!reopened.hasSavedRemoteLoginPassword(for: desk))
+        let afterEmptySave = await reopened.savedRemoteLoginPassword(for: desk)
+        precondition(afterEmptySave == nil)
+        let deletedAfterEmpty = await store.deletedEntries()
+        precondition(deletedAfterEmpty.contains("remote-login-password login-desk.invalid:443"))
+
+        // Explicit forgetRemoteLoginPassword deletes the secret and clears cached keys.
+        let savedAgain = await reopened.saveRemoteLoginPassword("another-pass", for: desk)
+        precondition(savedAgain)
+        precondition(reopened.hasSavedRemoteLoginPassword(for: desk))
+        await reopened.forgetRemoteLoginPassword(for: desk).value
+        precondition(!reopened.hasSavedRemoteLoginPassword(for: desk))
+        let afterForgetRemote = await reopened.savedRemoteLoginPassword(for: desk)
+        precondition(afterForgetRemote == nil)
+
+        // Press-Return toggle defaults to false and persists per host:port.
+        precondition(!reopened.remoteLoginPressReturn(for: desk))
+        precondition(!reopened.remoteLoginPressReturn(for: lab))
+        reopened.setRemoteLoginPressReturn(true, for: desk)
+        precondition(reopened.remoteLoginPressReturn(for: desk))
+        precondition(!reopened.remoteLoginPressReturn(for: lab))
+        let afterPressReturn = launch()
+        precondition(afterPressReturn.remoteLoginPressReturn(for: desk))
+        precondition(!afterPressReturn.remoteLoginPressReturn(for: lab))
+        afterPressReturn.setRemoteLoginPressReturn(false, for: desk)
+        precondition(!launch().remoteLoginPressReturn(for: desk))
+
+        // pasteKeymap persists across relaunch, hydrates manual/discovered entries, and clears on nil/"".
+        afterPressReturn.setPasteKeymap("colemak", for: desk)
+        precondition(afterPressReturn.availableDevices.first { $0.id == desk.id }?.pasteKeymap == "colemak")
+        let afterKeymap = launch()
+        precondition(afterKeymap.availableDevices.first { $0.id == desk.id }?.pasteKeymap == "colemak")
+        afterKeymap.connectedDevice = afterKeymap.availableDevices.first { $0.id == desk.id }
+        afterKeymap.setPasteKeymap("", for: desk)
+        precondition(afterKeymap.connectedDevice?.pasteKeymap == nil)
+        precondition(launch().availableDevices.first { $0.id == desk.id }?.pasteKeymap == nil)
+
+        // forgetDevice cleans up remote-login-password, pressReturn, and pasteKeymap together.
+        let beforeForget = launch()
+        let savedForForget = await beforeForget.saveRemoteLoginPassword("stay-safe", for: desk)
+        precondition(savedForForget)
+        beforeForget.setRemoteLoginPressReturn(true, for: desk)
+        beforeForget.setPasteKeymap("de", for: desk)
+        await store.clearDeletes()
+        await beforeForget.forgetDevice(desk).value
+        let deletes = await store.deletedEntries()
+        precondition(deletes == [
+            "auth-token login-desk.invalid:443",
+            "password login-desk.invalid:443",
+            "remote-login-password login-desk.invalid:443",
+        ])
+        let afterForget = launch()
+        await afterForget.refreshSavedRemoteLoginPasswordKeys()
+        precondition(!afterForget.hasSavedRemoteLoginPassword(for: desk))
+        precondition(!afterForget.remoteLoginPressReturn(for: desk))
+        let readded = afterForget.saveManualDevice(host: desk.host, port: desk.port)
+        precondition(readded.pasteKeymap == nil)
+    }
+}
+
+private actor InMemoryDeviceCredentials: DeviceCredentialStoring {
+    private var values: [String: String] = [:]
+    private var deleted: [String] = []
+    private var failSaves = false
+
+    private func storageKey(_ kind: Kind, account: String) -> String {
+        "\(kind.rawValue) \(account)"
+    }
+
+    func setFailSaves(_ fail: Bool) {
+        failSaves = fail
+    }
+
+    func storedValue(_ kind: Kind, account: String) -> String? {
+        values[storageKey(kind, account: account)]
+    }
+
+    func deletedEntries() -> [String] { deleted }
+    func clearDeletes() { deleted.removeAll() }
+
+    func read(_ kind: Kind, account: String) -> String? {
+        values[storageKey(kind, account: account)]
+    }
+
+    func save(_ value: String, as kind: Kind, account: String) -> Bool {
+        guard !failSaves else { return false }
+        values[storageKey(kind, account: account)] = value
+        return true
+    }
+
+    func delete(_ kind: Kind, account: String) {
+        let key = storageKey(kind, account: account)
+        values.removeValue(forKey: key)
+        deleted.append(key)
+    }
+
+    func accounts(of kind: Kind) -> Set<String> {
+        let prefix = "\(kind.rawValue) "
+        return Set(values.keys.compactMap { key in
+            guard key.hasPrefix(prefix) else { return nil }
+            return String(key.dropFirst(prefix.count))
+        })
     }
 }

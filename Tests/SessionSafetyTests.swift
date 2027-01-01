@@ -130,6 +130,82 @@ struct SessionSafetyTests {
         afterReconnect.reply()
         while input.isPasteInProgress { await Task.yield() }
         precondition(input.pasteProgress == nil && input.pasteErrorMessage == nil)
+
+        // Remote login password typing cancels cleanly on view-only and client replacement,
+        // and device pasteKeymap = "colemak" maps /api/hid/print to keymap=en-us.
+        var colemakDevice = device
+        colemakDevice.pasteKeymap = "colemak"
+        input.setTransportMode(.webRTC)
+        input.setGLKVMClient(client)
+        input.setKeyboardDevice(colemakDevice)
+
+        input.typeRemoteLoginPassword(for: colemakDevice, password: "ab", pressReturn: true, client: client, stillActive: { true })
+        var loginKey1: DelayedKVM!
+        while let req = await requests.next() {
+            let path = req.request.url?.path
+            if path == "/api/system/get_config" || path == "/api/ws" {
+                req.reply()
+                continue
+            }
+            loginKey1 = req
+            break
+        }
+        precondition(loginKey1.request.url?.path == "/api/hid/events/send_key")
+        precondition(loginKey1.request.url?.query == "key=KeyA&state=true")
+        input.setViewOnly(true)
+        await loginKey1.waitUntilStopped()
+        // Cleanup releases the pressed key while the session is still connected.
+        var cleanupKey1: DelayedKVM!
+        while let req = await requests.next() {
+            let path = req.request.url?.path
+            if path == "/api/system/get_config" || path == "/api/ws" {
+                req.reply()
+                continue
+            }
+            cleanupKey1 = req
+            break
+        }
+        precondition(cleanupKey1.request.url?.path == "/api/hid/events/send_key")
+        precondition(cleanupKey1.request.url?.query == "key=KeyA&state=false")
+        cleanupKey1.reply()
+        precondition(!input.isPasteInProgress && input.pasteProgress == nil && input.pasteErrorMessage == nil)
+        input.typeRemoteLoginPassword(for: colemakDevice, password: "ab", pressReturn: false, client: client, stillActive: { true })
+        precondition(!input.isPasteInProgress)
+        input.setViewOnly(false)
+
+        input.typeRemoteLoginPassword(for: colemakDevice, password: "ab", pressReturn: false, client: client, stillActive: { true })
+        var loginKey2: DelayedKVM!
+        while let req = await requests.next() {
+            let path = req.request.url?.path
+            if path == "/api/system/get_config" || path == "/api/ws" {
+                req.reply()
+                continue
+            }
+            loginKey2 = req
+            break
+        }
+        precondition(loginKey2.request.url?.path == "/api/hid/events/send_key")
+        input.setGLKVMClient(replacement)
+        await loginKey2.waitUntilStopped()
+        precondition(!input.isPasteInProgress && input.pasteProgress == nil && input.pasteErrorMessage == nil)
+
+        input.startPaste(client: replacement, keymap: colemakDevice.pasteKeymap, releases: nil,
+                         readText: { "hello" }, stillActive: { true })
+        var colemakPrint: DelayedKVM!
+        while let req = await requests.next() {
+            let path = req.request.url?.path
+            if path == "/api/system/get_config" || path == "/api/ws" {
+                req.reply()
+                continue
+            }
+            colemakPrint = req
+            break
+        }
+        precondition(colemakPrint.request.url?.path == "/api/hid/print")
+        precondition(colemakPrint.request.url?.query == "keymap=en-us&limit=0")
+        colemakPrint.reply()
+        while input.isPasteInProgress { await Task.yield() }
+        precondition(input.pasteProgress == nil && input.pasteErrorMessage == nil)
         print("Late HID replies, replacement sessions, active paste cancellation, View Only and video reconnect passed.")
     }
 

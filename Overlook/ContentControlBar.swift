@@ -18,7 +18,7 @@ struct ContentControlBar: View {
     }
 
     enum Action: CaseIterable {
-        case devices, fit, clean, typeClipboard, copyText, viewOnly, audio, media, power, settings
+        case devices, fit, clean, typeClipboard, typeRemotePassword, copyText, viewOnly, audio, media, power, settings
 
         var title: String {
             switch self {
@@ -26,6 +26,7 @@ struct ContentControlBar: View {
             case .fit: "Fit"
             case .clean: "Clean View"
             case .typeClipboard: RemoteKeyboardAction.paste.title
+            case .typeRemotePassword: "Type Login Password"
             case .copyText: RemoteKeyboardAction.copyScreenText.title
             case .viewOnly: "View Only"
             case .audio: "Audio"
@@ -41,6 +42,7 @@ struct ContentControlBar: View {
             case .fit: "arrow.up.left.and.arrow.down.right"
             case .clean: "rectangle.dashed"
             case .typeClipboard: "keyboard"
+            case .typeRemotePassword: "person.badge.key"
             case .copyText: "text.viewfinder"
             case .viewOnly: "eye"
             case .audio: "speaker.wave.2"
@@ -56,21 +58,82 @@ struct ContentControlBar: View {
     let connected: Bool
     let connecting: Bool
     let reconnecting: Bool
-    let devicesOpen: Bool
+    @Binding var showingConnections: Bool
+    @Binding var showingAudio: Bool
     let canFit: Bool
     let selectingText: Bool
     let viewOnly: Bool
     let canTypeClipboard: Bool
+    let canTypeRemotePassword: Bool
     let canCopyScreenText: Bool
     let shortcuts: RemoteKeyboardShortcuts
     let microphoneOn: Bool
     let canOpenDeviceTools: Bool
+    let connectionsPopoverContent: () -> AnyView
+    let audioPopoverContent: () -> AnyView
     let perform: (Action) -> Void
+
+    init<ConnectionsPopover: View, AudioPopover: View>(
+        layout: Layout,
+        fullscreen: Bool,
+        connected: Bool,
+        connecting: Bool,
+        reconnecting: Bool,
+        showingConnections: Binding<Bool>,
+        showingAudio: Binding<Bool>,
+        canFit: Bool,
+        selectingText: Bool,
+        viewOnly: Bool,
+        canTypeClipboard: Bool,
+        canTypeRemotePassword: Bool,
+        canCopyScreenText: Bool,
+        shortcuts: RemoteKeyboardShortcuts,
+        microphoneOn: Bool,
+        canOpenDeviceTools: Bool,
+        @ViewBuilder connectionsPopoverContent: @escaping () -> ConnectionsPopover,
+        @ViewBuilder audioPopoverContent: @escaping () -> AudioPopover,
+        perform: @escaping (Action) -> Void
+    ) {
+        self.layout = layout
+        self.fullscreen = fullscreen
+        self.connected = connected
+        self.connecting = connecting
+        self.reconnecting = reconnecting
+        self._showingConnections = showingConnections
+        self._showingAudio = showingAudio
+        self.canFit = canFit
+        self.selectingText = selectingText
+        self.viewOnly = viewOnly
+        self.canTypeClipboard = canTypeClipboard
+        self.canTypeRemotePassword = canTypeRemotePassword
+        self.canCopyScreenText = canCopyScreenText
+        self.shortcuts = shortcuts
+        self.microphoneOn = microphoneOn
+        self.canOpenDeviceTools = canOpenDeviceTools
+        self.connectionsPopoverContent = { AnyView(connectionsPopoverContent()) }
+        self.audioPopoverContent = { AnyView(audioPopoverContent()) }
+        self.perform = perform
+    }
 
     var body: some View {
         Group {
             if layout == .menu || layout == .minimal {
-                cluster { compactMenu }
+                cluster {
+                    compactMenu
+                        .overlay {
+                            ZStack {
+                                Color.clear
+                                    .popover(isPresented: $showingConnections, arrowEdge: .bottom) {
+                                        connectionsPopoverContent()
+                                    }
+                                Color.clear
+                                    .popover(isPresented: $showingAudio, arrowEdge: .bottom) {
+                                        audioPopoverContent()
+                                    }
+                            }
+                            .allowsHitTesting(false)
+                        }
+                }
             } else {
                 HStack(spacing: 8) {
                     cluster { control(.devices) }
@@ -119,6 +182,7 @@ struct ContentControlBar: View {
         case .clean: !fullscreen
         case .audio: connected && !connecting
         case .typeClipboard: canTypeClipboard
+        case .typeRemotePassword: canTypeRemotePassword
         case .copyText: canCopyScreenText
         case .viewOnly: connected
         case .media, .power: canOpenDeviceTools
@@ -128,10 +192,10 @@ struct ContentControlBar: View {
 
     private func selected(_ action: Action) -> Bool {
         switch action {
-        case .devices: devicesOpen
+        case .devices: showingConnections
         case .copyText: selectingText
         case .viewOnly: viewOnly
-        case .audio: microphoneOn
+        case .audio: microphoneOn || showingAudio
         default: false
         }
     }
@@ -142,6 +206,7 @@ struct ContentControlBar: View {
         case .fit: "Fit window to guest resolution"
         case .clean: "Hide window controls. Press ⌃⌘C to restore them."
         case .typeClipboard, .copyText: action.title
+        case .typeRemotePassword: "Type saved login password on the remote machine"
         case .viewOnly: viewOnly ? "Resume keyboard and mouse control (⇧⌘M)" : "Pause keyboard and mouse control (⇧⌘M)"
         case .audio: microphoneOn ? "Audio controls · Microphone on" : "Audio controls · Sound and microphone"
         case .media: viewOnly ? "Switch to Control to use Virtual Media" : "Virtual Media · Share files or mount a disk image"
@@ -150,7 +215,24 @@ struct ContentControlBar: View {
         }
     }
 
+    @ViewBuilder
     private func control(_ action: Action) -> some View {
+        let button = controlButton(action)
+        switch action {
+        case .devices:
+            button.popover(isPresented: $showingConnections, arrowEdge: .bottom) {
+                connectionsPopoverContent()
+            }
+        case .audio:
+            button.popover(isPresented: $showingAudio, arrowEdge: .bottom) {
+                audioPopoverContent()
+            }
+        default:
+            button
+        }
+    }
+
+    private func controlButton(_ action: Action) -> some View {
         let active = selected(action)
         let labeled = layout == .labeled && action != .power && action != .settings
             || layout == .compact && (action == .devices || action == .viewOnly)
@@ -186,6 +268,7 @@ struct ContentControlBar: View {
 
     @ViewBuilder private var clipboardCommands: some View {
         clipboardCommand(.typeClipboard, shortcut: shortcuts[.paste])
+        clipboardCommand(.typeRemotePassword, shortcut: nil)
         clipboardCommand(.copyText, shortcut: shortcuts[.copyScreenText])
     }
 
@@ -194,6 +277,10 @@ struct ContentControlBar: View {
         let label = shortcut.map { title + "   " + $0.displayString } ?? title
         return Button { perform(action) } label: { Label(label, systemImage: action.symbol) }
             .disabled(!enabled(action))
+    }
+
+    private var hasEnabledClipboardCommand: Bool {
+        canTypeClipboard || canTypeRemotePassword || canCopyScreenText
     }
 
     private var clipboardMenu: some View {
@@ -211,8 +298,8 @@ struct ContentControlBar: View {
             .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .disabled(!canTypeClipboard && !canCopyScreenText)
-        .help("Type Mac clipboard text or copy text from the remote screen")
+        .disabled(!hasEnabledClipboardCommand)
+        .help("Type Mac clipboard text, login password, or copy text from the remote screen")
         .accessibilityLabel("Clipboard")
     }
 
@@ -223,8 +310,8 @@ struct ContentControlBar: View {
                 if action == .typeClipboard {
                     Divider()
                     Menu { clipboardCommands } label: { Label("Clipboard", systemImage: "clipboard") }
-                        .disabled(!canTypeClipboard && !canCopyScreenText)
-                } else if action != .copyText && (action != .clean || !fullscreen) {
+                        .disabled(!hasEnabledClipboardCommand)
+                } else if action != .typeRemotePassword && action != .copyText && (action != .clean || !fullscreen) {
                     if action == .fit || action == .media || action == .power { Divider() }
                     Button {
                         perform(action)
@@ -277,11 +364,16 @@ struct ContentControlBar: View {
 struct QuickAudioPanel: View {
     var manager: WebRTCManager
     let device: KVMDevice
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Audio", systemImage: "speaker.wave.2.fill").font(.title2.bold())
+            SheetHeading(
+                title: "Audio",
+                symbol: "speaker.wave.2.fill",
+                detail: device.displayName,
+                size: .compact,
+                showsDivider: true
+            )
             ConnectionAudioToggle(title: "Play remote sound", manager: manager, device: device, microphone: false)
             PlaybackVolumeControl(manager: manager, device: device)
             Divider()
@@ -291,13 +383,14 @@ struct QuickAudioPanel: View {
             if let notice = manager.audioNotice {
                 Text(notice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                if manager.updatingAudio { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            if manager.updatingAudio {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Updating audio…").font(.callout).foregroundStyle(.secondary)
+                }
             }
         }
-        .toggleStyle(.switch).padding(24).frame(width: 350)
+        .toggleStyle(.switch).padding(20).frame(width: 356)
     }
 
 }

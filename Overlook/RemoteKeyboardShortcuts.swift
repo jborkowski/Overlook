@@ -229,7 +229,7 @@ struct RemoteKeyboardShortcuts: Equatable {
             if keyCode == kVK_ANSI_M || RemoteKeyboardShortcut.keyName(for: shortcut.keyCode) == "M" {
                 return "for view-only mode"
             }
-            if keyCode == kVK_ANSI_R { return "for scanning devices" }
+            if RemoteKeyboardShortcut.keyName(for: shortcut.keyCode) == "R" { return "for scanning devices" }
         }
         return nil
     }
@@ -278,5 +278,213 @@ struct RemoteKeyboardShortcuts: Equatable {
         guard let data = try? JSONEncoder().encode(values) else { return "Could not save this shortcut." }
         defaults.set(data, forKey: key)
         return nil
+    }
+}
+
+enum KeyboardLayoutKind: Equatable, Hashable, Sendable {
+    case qwertyUS
+    case colemak
+    case deviceKeymap(String)
+
+    init(identifier: String?) {
+        let trimmed = identifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch trimmed.lowercased() {
+        case "", "en-us":
+            self = .qwertyUS
+        case "colemak", "en-us-colemak":
+            self = .colemak
+        default:
+            self = .deviceKeymap(trimmed)
+        }
+    }
+
+    var identifier: String {
+        switch self {
+        case .qwertyUS: "en-us"
+        case .colemak: "colemak"
+        case .deviceKeymap(let keymap): keymap
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .qwertyUS: "QWERTY (en-us)"
+        case .colemak: "Colemak (US)"
+        case .deviceKeymap(let keymap): keymap
+        }
+    }
+}
+
+enum LocalKeyboardLayout: String, CaseIterable, Identifiable, Sendable {
+    case automatic
+    case qwertyUS = "en-us"
+    case colemak
+
+    static let preferenceKey = "overlook.localKeyboardLayout"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .automatic: "Automatic (System)"
+        case .qwertyUS: KeyboardLayoutKind.qwertyUS.displayName
+        case .colemak: KeyboardLayoutKind.colemak.displayName
+        }
+    }
+
+    static func selected(in defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .automatic
+    }
+
+    @MainActor
+    func resolvedLayout() -> KeyboardLayoutKind {
+        switch self {
+        case .automatic: KeyboardLayoutMapper.detectSystemLocalLayout()
+        case .qwertyUS: .qwertyUS
+        case .colemak: .colemak
+        }
+    }
+}
+
+struct HIDKeyStroke: Equatable, Hashable, Sendable {
+    let key: String
+    let shift: Bool
+
+    init(key: String, shift: Bool = false) {
+        self.key = key
+        self.shift = shift
+    }
+}
+
+enum KeyboardLayoutMapper {
+    /// Standard US Colemak physical-key bijection relative to US QWERTY:
+    /// E→F, R→P, T→G, Y→J, U→L, I→U, O→Y, P→;, S→R, D→S, F→T, G→D, J→N, K→E, L→I, ;→O, N→K.
+    private static let colemakPhysicalToQWERTY: [String: String] = [
+        "KeyE": "KeyF",
+        "KeyR": "KeyP",
+        "KeyT": "KeyG",
+        "KeyY": "KeyJ",
+        "KeyU": "KeyL",
+        "KeyI": "KeyU",
+        "KeyO": "KeyY",
+        "KeyP": "Semicolon",
+        "KeyS": "KeyR",
+        "KeyD": "KeyS",
+        "KeyF": "KeyT",
+        "KeyG": "KeyD",
+        "KeyJ": "KeyN",
+        "KeyK": "KeyE",
+        "KeyL": "KeyI",
+        "Semicolon": "KeyO",
+        "KeyN": "KeyK",
+    ]
+
+    private static let qwertyToColemakPhysical: [String: String] = Dictionary(
+        uniqueKeysWithValues: colemakPhysicalToQWERTY.map { ($0.value, $0.key) }
+    )
+
+    private static let qwertyCharToStroke: [Character: HIDKeyStroke] = {
+        var map: [Character: HIDKeyStroke] = [
+            " ": HIDKeyStroke(key: "Space", shift: false),
+            "\t": HIDKeyStroke(key: "Tab", shift: false),
+            "\n": HIDKeyStroke(key: "Enter", shift: false),
+        ]
+        for scalarValue in UInt32(97)...122 {
+            let lower = Character(UnicodeScalar(scalarValue)!)
+            let upper = Character(UnicodeScalar(scalarValue - 32)!)
+            let hidKey = "Key\(upper)"
+            map[lower] = HIDKeyStroke(key: hidKey, shift: false)
+            map[upper] = HIDKeyStroke(key: hidKey, shift: true)
+        }
+        let pairs: [(Character, Character, String)] = [
+            ("1", "!", "Digit1"), ("2", "@", "Digit2"), ("3", "#", "Digit3"),
+            ("4", "$", "Digit4"), ("5", "%", "Digit5"), ("6", "^", "Digit6"),
+            ("7", "&", "Digit7"), ("8", "*", "Digit8"), ("9", "(", "Digit9"),
+            ("0", ")", "Digit0"), ("`", "~", "Backquote"), ("-", "_", "Minus"),
+            ("=", "+", "Equal"), ("[", "{", "BracketLeft"), ("]", "}", "BracketRight"),
+            ("\\", "|", "Backslash"), (";", ":", "Semicolon"), ("'", "\"", "Quote"),
+            (",", "<", "Comma"), (".", ">", "Period"), ("/", "?", "Slash"),
+        ]
+        for (unshifted, shifted, hidKey) in pairs {
+            map[unshifted] = HIDKeyStroke(key: hidKey, shift: false)
+            map[shifted] = HIDKeyStroke(key: hidKey, shift: true)
+        }
+        return map
+    }()
+
+    private static let qwertyStrokeToChar: [HIDKeyStroke: Character] = Dictionary(
+        uniqueKeysWithValues: qwertyCharToStroke.map { ($0.value, $0.key) }
+    )
+
+    @MainActor
+    static func detectSystemLocalLayout() -> KeyboardLayoutKind {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else {
+            return .qwertyUS
+        }
+        for property in [kTISPropertyInputSourceID, kTISPropertyLocalizedName] {
+            guard let pointer = TISGetInputSourceProperty(source, property) else { continue }
+            let value = Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
+            if value.localizedCaseInsensitiveContains("colemak") {
+                return .colemak
+            }
+        }
+        return .qwertyUS
+    }
+
+    static func hidStroke(for character: Character, layout: KeyboardLayoutKind) -> HIDKeyStroke? {
+        guard let qwertyStroke = qwertyCharToStroke[character] else { return nil }
+        switch layout {
+        case .qwertyUS:
+            return qwertyStroke
+        case .colemak:
+            let physicalKey = qwertyToColemakPhysical[qwertyStroke.key] ?? qwertyStroke.key
+            return HIDKeyStroke(key: physicalKey, shift: qwertyStroke.shift)
+        case .deviceKeymap:
+            return nil
+        }
+    }
+
+    static func hidStrokes(for text: String, layout: KeyboardLayoutKind) -> [HIDKeyStroke]? {
+        var strokes: [HIDKeyStroke] = []
+        strokes.reserveCapacity(text.count)
+        for character in text {
+            guard let stroke = hidStroke(for: character, layout: layout) else { return nil }
+            strokes.append(stroke)
+        }
+        return strokes
+    }
+
+    static func hidPrintPayload(for text: String, remoteKeymap: String?) -> (text: String, keymap: String?) {
+        guard let remoteKeymap, KeyboardLayoutKind(identifier: remoteKeymap) == .colemak else {
+            return (text, remoteKeymap)
+        }
+        var mapped = String()
+        mapped.reserveCapacity(text.count)
+        for character in text {
+            if let colemakStroke = hidStroke(for: character, layout: .colemak),
+               let qwertyChar = qwertyStrokeToChar[colemakStroke] {
+                mapped.append(qwertyChar)
+            } else {
+                mapped.append(character)
+            }
+        }
+        return (mapped, KeyboardLayoutKind.qwertyUS.identifier)
+    }
+
+    static func liveHIDKeyName(
+        forMacKeyCode keyCode: UInt16,
+        physicalHIDKey: String,
+        localLayout: KeyboardLayoutKind,
+        remoteLayout: KeyboardLayoutKind
+    ) -> String {
+        guard localLayout != remoteLayout else { return physicalHIDKey }
+        switch (localLayout, remoteLayout) {
+        case (.colemak, .qwertyUS):
+            return colemakPhysicalToQWERTY[physicalHIDKey] ?? physicalHIDKey
+        case (.qwertyUS, .colemak):
+            return qwertyToColemakPhysical[physicalHIDKey] ?? physicalHIDKey
+        default:
+            return physicalHIDKey
+        }
     }
 }

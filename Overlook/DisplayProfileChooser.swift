@@ -33,10 +33,9 @@ struct DisplayProfileChooser: View {
                     }
                 }
             }
-            Divider()
-            HStack(spacing: 10) {
+            PanelFooter {
                 Text("Applying may briefly interrupt video.").font(.callout).foregroundStyle(.secondary)
-                Spacer()
+            } actions: {
                 if editor.working { ProgressView().controlSize(.small) }
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(editor.working)
                 Button("Apply Profile") {

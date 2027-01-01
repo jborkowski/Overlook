@@ -76,24 +76,177 @@ struct AutomaticConnectionToggle: View {
     }
 }
 
-struct SheetHeading: View {
-    let title: String
-    let symbol: String
-    let detail: String
+struct SheetHeading<Subtitle: View, Trailing: View>: View {
+    enum Size: Sendable {
+        case regular
+        case compact
 
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 21, weight: .medium))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 12))
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.title2.bold())
-                Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        var badgeSize: CGFloat {
+            switch self {
+            case .regular: 42
+            case .compact: 40
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+
+        var iconSize: CGFloat {
+            switch self {
+            case .regular: 20
+            case .compact: 18
+            }
+        }
+
+        var spacing: CGFloat {
+            switch self {
+            case .regular: 14
+            case .compact: 12
+            }
+        }
+    }
+
+    let title: String
+    let symbol: String
+    let size: Size
+    let badgeStyle: AnyShapeStyle?
+    let showsDivider: Bool
+    @ViewBuilder let subtitle: Subtitle
+    @ViewBuilder let trailing: Trailing
+
+    init(
+        title: String,
+        symbol: String,
+        size: Size = .regular,
+        badgeStyle: AnyShapeStyle? = nil,
+        showsDivider: Bool = false,
+        @ViewBuilder subtitle: () -> Subtitle,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.title = title
+        self.symbol = symbol
+        self.size = size
+        self.badgeStyle = badgeStyle
+        self.showsDivider = showsDivider
+        self.subtitle = subtitle()
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: size.spacing) {
+                Image(systemName: symbol)
+                    .font(.system(size: size.iconSize, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: size.badgeSize, height: size.badgeSize)
+                    .background(badgeStyle ?? AnyShapeStyle(Color.accentColor.gradient),
+                                in: RoundedRectangle(cornerRadius: 11))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(size == .compact ? .title3.bold() : .title2.bold())
+                    subtitle
+                        .font(size == .compact ? .callout : .body)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if Trailing.self != EmptyView.self {
+                    Spacer(minLength: 8)
+                    trailing
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showsDivider {
+                Divider()
+            }
+        }
+    }
+}
+
+extension SheetHeading where Subtitle == Text, Trailing == EmptyView {
+    init(
+        title: String,
+        symbol: String,
+        detail: String,
+        size: Size = .regular,
+        badgeStyle: AnyShapeStyle? = nil,
+        showsDivider: Bool = false
+    ) {
+        self.init(title: title, symbol: symbol, size: size, badgeStyle: badgeStyle, showsDivider: showsDivider) {
+            Text(detail)
+        } trailing: {
+            EmptyView()
+        }
+    }
+}
+
+extension SheetHeading where Subtitle == Text {
+    init(
+        title: String,
+        symbol: String,
+        detail: String,
+        size: Size = .regular,
+        badgeStyle: AnyShapeStyle? = nil,
+        showsDivider: Bool = false,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.init(title: title, symbol: symbol, size: size, badgeStyle: badgeStyle, showsDivider: showsDivider, subtitle: {
+            Text(detail)
+        }, trailing: trailing)
+    }
+}
+
+extension SheetHeading where Trailing == EmptyView {
+    init(
+        title: String,
+        symbol: String,
+        size: Size = .regular,
+        badgeStyle: AnyShapeStyle? = nil,
+        showsDivider: Bool = false,
+        @ViewBuilder subtitle: () -> Subtitle
+    ) {
+        self.init(title: title, symbol: symbol, size: size, badgeStyle: badgeStyle, showsDivider: showsDivider, subtitle: subtitle) {
+            EmptyView()
+        }
+    }
+}
+
+struct PanelFooter<Leading: View, Actions: View>: View {
+    let showsDivider: Bool
+    let spacing: CGFloat
+    @ViewBuilder let leading: Leading
+    @ViewBuilder let actions: Actions
+
+    init(
+        showsDivider: Bool = true,
+        spacing: CGFloat = 14,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder actions: () -> Actions
+    ) {
+        self.showsDivider = showsDivider
+        self.spacing = spacing
+        self.leading = leading()
+        self.actions = actions()
+    }
+
+    var body: some View {
+        VStack(spacing: spacing) {
+            if showsDivider {
+                Divider()
+            }
+            HStack(spacing: 10) {
+                leading
+                Spacer(minLength: 8)
+                actions
+            }
+        }
+    }
+}
+
+extension PanelFooter where Leading == EmptyView {
+    init(
+        showsDivider: Bool = true,
+        spacing: CGFloat = 14,
+        @ViewBuilder actions: () -> Actions
+    ) {
+        self.init(showsDivider: showsDivider, spacing: spacing, leading: { EmptyView() }, actions: actions)
     }
 }
 
@@ -172,9 +325,7 @@ struct ManualConnectSheet: View {
                     SecureField("Optional", text: $password).accessibilityLabel("Password")
                 }
             }
-            Divider()
-            HStack {
-                Spacer()
+            PanelFooter {
                 Button("Cancel") { isPresented = false }.keyboardShortcut(.cancelAction)
                 Button(savingOnly ? "Add Device" : "Connect") {
                     onConnect(connectionName)
@@ -226,9 +377,7 @@ struct PasswordPromptSheet: View {
                     .focused($focusedField, equals: .twoFactorCode)
             }
             Toggle("Remember password in Keychain", isOn: $rememberPassword)
-            Divider()
-            HStack {
-                Spacer()
+            PanelFooter {
                 Button("Cancel") {
                     onCancel()
                 }
@@ -242,5 +391,71 @@ struct PasswordPromptSheet: View {
         }
         .padding(24).frame(width: 456)
         .onAppear { focusedField = needsTwoFactorCode && !password.isEmpty ? .twoFactorCode : .password }
+    }
+}
+
+struct RemoteLoginPasswordSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let device: KVMDevice
+    let hasExistingPassword: Bool
+    let initialPressReturn: Bool
+    let onSave: (_ password: String, _ pressReturn: Bool) -> Void
+    let onClear: () -> Void
+
+    @State private var password = ""
+    @State private var pressReturn: Bool
+    @FocusState private var passwordFocused: Bool
+
+    init(
+        device: KVMDevice,
+        hasExistingPassword: Bool,
+        initialPressReturn: Bool,
+        onSave: @escaping (_ password: String, _ pressReturn: Bool) -> Void,
+        onClear: @escaping () -> Void
+    ) {
+        self.device = device
+        self.hasExistingPassword = hasExistingPassword
+        self.initialPressReturn = initialPressReturn
+        self.onSave = onSave
+        self.onClear = onClear
+        _pressReturn = State(initialValue: initialPressReturn)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SheetHeading(
+                title: "Remote Login Password",
+                symbol: "person.badge.key.fill",
+                detail: "Store the OS login password for \(device.displayName) (\(device.connectionString)) in Keychain, separate from the KVM admin password."
+            )
+            SecureField("Remote machine login password", text: $password)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.large)
+                .focused($passwordFocused)
+                .accessibilityLabel("Remote machine login password")
+            Toggle("Press Return after typing", isOn: $pressReturn)
+            PanelFooter {
+                if hasExistingPassword {
+                    Button("Clear Saved Password", role: .destructive) {
+                        onClear()
+                        dismiss()
+                    }
+                }
+            } actions: {
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    onSave(password, pressReturn)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(password.isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 456)
+        .onAppear { passwordFocused = true }
+        .onDisappear { password = "" }
     }
 }

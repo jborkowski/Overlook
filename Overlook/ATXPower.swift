@@ -221,8 +221,7 @@ struct ATXPowerSheet: View {
             if let message = control.message {
                 Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Spacer()
+            PanelFooter {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }

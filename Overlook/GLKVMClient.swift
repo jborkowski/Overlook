@@ -262,6 +262,516 @@ struct GLKVMTwoFactorStatus: Decodable, Sendable {
     let enabled: Bool
 }
 
+private func decodeOptionalJSONObject(from decoder: Decoder) -> GLKVMJSONObject? {
+    try? decoder.singleValueContainer().decode(GLKVMJSONObject.self)
+}
+
+struct GLKVMDeviceInfo: Decodable, Hashable, Sendable {
+    struct Fan: Decodable, Hashable, Sendable {
+        let enabled: Bool?
+        let speedPercent: Double?
+        let rpm: Int?
+        let status: String?
+
+        init(enabled: Bool?, speedPercent: Double?, rpm: Int?, status: String?) {
+            self.enabled = enabled
+            self.speedPercent = speedPercent
+            self.rpm = rpm
+            self.status = status
+        }
+
+        fileprivate init(object: GLKVMJSONObject?) {
+            enabled = object?["enabled"]?.flexibleBoolValue
+            speedPercent = object?["speed"]?.doubleValue
+                ?? object?["speed_percent"]?.doubleValue
+                ?? object?["duty"]?.doubleValue
+            rpm = object?["rpm"]?.intValue
+            status = object?["status"]?.nonEmptyStringValue
+                ?? object?["state"]?.nonEmptyStringValue
+                ?? object?["mode"]?.nonEmptyStringValue
+        }
+
+        init(from decoder: Decoder) throws {
+            self.init(object: decodeOptionalJSONObject(from: decoder))
+        }
+    }
+
+    let platform: String?
+    let model: String?
+    let hardwareType: String?
+    let socTemperatureC: Double?
+    let fan: Fan?
+    let kvmdVersion: String?
+    let streamerVersion: String?
+    let kernel: String?
+    let uptimeSeconds: Double?
+    let host: String?
+
+    init(from decoder: Decoder) throws {
+        let root = try decoder.singleValueContainer().decode(GLKVMJSONObject.self)
+        let hwPlatformVal = jsonValue(in: root, path: "hw", "platform")
+        let hwPlatformObj = hwPlatformVal?.objectValue
+
+        platform = hwPlatformObj?["base"]?.nonEmptyStringValue
+            ?? hwPlatformVal?.nonEmptyStringValue
+            ?? root["platform"]?.nonEmptyStringValue
+        model = hwPlatformObj?["model"]?.nonEmptyStringValue
+            ?? root["model"]?.nonEmptyStringValue
+            ?? hwPlatformObj?["base"]?.nonEmptyStringValue
+        hardwareType = hwPlatformObj?["type"]?.nonEmptyStringValue
+            ?? root["hardware_type"]?.nonEmptyStringValue
+            ?? root["type"]?.nonEmptyStringValue
+
+        socTemperatureC = jsonValue(in: root, path: "hw", "health", "temp", "cpu")?.doubleValue
+            ?? jsonValue(in: root, path: "hw", "health", "temp", "soc")?.doubleValue
+            ?? jsonValue(in: root, path: "hw", "health", "cpu_temp")?.doubleValue
+            ?? jsonValue(in: root, path: "hw", "temp", "cpu")?.doubleValue
+            ?? jsonValue(in: root, path: "hw", "temp")?.doubleValue
+            ?? root["soc_temp"]?.doubleValue
+            ?? root["socTemperatureC"]?.doubleValue
+            ?? root["cpu_temp"]?.doubleValue
+            ?? root["temperature"]?.doubleValue
+
+        if let fanObject = jsonValue(in: root, path: "hw", "fan")?.objectValue
+            ?? root["fan"]?.objectValue
+            ?? jsonValue(in: root, path: "extras", "fan")?.objectValue {
+            let parsed = Fan(object: fanObject)
+            if parsed.enabled != nil || parsed.speedPercent != nil || parsed.rpm != nil || parsed.status != nil {
+                fan = parsed
+            } else {
+                fan = nil
+            }
+        } else if root["fan_enabled"] != nil || root["fan_speed"] != nil || root["fan_rpm"] != nil {
+            fan = Fan(
+                enabled: root["fan_enabled"]?.flexibleBoolValue,
+                speedPercent: root["fan_speed"]?.doubleValue,
+                rpm: root["fan_rpm"]?.intValue,
+                status: root["fan_status"]?.nonEmptyStringValue
+            )
+        } else {
+            fan = nil
+        }
+
+        kvmdVersion = jsonValue(in: root, path: "system", "kvmd", "version")?.nonEmptyStringValue
+            ?? jsonValue(in: root, path: "kvmd", "version")?.nonEmptyStringValue
+            ?? root["kvmd_version"]?.nonEmptyStringValue
+            ?? root["kvmdVersion"]?.nonEmptyStringValue
+        streamerVersion = jsonValue(in: root, path: "system", "streamer", "version")?.nonEmptyStringValue
+            ?? jsonValue(in: root, path: "streamer", "version")?.nonEmptyStringValue
+            ?? root["streamer_version"]?.nonEmptyStringValue
+            ?? root["streamerVersion"]?.nonEmptyStringValue
+
+        let kernelValue = jsonValue(in: root, path: "system", "kernel") ?? root["kernel"]
+        if let kernelObject = kernelValue?.objectValue {
+            kernel = kernelObject["release"]?.nonEmptyStringValue
+                ?? kernelObject["version"]?.nonEmptyStringValue
+                ?? kernelObject["system"]?.nonEmptyStringValue
+        } else {
+            kernel = kernelValue?.nonEmptyStringValue
+        }
+
+        let uptimeValue = jsonValue(in: root, path: "system", "uptime")
+            ?? root["uptime"]
+            ?? root["uptime_seconds"]
+            ?? root["uptimeSeconds"]
+        if let uptimeObject = uptimeValue?.objectValue {
+            uptimeSeconds = uptimeObject["seconds"]?.doubleValue ?? uptimeObject["uptime"]?.doubleValue
+        } else {
+            uptimeSeconds = uptimeValue?.doubleValue
+        }
+
+        host = jsonValue(in: root, path: "meta", "server", "host")?.nonEmptyStringValue
+            ?? jsonValue(in: root, path: "system", "host")?.nonEmptyStringValue
+            ?? root["host"]?.nonEmptyStringValue
+    }
+}
+
+struct GLKVMHidState: Decodable, Hashable, Sendable {
+    struct Outputs: Decodable, Hashable, Sendable {
+        let active: String?
+        let available: [String]
+    }
+
+    struct KeyboardLEDs: Decodable, Hashable, Sendable {
+        let caps: Bool
+        let scroll: Bool
+        let num: Bool
+    }
+
+    struct Keyboard: Decodable, Hashable, Sendable {
+        let online: Bool
+        let leds: KeyboardLEDs
+        let outputs: Outputs
+    }
+
+    struct Mouse: Decodable, Hashable, Sendable {
+        let online: Bool
+        let absolute: Bool
+        let outputs: Outputs
+    }
+
+    struct Jiggler: Decodable, Hashable, Sendable {
+        let enabled: Bool
+        let active: Bool
+        let interval: Double?
+    }
+
+    let enabled: Bool
+    let online: Bool
+    let busy: Bool
+    let connected: Bool?
+    let keyboard: Keyboard
+    let mouse: Mouse
+    let jiggler: Jiggler
+
+    init(from decoder: Decoder) throws {
+        let root = try decoder.singleValueContainer().decode(GLKVMJSONObject.self)
+        enabled = root["enabled"]?.flexibleBoolValue ?? false
+        online = root["online"]?.flexibleBoolValue ?? false
+        busy = root["busy"]?.flexibleBoolValue ?? false
+        connected = root["connected"]?.flexibleBoolValue
+
+        let keyboardObject = root["keyboard"]?.objectValue
+        let ledsObject = keyboardObject?["leds"]?.objectValue
+        keyboard = Keyboard(
+            online: keyboardObject?["online"]?.flexibleBoolValue ?? false,
+            leds: KeyboardLEDs(
+                caps: ledsObject?["caps"]?.flexibleBoolValue ?? false,
+                scroll: ledsObject?["scroll"]?.flexibleBoolValue ?? false,
+                num: ledsObject?["num"]?.flexibleBoolValue ?? false
+            ),
+            outputs: Self.decodeOutputs(from: keyboardObject?["outputs"]?.objectValue)
+        )
+
+        let mouseObject = root["mouse"]?.objectValue
+        mouse = Mouse(
+            online: mouseObject?["online"]?.flexibleBoolValue ?? false,
+            absolute: mouseObject?["absolute"]?.flexibleBoolValue ?? false,
+            outputs: Self.decodeOutputs(from: mouseObject?["outputs"]?.objectValue)
+        )
+
+        let jigglerObject = root["jiggler"]?.objectValue
+        jiggler = Jiggler(
+            enabled: jigglerObject?["enabled"]?.flexibleBoolValue ?? false,
+            active: jigglerObject?["active"]?.flexibleBoolValue ?? false,
+            interval: jigglerObject?["interval"]?.doubleValue
+        )
+    }
+
+    private static func decodeOutputs(from object: GLKVMJSONObject?) -> Outputs {
+        Outputs(
+            active: object?["active"]?.nonEmptyStringValue,
+            available: object?["available"]?.arrayValue?.compactMap(\.nonEmptyStringValue) ?? []
+        )
+    }
+}
+
+struct GLKVMMSDHardwareSummary: Decodable, Hashable, Sendable {
+    let enabled: Bool
+    let online: Bool
+    let busy: Bool
+    let connected: Bool?
+    let cdrom: Bool?
+    let rw: Bool?
+    let image: String?
+    let storageSize: Int64?
+    let storageFree: Int64?
+
+    init(from decoder: Decoder) throws {
+        let root = try decoder.singleValueContainer().decode(GLKVMJSONObject.self)
+        let parsedOnline = root["online"]?.flexibleBoolValue ?? false
+        online = parsedOnline
+        enabled = root["enabled"]?.flexibleBoolValue ?? parsedOnline
+        busy = root["busy"]?.flexibleBoolValue ?? false
+
+        let drive = root["drive"]?.objectValue
+        let partition = root["drive_partition"]?.objectValue
+        if let direct = root["connected"]?.flexibleBoolValue {
+            connected = direct
+        } else {
+            let driveConnected = drive?["connected"]?.flexibleBoolValue
+            let partitionConnected = partition?["connected"]?.flexibleBoolValue
+            if driveConnected == true || partitionConnected == true {
+                connected = true
+            } else if driveConnected != nil || partitionConnected != nil {
+                connected = false
+            } else {
+                connected = nil
+            }
+        }
+
+        cdrom = root["cdrom"]?.flexibleBoolValue ?? drive?["cdrom"]?.flexibleBoolValue
+        rw = root["rw"]?.flexibleBoolValue ?? drive?["rw"]?.flexibleBoolValue
+
+        let imageValue = root["image"] ?? drive?["image"]
+        image = imageValue?.objectValue?["name"]?.nonEmptyStringValue ?? imageValue?.nonEmptyStringValue
+
+        let storage = root["storage"]?.objectValue
+        let firstPart = storage?["parts"]?.objectValue?
+            .sorted(by: { $0.key < $1.key })
+            .compactMap { $0.value.objectValue }
+            .first
+        storageSize = root["storage_size"]?.int64Value
+            ?? root["storageSize"]?.int64Value
+            ?? storage?["size"]?.int64Value
+            ?? firstPart?["size"]?.int64Value
+        storageFree = root["storage_free"]?.int64Value
+            ?? root["storageFree"]?.int64Value
+            ?? storage?["free"]?.int64Value
+            ?? firstPart?["free"]?.int64Value
+    }
+}
+
+struct GLKVMGpioChannel: Decodable, Hashable, Identifiable, Sendable {
+    let channel: String
+    let name: String
+    let state: Bool?
+    let online: Bool
+    let busy: Bool
+    let supportsSwitch: Bool
+    let supportsPulse: Bool
+    let pulseDelay: Double?
+
+    var id: String { channel }
+
+    init(
+        channel: String,
+        name: String,
+        state: Bool?,
+        online: Bool,
+        busy: Bool,
+        supportsSwitch: Bool,
+        supportsPulse: Bool,
+        pulseDelay: Double?
+    ) {
+        self.channel = channel
+        self.name = name
+        self.state = state
+        self.online = online
+        self.busy = busy
+        self.supportsSwitch = supportsSwitch
+        self.supportsPulse = supportsPulse
+        self.pulseDelay = pulseDelay
+    }
+
+    init(from decoder: Decoder) throws {
+        let root = try decoder.singleValueContainer().decode(GLKVMJSONObject.self)
+        let id = root["channel"]?.nonEmptyStringValue
+            ?? root["id"]?.nonEmptyStringValue
+            ?? root["name"]?.nonEmptyStringValue
+            ?? ""
+        self = Self.build(channel: id, scheme: nil, state: .object(root), isOutput: root["switch"] != nil || root["pulse"] != nil)
+    }
+
+    fileprivate static func build(channel: String, scheme: GLKVMJSONObject?, state: JSONValue?, isOutput: Bool) -> Self {
+        let stateObject = state?.objectValue
+        let displayName = scheme?["name"]?.nonEmptyStringValue
+            ?? stateObject?["name"]?.nonEmptyStringValue
+            ?? channel
+        let resolvedState = stateObject?["state"]?.flexibleBoolValue ?? state?.flexibleBoolValue
+        let resolvedOnline: Bool
+        if let explicitOnline = stateObject?["online"]?.flexibleBoolValue {
+            resolvedOnline = explicitOnline
+        } else if let stateObject, let onlineValue = stateObject["online"], onlineValue != .null {
+            resolvedOnline = false
+        } else {
+            resolvedOnline = (state != nil)
+        }
+        let resolvedBusy = stateObject?["busy"]?.flexibleBoolValue ?? false
+        let resolvedSwitch = scheme?["switch"]?.flexibleBoolValue ?? stateObject?["switch"]?.flexibleBoolValue ?? isOutput
+        let pulseValue = scheme?["pulse"] ?? stateObject?["pulse"]
+        let resolvedPulse: Bool
+        if let boolPulse = pulseValue?.flexibleBoolValue {
+            resolvedPulse = boolPulse
+        } else if let pulseObject = pulseValue?.objectValue {
+            resolvedPulse = pulseObject["enabled"]?.flexibleBoolValue ?? true
+        } else {
+            resolvedPulse = false
+        }
+        let resolvedDelay = pulseValue?.objectValue?["delay"]?.doubleValue
+            ?? scheme?["delay"]?.doubleValue
+            ?? stateObject?["delay"]?.doubleValue
+        return GLKVMGpioChannel(
+            channel: channel,
+            name: displayName,
+            state: resolvedState,
+            online: resolvedOnline,
+            busy: resolvedBusy,
+            supportsSwitch: resolvedSwitch,
+            supportsPulse: resolvedPulse,
+            pulseDelay: resolvedDelay
+        )
+    }
+}
+
+struct GLKVMGpioState: Decodable, Hashable, Sendable {
+    let inputs: [GLKVMGpioChannel]
+    let outputs: [GLKVMGpioChannel]
+
+    init(from decoder: Decoder) throws {
+        let root = try decoder.singleValueContainer().decode(GLKVMJSONObject.self)
+        let schemeRoot = jsonValue(in: root, path: "model", "scheme")?.objectValue
+            ?? root["scheme"]?.objectValue
+        let stateRoot = root["state"]?.objectValue ?? root
+
+        inputs = Self.decodeChannels(
+            schemeValue: schemeRoot?["inputs"],
+            stateValue: stateRoot["inputs"],
+            isOutput: false
+        )
+        outputs = Self.decodeChannels(
+            schemeValue: schemeRoot?["outputs"],
+            stateValue: stateRoot["outputs"],
+            isOutput: true
+        )
+    }
+
+    private static func decodeChannels(schemeValue: JSONValue?, stateValue: JSONValue?, isOutput: Bool) -> [GLKVMGpioChannel] {
+        let schemeEntries = normalizeChannelEntries(schemeValue)
+        let stateEntries = normalizeChannelEntries(stateValue)
+
+        var schemeByChannel: [String: GLKVMJSONObject] = [:]
+        for (channel, value) in schemeEntries {
+            if let object = value.objectValue {
+                schemeByChannel[channel] = object
+            }
+        }
+
+        var stateByChannel: [String: JSONValue] = [:]
+        for (channel, value) in stateEntries {
+            stateByChannel[channel] = value
+        }
+
+        var orderedChannels: [String] = []
+        var seen: Set<String> = []
+        for (channel, _) in schemeEntries where seen.insert(channel).inserted {
+            orderedChannels.append(channel)
+        }
+        for (channel, _) in stateEntries where seen.insert(channel).inserted {
+            orderedChannels.append(channel)
+        }
+
+        return orderedChannels.map { channel in
+            GLKVMGpioChannel.build(
+                channel: channel,
+                scheme: schemeByChannel[channel],
+                state: stateByChannel[channel],
+                isOutput: isOutput
+            )
+        }
+    }
+
+    private static func normalizeChannelEntries(_ value: JSONValue?) -> [(String, JSONValue)] {
+        if let object = value?.objectValue {
+            return object
+                .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+                .map { ($0.key, $0.value) }
+        }
+        if let array = value?.arrayValue {
+            return array.compactMap { item in
+                guard let object = item.objectValue else { return nil }
+                guard let channel = object["channel"]?.nonEmptyStringValue
+                    ?? object["id"]?.nonEmptyStringValue
+                    ?? object["name"]?.nonEmptyStringValue else {
+                    return nil
+                }
+                return (channel, item)
+            }
+        }
+        return []
+    }
+}
+
+private func jsonValue(in object: GLKVMJSONObject?, path: String...) -> JSONValue? {
+    var current = object
+    for (index, key) in path.enumerated() {
+        guard let value = current?[key] else { return nil }
+        if index == path.count - 1 {
+            return value
+        }
+        current = value.objectValue
+    }
+    return nil
+}
+
+private extension JSONValue {
+    var objectValue: GLKVMJSONObject? {
+        guard case .object(let object) = self else { return nil }
+        return object
+    }
+
+    var arrayValue: [JSONValue]? {
+        guard case .array(let array) = self else { return nil }
+        return array
+    }
+
+    var boolValue: Bool? {
+        guard case .bool(let flag) = self else { return nil }
+        return flag
+    }
+
+    var flexibleBoolValue: Bool? {
+        switch self {
+        case .bool(let flag):
+            return flag
+        case .int(let value):
+            return value != 0
+        case .double(let value) where value.isFinite:
+            return value != 0
+        case .string(let text):
+            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes":
+                return true
+            case "false", "0", "no":
+                return false
+            default:
+                return nil
+            }
+        default:
+            return nil
+        }
+    }
+
+    var intValue: Int? {
+        switch self {
+        case .int(let value): return value
+        case .double(let value) where value.isFinite: return Int(exactly: value.rounded())
+        case .string(let text): return Int(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        default: return nil
+        }
+    }
+
+    var int64Value: Int64? {
+        switch self {
+        case .int(let value): return Int64(value)
+        case .double(let value) where value.isFinite && value >= 0: return Int64(exactly: value.rounded())
+        case .string(let text): return Int64(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        default: return nil
+        }
+    }
+
+    var doubleValue: Double? {
+        switch self {
+        case .double(let value): return value
+        case .int(let value): return Double(value)
+        case .string(let text): return Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        default: return nil
+        }
+    }
+
+    var stringValue: String? {
+        guard case .string(let text) = self else { return nil }
+        return text
+    }
+
+    var nonEmptyStringValue: String? {
+        guard let text = stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
+}
+
 private enum SharedJSON {
     private static let encoder = JSONEncoder()
     private static let decoder = JSONDecoder()
@@ -558,6 +1068,33 @@ final class GLKVMClient: @unchecked Sendable {
         return response.result.config
     }
 
+    func getStoredSystemConfig() async throws -> GLKVMJSONObject {
+        let response = try await request(
+            method: "GET",
+            path: "api/system/get_config",
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            responseType: GLKVMResponse<GLKVMSystemStoredConfigResult>.self
+        )
+
+        return response.result.config
+    }
+
+    private func updateStoredSystemConfig<Result: Decodable>(
+        applying changes: GLKVMJSONObject,
+        responseType: Result.Type
+    ) async throws -> Result {
+        var stored = try await getStoredSystemConfig()
+        stored.merge(changes) { _, changed in changed }
+
+        return try await request(
+            method: "POST",
+            path: "api/system/set_config",
+            body: try SharedJSON.encode(stored),
+            contentType: "application/json",
+            responseType: responseType
+        )
+    }
+
     /// Saves what changed between `previous` and `config`.
     ///
     /// The device keeps the web console's settings in one JSON object, and `set_config` replaces
@@ -568,23 +1105,38 @@ final class GLKVMClient: @unchecked Sendable {
         let changes = try config.changes(from: previous)
         guard !changes.isEmpty else { return config }
 
-        var stored = try await request(
-            method: "GET",
-            path: "api/system/get_config",
-            cachePolicy: .reloadIgnoringLocalCacheData,
-            responseType: GLKVMResponse<GLKVMSystemStoredConfigResult>.self
-        ).result.config
-        stored.merge(changes) { _, changed in changed }
-
-        let response = try await request(
-            method: "POST",
-            path: "api/system/set_config",
-            body: try SharedJSON.encode(stored),
-            contentType: "application/json",
+        let response = try await updateStoredSystemConfig(
+            applying: changes,
             responseType: GLKVMResponse<GLKVMSystemGetConfigResult>.self
         )
 
         return response.result.config
+    }
+
+    func setStoredSystemConfigValues(_ changes: GLKVMJSONObject) async throws -> GLKVMJSONObject {
+        guard !changes.isEmpty else { return try await getStoredSystemConfig() }
+
+        let response = try await updateStoredSystemConfig(
+            applying: changes,
+            responseType: GLKVMResponse<GLKVMSystemStoredConfigResult>.self
+        )
+
+        return response.result.config
+    }
+
+    func getDeviceInfo(fields: [String]? = nil) async throws -> GLKVMDeviceInfo {
+        var query: [URLQueryItem] = []
+        if let fields, !fields.isEmpty {
+            query.append(URLQueryItem(name: "fields", value: fields.joined(separator: ",")))
+        }
+        let response = try await request(
+            method: "GET",
+            path: "api/info",
+            query: query,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            responseType: GLKVMResponse<GLKVMDeviceInfo>.self
+        )
+        return response.result
     }
 
     func getStreamerState() async throws -> GLKVMStreamerState {
@@ -733,6 +1285,16 @@ extension GLKVMClient {
         return response.result
     }
 
+    func getHidHardwareState() async throws -> GLKVMHidState {
+        let response = try await request(
+            method: "GET",
+            path: "api/hid",
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            responseType: GLKVMResponse<GLKVMHidState>.self
+        )
+        return response.result
+    }
+
     func setHidConnected(_ connected: Bool) async throws {
         try await postFormQuery(
             path: "api/hid/set_connected",
@@ -843,6 +1405,17 @@ extension GLKVMClient {
             path: "api/msd",
             cachePolicy: .reloadIgnoringLocalCacheData,
             responseType: GLKVMResponse<GLKVMJSONObject>.self
+        )
+        guard response.ok else { throw MediaTransferError.rejected }
+        return response.result
+    }
+
+    func getMsdHardwareSummary() async throws -> GLKVMMSDHardwareSummary {
+        let response = try await request(
+            method: "GET",
+            path: "api/msd",
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            responseType: GLKVMResponse<GLKVMMSDHardwareSummary>.self
         )
         guard response.ok else { throw MediaTransferError.rejected }
         return response.result
@@ -1083,6 +1656,36 @@ extension GLKVMClient {
             path: "api/streamer/reset",
             responseType: GLKVMResponse<GLKVMEmptyResult>.self
         )
+    }
+}
+
+extension GLKVMClient {
+    func getGpioState() async throws -> GLKVMGpioState {
+        let response = try await request(
+            method: "GET",
+            path: "api/gpio",
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            responseType: GLKVMResponse<GLKVMGpioState>.self
+        )
+        return response.result
+    }
+
+    func setGpioSwitch(channel: String, state: Bool) async throws {
+        try await postFormQuery(
+            path: "api/gpio/switch",
+            query: [
+                URLQueryItem(name: "channel", value: channel),
+                URLQueryItem(name: "state", value: state ? "true" : "false"),
+            ]
+        )
+    }
+
+    func pulseGpio(channel: String, delay: Double? = nil) async throws {
+        var query = [URLQueryItem(name: "channel", value: channel)]
+        if let delay {
+            query.append(URLQueryItem(name: "delay", value: String(delay)))
+        }
+        try await postFormQuery(path: "api/gpio/pulse", query: query)
     }
 }
 

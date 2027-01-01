@@ -3,22 +3,29 @@ import SwiftUI
 struct RenameConnectionButton: View {
     @Environment(KVMDeviceManager.self) private var manager
     let device: KVMDevice
+    var onRename: ((KVMDevice) -> Void)? = nil
     @State private var editing: KVMDevice?
 
     var body: some View {
-        Button("Rename…") { editing = device }
-            .buttonStyle(.link)
-            .accessibilityLabel("Rename connection")
-            .help("Rename \(device.displayName)")
-            .sheet(item: $editing) { target in
-                ConnectionNameEditor(device: target) { name in
-                    manager.renameDevice(target, to: name)
-                }
+        Button("Rename…") {
+            if let onRename {
+                onRename(device)
+            } else {
+                editing = device
             }
+        }
+        .buttonStyle(.link)
+        .accessibilityLabel("Rename connection")
+        .help("Rename \(device.displayName)")
+        .sheet(item: $editing) { target in
+            ConnectionNameEditor(device: target) { name in
+                manager.renameDevice(target, to: name)
+            }
+        }
     }
 }
 
-private struct ConnectionNameEditor: View {
+struct ConnectionNameEditor: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     @State private var draft: String
@@ -42,9 +49,7 @@ private struct ConnectionNameEditor: View {
                 Text("Leave blank to use the automatic name.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            Divider()
-            HStack {
-                Spacer()
+            PanelFooter {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
                     onSave(draft)

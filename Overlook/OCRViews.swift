@@ -62,8 +62,7 @@ struct OCRResultView: View {
             .background(Color(NSColor.textBackgroundColor))
             .cornerRadius(8)
 
-            HStack {
-                Spacer()
+            PanelFooter {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Copy All") {
                     NSPasteboard.general.clearContents()

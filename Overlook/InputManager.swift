@@ -30,6 +30,9 @@ class InputManager {
     var releaseKey = KeyboardRelease.selected(in: .standard) {
         didSet { UserDefaults.standard.set(releaseKey.rawValue, forKey: KeyboardRelease.preferenceKey) }
     }
+    var localKeyboardLayout = LocalKeyboardLayout.selected(in: .standard) {
+        didSet { UserDefaults.standard.set(localKeyboardLayout.rawValue, forKey: LocalKeyboardLayout.preferenceKey) }
+    }
     var hasExclusiveControl: Bool { exclusiveKeyboard != nil }
 
     @ObservationIgnored private var isCapturing = false
@@ -57,10 +60,11 @@ class InputManager {
     @ObservationIgnored private var commandKeySentToRemote: Bool = false
     @ObservationIgnored private var suppressedKeyUps: Set<UInt16> = []
 
-    // Keys (in press order) and mouse buttons (with their press position) whose press has
-    // been sent to the remote and whose release has not. Used to release them when input
-    // can no longer reach us, e.g. on focus loss, capture stop or disconnect.
+    // Keys (in press order), the exact HID key name sent on press, and mouse buttons
+    // (with their press position) whose press has been sent to the remote and whose
+    // release has not. Used to release them when input can no longer reach us.
     @ObservationIgnored private var heldKeyCodes: [UInt16] = []
+    @ObservationIgnored private var heldRemoteHIDKeys: [UInt16: String] = [:]
     @ObservationIgnored private var lastHIDTransition: Task<Void, Never>?
     @ObservationIgnored private var heldMouseButtons: [MouseButton: CGPoint] = [:]
     @ObservationIgnored private var notificationObservers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -69,8 +73,13 @@ class InputManager {
 
     /// Keyboard layout for typing pasted text on the remote; `nil` uses the device's keymap.
     @ObservationIgnored private var pasteKeymap: String?
+    @ObservationIgnored private var deviceKeymap: String?
     @ObservationIgnored private var pasteTask: Task<Void, Never>?
+    @ObservationIgnored private var activeTypingTaskID: UUID?
     var isPasteInProgress: Bool { pasteTask != nil }
+
+    var effectiveLocalLayout: KeyboardLayoutKind { localKeyboardLayout.resolvedLayout() }
+    var effectiveRemoteLayout: KeyboardLayoutKind { KeyboardLayoutKind(identifier: pasteKeymap ?? deviceKeymap) }
     @ObservationIgnored private var clipboardCapture = ClipboardShortcutCapture()
     @ObservationIgnored private var shortcutConnection: String?
     /// The device answers a print request only after typing it (about 80 characters per second)
@@ -183,6 +192,7 @@ class InputManager {
         }
         if client == nil || !isSameDevice {
             isStreamRequested = true
+            deviceKeymap = nil
         }
         isGLKVMAbsoluteMouseMode = true
         pendingAbsoluteMouseMove = nil
@@ -205,6 +215,7 @@ class InputManager {
                 await MainActor.run {
                     guard let self, self.glkvmClient === client else { return }
                     self.setGLKVMAbsoluteMouseMode(config.isAbsoluteMouse)
+                    self.setDeviceKeymap(config.keymap)
                 }
             } catch {
                 // Keep the default absolute-mode behavior if settings cannot be loaded.
@@ -213,12 +224,18 @@ class InputManager {
     }
 
     func setKeyboardDevice(_ device: KVMDevice?) {
-        pasteKeymap = device?.pasteKeymap
+        let rawKeymap = device?.pasteKeymap?.trimmingCharacters(in: .whitespacesAndNewlines)
+        pasteKeymap = (rawKeymap?.isEmpty == false) ? rawKeymap : nil
         let address = device?.connectionString.lowercased()
         if shortcutConnection != address {
             shortcutConnection = address
             remoteKeyboardShortcuts = RemoteKeyboardShortcuts.load(for: address)
         }
+    }
+
+    func setDeviceKeymap(_ keymap: String?) {
+        let trimmed = keymap?.trimmingCharacters(in: .whitespacesAndNewlines)
+        deviceKeymap = (trimmed?.isEmpty == false) ? trimmed : nil
     }
 
     /// Same host and port, so the new client continues the session with the same device.
@@ -383,8 +400,10 @@ class InputManager {
             clearPendingCommandKey()
         }
         let keyCodes = Array(heldKeyCodes.reversed())
+        let releasedHIDKeys = heldRemoteHIDKeys
         let buttons = heldMouseButtons
         heldKeyCodes.removeAll()
+        heldRemoteHIDKeys.removeAll()
         heldMouseButtons.removeAll()
         suppressedKeyUps.removeAll()
 
@@ -397,7 +416,7 @@ class InputManager {
 
         if let ws = glkvmWebSocketClient {
             let buttonNames = buttons.keys.compactMap { glkvmMouseButtonName($0) }
-            let keyNames = keyCodes.compactMap { glkvmKeyForMacKeyCode($0) }
+            let keyNames = keyCodes.compactMap { releasedHIDKeys[$0] ?? glkvmKeyForMacKeyCode($0) }
             return enqueueHIDTransition {
                 for button in buttonNames {
                     try? await ws.sendHidMouseButton(button: button, state: false)
@@ -425,19 +444,46 @@ class InputManager {
         return nil
     }
 
-    /// Records a key press or release sent to the remote. Returns false for the release of a
-    /// key whose press was never sent, which must not be forwarded.
+    private func resolvedHIDKeyOnDown(for event: KeyEvent) -> String? {
+        guard let physicalKey = glkvmKeyForMacKeyCode(event.keyCode) else { return nil }
+        let isShortcutChord = !event.modifiers.intersection([.command, .control, .option]).isEmpty
+        if isShortcutChord {
+            return physicalKey
+        }
+        return KeyboardLayoutMapper.liveHIDKeyName(
+            forMacKeyCode: event.keyCode,
+            physicalHIDKey: physicalKey,
+            localLayout: effectiveLocalLayout,
+            remoteLayout: effectiveRemoteLayout
+        )
+    }
+
+    /// Records a key press sent to the remote along with its exact HID key name so the
+    /// matching release or focus-loss cleanup always emits the identical HID key name.
     @discardableResult
-    private func trackKey(_ keyCode: UInt16, isDown: Bool) -> Bool {
-        if isDown {
+    private func trackKeyDown(_ keyCode: UInt16, hidKey: String?) -> String? {
+        if let existing = heldRemoteHIDKeys[keyCode] {
             if !heldKeyCodes.contains(keyCode) {
                 heldKeyCodes.append(keyCode)
             }
-            return true
+            return existing
         }
-        guard let index = heldKeyCodes.firstIndex(of: keyCode) else { return false }
+        if !heldKeyCodes.contains(keyCode) {
+            heldKeyCodes.append(keyCode)
+        }
+        if let hidKey {
+            heldRemoteHIDKeys[keyCode] = hidKey
+        }
+        return hidKey
+    }
+
+    /// Removes a previously tracked key and returns the exact HID key name that was pressed,
+    /// or `nil` if the key press was never forwarded.
+    private func releaseTrackedKey(_ keyCode: UInt16) -> (tracked: Bool, hidKey: String?) {
+        guard let index = heldKeyCodes.firstIndex(of: keyCode) else { return (false, nil) }
         heldKeyCodes.remove(at: index)
-        return true
+        let hidKey = heldRemoteHIDKeys.removeValue(forKey: keyCode) ?? glkvmKeyForMacKeyCode(keyCode)
+        return (true, hidKey)
     }
     
     /// Entering view-only stops capture through the regular stop paths, which release held
@@ -671,8 +717,8 @@ class InputManager {
                     activeCommandKeyCode = pending
                     pendingCommandKeyCode = nil
                     commandKeySentToRemote = true
-                    trackKey(pending, isDown: true)
-                    trackKey(keyCode, isDown: true)
+                    trackKeyDown(pending, hidKey: metaKey)
+                    trackKeyDown(keyCode, hidKey: keyName)
 
                     enqueueHIDTransition {
                         try? await ws.sendHidKey(key: metaKey, state: true)
@@ -803,10 +849,7 @@ class InputManager {
         if transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient {
             // Update the tracking now and send the releases and the action from one task, so
             // that their order on the WebSocket is fixed.
-            for keyCode in heldModifiers {
-                trackKey(keyCode, isDown: false)
-            }
-            let releases = heldModifiers.compactMap { glkvmKeyForMacKeyCode($0) }
+            let releases = heldModifiers.compactMap { releaseTrackedKey($0).hidKey }
             let actionKeys = action.remoteKeys
             enqueueHIDTransition {
                 for key in releases {
@@ -874,19 +917,81 @@ class InputManager {
         })
     }
 
-    /// Keep the HTTP request in this task so cancellation also interrupts the active chunk.
-    func startPaste(client: GLKVMClient, keymap configuredKeymap: String?, releases: Task<Void, Never>?,
-                    readText: @escaping () -> String?, stillActive: @escaping () -> Bool) {
-        guard pasteTask == nil, !isViewOnly, pasteErrorMessage == nil else { return }
-        pasteTask = Task { [weak self] in
+    private static func nonEmptyKeymap(_ keymap: String?) -> String? {
+        let trimmed = keymap?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+
+    @discardableResult
+    private func launchTypingTask(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+        guard pasteTask == nil, !isViewOnly, pasteErrorMessage == nil else { return nil }
+        let taskID = UUID()
+        activeTypingTaskID = taskID
+        let task = Task { [weak self] in
             guard let self else { return }
             defer {
-                // A cancelled task may unwind after another paste has already started.
-                if !Task.isCancelled {
+                if self.activeTypingTaskID == taskID {
+                    self.activeTypingTaskID = nil
                     self.pasteTask = nil
                     self.pasteProgress = nil
                 }
             }
+            await operation()
+        }
+        pasteTask = task
+        return task
+    }
+
+    /// Resolves the effective remote keymap, waits for any held shortcut modifiers to release,
+    /// and verifies the session is still active before typing starts. Returns `nil` if inactive.
+    private func prepareRemoteTyping(
+        client: GLKVMClient,
+        configuredKeymap: String?,
+        releases: Task<Void, Never>?,
+        stillActive: @escaping () -> Bool
+    ) async throws -> String?? {
+        let keymap: String?
+        if let explicit = Self.nonEmptyKeymap(configuredKeymap) {
+            keymap = explicit
+        } else if let devicePasteKeymap = Self.nonEmptyKeymap(pasteKeymap) {
+            keymap = devicePasteKeymap
+        } else if let cachedDeviceKeymap = Self.nonEmptyKeymap(deviceKeymap) {
+            keymap = cachedDeviceKeymap
+        } else {
+            keymap = try? await client.getSystemConfig().keymap
+        }
+        try Task.checkCancellation()
+        await releases?.value
+        try Task.checkCancellation()
+        guard !isViewOnly, stillActive() else { return nil }
+        return .some(keymap)
+    }
+
+    private static func sendHIDStroke(
+        _ stroke: HIDKeyStroke,
+        pressedKey: inout String?,
+        shiftHeld: inout Bool,
+        via sendKey: @MainActor (String, Bool) async throws -> Void
+    ) async throws {
+        if stroke.shift {
+            shiftHeld = true
+            try await sendKey("ShiftLeft", true)
+        }
+        pressedKey = stroke.key
+        try await sendKey(stroke.key, true)
+        try await sendKey(stroke.key, false)
+        pressedKey = nil
+        if stroke.shift {
+            try await sendKey("ShiftLeft", false)
+            shiftHeld = false
+        }
+    }
+
+    /// Keep the HTTP request in this task so cancellation also interrupts the active chunk.
+    func startPaste(client: GLKVMClient, keymap configuredKeymap: String?, releases: Task<Void, Never>?,
+                    readText: @escaping () -> String?, stillActive: @escaping () -> Bool) {
+        launchTypingTask { [weak self] in
+            guard let self else { return }
             // Leave the event tap before reading plain text for this explicit action.
             guard !Task.isCancelled, stillActive(), let text = readText() else { return }
             let trimmed = Self.plainTextForRemotePaste(text).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -894,24 +999,21 @@ class InputManager {
             let total = trimmed.count
             self.pasteProgress = PasteProgress(typedCharacters: 0, totalCharacters: total)
             do {
-                let keymap: String?
-                if let configuredKeymap {
-                    keymap = configuredKeymap
-                } else {
-                    keymap = try? await client.getSystemConfig().keymap
+                guard let effectiveKeymap = try await self.prepareRemoteTyping(
+                    client: client,
+                    configuredKeymap: configuredKeymap,
+                    releases: releases,
+                    stillActive: stillActive
+                ) else {
+                    return
                 }
-                // The layout lookup can run while the shortcut modifiers are being released.
-                // Wait for their release before sending the first character.
-                try Task.checkCancellation()
-                await releases?.value
-                try Task.checkCancellation()
-                guard stillActive() else { return }
                 // Sequential, one request per chunk; the first failure stops the paste.
                 // limit 0 disables kvmd's default 1024 character cut-off.
                 var typedCharacters = 0
                 for chunk in Self.chunksForRemotePaste(trimmed, maxLength: Self.pasteChunkLength) {
                     try Task.checkCancellation()
-                    try await client.hidPrint(text: chunk, keymap: keymap, limit: 0)
+                    let payload = KeyboardLayoutMapper.hidPrintPayload(for: chunk, remoteKeymap: effectiveKeymap)
+                    try await client.hidPrint(text: payload.text, keymap: payload.keymap, limit: 0)
                     try Task.checkCancellation()
                     typedCharacters += chunk.count
                     self.pasteProgress = PasteProgress(typedCharacters: typedCharacters, totalCharacters: total)
@@ -926,10 +1028,119 @@ class InputManager {
         }
     }
 
+    func typeRemoteLoginPassword(
+        for device: KVMDevice,
+        password: String,
+        pressReturn: Bool,
+        client: GLKVMClient,
+        stillActive: @escaping () -> Bool
+    ) {
+        guard glkvmClient === client, !password.isEmpty,
+              pasteTask == nil, !isViewOnly, pasteErrorMessage == nil else {
+            return
+        }
+        let configuredKeymap = Self.nonEmptyKeymap(device.pasteKeymap) ?? pasteKeymap
+        let explicitLayout = configuredKeymap.map { KeyboardLayoutKind(identifier: $0) }
+        startTypingPassword(
+            password,
+            layout: explicitLayout,
+            pressReturn: pressReturn,
+            client: client,
+            stillActive: { [weak self] in
+                guard let self else { return false }
+                return self.glkvmClient === client && stillActive()
+            },
+            canRelease: { [weak self, weak client] in
+                guard let self, let client else { return false }
+                return self.glkvmClient === client
+            }
+        )
+    }
+
+    @discardableResult
+    func startTypingPassword(
+        _ password: String,
+        layout: KeyboardLayoutKind?,
+        pressReturn: Bool,
+        client: GLKVMClient,
+        stillActive: @escaping () -> Bool,
+        canRelease: @escaping () -> Bool = { true },
+        dispatchKey: (@MainActor (String, Bool) async throws -> Void)? = nil
+    ) -> Task<Void, Never>? {
+        guard !password.isEmpty, pasteTask == nil, !isViewOnly, pasteErrorMessage == nil else {
+            return nil
+        }
+        let releases = releaseHeldInput(preservingPaste: true)
+        return launchTypingTask { [weak self] in
+            guard let self else { return }
+            do {
+                guard let resolvedKeymap = try await self.prepareRemoteTyping(
+                    client: client,
+                    configuredKeymap: layout?.identifier,
+                    releases: releases,
+                    stillActive: stillActive
+                ) else {
+                    return
+                }
+                let resolvedLayout = layout ?? KeyboardLayoutKind(identifier: resolvedKeymap)
+                guard var strokes = KeyboardLayoutMapper.hidStrokes(for: password, layout: resolvedLayout) else {
+                    self.pasteErrorMessage = "The login password contains characters not supported by the \(resolvedLayout.displayName) keyboard layout, so nothing was typed."
+                    return
+                }
+                if pressReturn {
+                    strokes.append(HIDKeyStroke(key: "Enter", shift: false))
+                }
+                let sendKey: @MainActor (String, Bool) async throws -> Void
+                if let dispatchKey {
+                    sendKey = dispatchKey
+                } else if self.transportMode == .glkvmWebSocket,
+                          !self.isGLKVMWebSocketLost,
+                          let ws = self.glkvmWebSocketClient {
+                    sendKey = { key, state in
+                        try await ws.sendHidKey(key: key, state: state)
+                    }
+                } else {
+                    sendKey = { key, state in
+                        try await client.sendHidKey(key: key, state: state)
+                    }
+                }
+
+                var pressedKey: String?
+                var shiftHeld = false
+                do {
+                    for stroke in strokes {
+                        try Task.checkCancellation()
+                        guard !self.isViewOnly, stillActive() else { return }
+                        try await Self.sendHIDStroke(stroke, pressedKey: &pressedKey, shiftHeld: &shiftHeld, via: sendKey)
+                    }
+                } catch {
+                    let keyToRelease = pressedKey
+                    let shouldReleaseShift = shiftHeld
+                    if (keyToRelease != nil || shouldReleaseShift), canRelease() {
+                        let cleanup = Task { @MainActor in
+                            if let keyToRelease {
+                                try? await sendKey(keyToRelease, false)
+                            }
+                            if shouldReleaseShift {
+                                try? await sendKey("ShiftLeft", false)
+                            }
+                        }
+                        self.lastHIDTransition = cleanup
+                    }
+                    throw error
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.pasteErrorMessage = "The login password could not be typed on the remote computer. Some of it may already have been typed, so it was not retried. Check the connection and try again."
+            }
+        }
+    }
+
     /// Stops the running paste. Cancelling the request in flight makes the device stop typing;
     /// text already typed stays. Nothing is retried and no error is shown.
     func cancelPaste() {
         guard let task = pasteTask else { return }
+        activeTypingTaskID = nil
         task.cancel()
         pasteTask = nil
         pasteProgress = nil
@@ -1058,12 +1269,22 @@ class InputManager {
     }
 
     private func sendKeyEvent(_ event: KeyEvent, tracked: Bool = true) {
-        if tracked, !trackKey(event.keyCode, isDown: event.isKeyDown) {
-            return
+        let resolvedKey: String?
+        if tracked {
+            if event.isKeyDown {
+                let hidKey = resolvedHIDKeyOnDown(for: event)
+                resolvedKey = trackKeyDown(event.keyCode, hidKey: hidKey)
+            } else {
+                let release = releaseTrackedKey(event.keyCode)
+                guard release.tracked else { return }
+                resolvedKey = release.hidKey
+            }
+        } else {
+            resolvedKey = glkvmKeyForMacKeyCode(event.keyCode)
         }
 
         if transportMode == .glkvmWebSocket,
-           let key = glkvmKeyForMacKeyCode(event.keyCode),
+           let key = resolvedKey,
            let ws = glkvmWebSocketClient {
             enqueueHIDTransition {
                 try? await ws.sendHidKey(key: key, state: event.isKeyDown)
@@ -1187,71 +1408,51 @@ class InputManager {
     }
     
     func sendText(_ text: String) {
-        for character in text {
-            let keyCode = self.keyCodeForCharacter(character)
-            let keyEvent = KeyEvent(
-                keyCode: keyCode,
-                isKeyDown: true,
-                modifiers: [],
-                timestamp: CACurrentMediaTime()
-            )
-            sendKeyEvent(keyEvent)
-            
-            // Send key up event
-            let keyUpEvent = KeyEvent(
-                keyCode: keyCode,
-                isKeyDown: false,
-                modifiers: [],
-                timestamp: CACurrentMediaTime()
-            )
-            sendKeyEvent(keyUpEvent)
+        guard !isViewOnly, !text.isEmpty,
+              let strokes = KeyboardLayoutMapper.hidStrokes(for: text, layout: effectiveRemoteLayout) else {
+            return
         }
-    }
-    
-    private func keyCodeForCharacter(_ character: Character) -> UInt16 {
-        // Basic mapping for common characters
-        // In a real implementation, you'd want a more comprehensive mapping
-        switch character {
-        case "a": return 0
-        case "b": return 11
-        case "c": return 8
-        case "d": return 2
-        case "e": return 14
-        case "f": return 3
-        case "g": return 5
-        case "h": return 4
-        case "i": return 34
-        case "j": return 38
-        case "k": return 40
-        case "l": return 37
-        case "m": return 46
-        case "n": return 45
-        case "o": return 31
-        case "p": return 35
-        case "q": return 12
-        case "r": return 15
-        case "s": return 1
-        case "t": return 17
-        case "u": return 32
-        case "v": return 9
-        case "w": return 13
-        case "x": return 7
-        case "y": return 16
-        case "z": return 6
-        case " ": return 49
-        case "\n": return 36
-        case ",": return 43
-        case ".": return 47
-        case "/": return 44
-        case ";": return 41
-        case "'": return 39
-        case "[": return 33
-        case "]": return 30
-        case "\\": return 42
-        case "`": return 50
-        case "-": return 27
-        case "=": return 24
-        default: return 0
+
+        if transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient {
+            enqueueHIDTransition {
+                var pressedKey: String?
+                var shiftHeld = false
+                for stroke in strokes {
+                    try? await Self.sendHIDStroke(stroke, pressedKey: &pressedKey, shiftHeld: &shiftHeld) { key, state in
+                        try await ws.sendHidKey(key: key, state: state)
+                    }
+                }
+            }
+            return
+        }
+
+        for stroke in strokes {
+            guard let keyCode = Self.macKeyCodeForGLKVMKey(stroke.key) else { continue }
+            let modifiers: NSEvent.ModifierFlags = stroke.shift ? .shift : []
+            if stroke.shift {
+                sendWebRTCInput(type: "keyboard", data: [
+                    "keyCode": .int(56),
+                    "isKeyDown": .bool(true),
+                    "modifiers": .int(Int(modifiers.rawValue)),
+                    "timestamp": .double(CACurrentMediaTime()),
+                ])
+            }
+            for isDown in [true, false] {
+                sendWebRTCInput(type: "keyboard", data: [
+                    "keyCode": .int(Int(keyCode)),
+                    "isKeyDown": .bool(isDown),
+                    "modifiers": .int(Int(modifiers.rawValue)),
+                    "timestamp": .double(CACurrentMediaTime()),
+                ])
+            }
+            if stroke.shift {
+                sendWebRTCInput(type: "keyboard", data: [
+                    "keyCode": .int(56),
+                    "isKeyDown": .bool(false),
+                    "modifiers": .int(0),
+                    "timestamp": .double(CACurrentMediaTime()),
+                ])
+            }
         }
     }
     
@@ -1393,127 +1594,39 @@ class InputManager {
         }
     }
 
+    private static let macKeyCodeToGLKVMKey: [UInt16: String] = [
+        0: "KeyA", 11: "KeyB", 8: "KeyC", 2: "KeyD", 14: "KeyE", 3: "KeyF", 5: "KeyG",
+        4: "KeyH", 34: "KeyI", 38: "KeyJ", 40: "KeyK", 37: "KeyL", 46: "KeyM", 45: "KeyN",
+        31: "KeyO", 35: "KeyP", 12: "KeyQ", 15: "KeyR", 1: "KeyS", 17: "KeyT", 32: "KeyU",
+        9: "KeyV", 13: "KeyW", 7: "KeyX", 16: "KeyY", 6: "KeyZ",
+        18: "Digit1", 19: "Digit2", 20: "Digit3", 21: "Digit4", 23: "Digit5",
+        22: "Digit6", 26: "Digit7", 28: "Digit8", 25: "Digit9", 29: "Digit0",
+        50: "Backquote", 27: "Minus", 24: "Equal", 33: "BracketLeft", 30: "BracketRight",
+        41: "Semicolon", 39: "Quote", 42: "Backslash", 43: "Comma", 47: "Period", 44: "Slash",
+        49: "Space", 48: "Tab", 36: "Enter", 51: "Backspace", 53: "Escape",
+        82: "Numpad0", 83: "Numpad1", 84: "Numpad2", 85: "Numpad3", 86: "Numpad4",
+        87: "Numpad5", 88: "Numpad6", 89: "Numpad7", 91: "Numpad8", 92: "Numpad9",
+        65: "NumpadDecimal", 67: "NumpadMultiply", 69: "NumpadAdd", 78: "NumpadSubtract",
+        75: "NumpadDivide", 76: "NumpadEnter", 81: "NumpadEqual",
+        114: "Help", 115: "Home", 119: "End", 116: "PageUp", 121: "PageDown", 117: "Delete",
+        123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown", 126: "ArrowUp",
+        55: "MetaLeft", 54: "MetaRight", 56: "ShiftLeft", 60: "ShiftRight",
+        58: "AltLeft", 61: "AltRight", 59: "ControlLeft", 62: "ControlRight", 57: "CapsLock",
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7",
+        100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
+        105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17",
+    ]
+
+    private static let glkvmKeyToMacKeyCode: [String: UInt16] = Dictionary(
+        uniqueKeysWithValues: macKeyCodeToGLKVMKey.map { ($0.value, $0.key) }
+    )
+
     private func glkvmKeyForMacKeyCode(_ keyCode: UInt16) -> String? {
-        switch keyCode {
-        case 0: return "KeyA"
-        case 11: return "KeyB"
-        case 8: return "KeyC"
-        case 2: return "KeyD"
-        case 14: return "KeyE"
-        case 3: return "KeyF"
-        case 5: return "KeyG"
-        case 4: return "KeyH"
-        case 34: return "KeyI"
-        case 38: return "KeyJ"
-        case 40: return "KeyK"
-        case 37: return "KeyL"
-        case 46: return "KeyM"
-        case 45: return "KeyN"
-        case 31: return "KeyO"
-        case 35: return "KeyP"
-        case 12: return "KeyQ"
-        case 15: return "KeyR"
-        case 1: return "KeyS"
-        case 17: return "KeyT"
-        case 32: return "KeyU"
-        case 9: return "KeyV"
-        case 13: return "KeyW"
-        case 7: return "KeyX"
-        case 16: return "KeyY"
-        case 6: return "KeyZ"
+        Self.macKeyCodeToGLKVMKey[keyCode]
+    }
 
-        case 18: return "Digit1"
-        case 19: return "Digit2"
-        case 20: return "Digit3"
-        case 21: return "Digit4"
-        case 23: return "Digit5"
-        case 22: return "Digit6"
-        case 26: return "Digit7"
-        case 28: return "Digit8"
-        case 25: return "Digit9"
-        case 29: return "Digit0"
-
-        case 50: return "Backquote"
-        case 27: return "Minus"
-        case 24: return "Equal"
-        case 33: return "BracketLeft"
-        case 30: return "BracketRight"
-        case 41: return "Semicolon"
-        case 39: return "Quote"
-        case 42: return "Backslash"
-        case 43: return "Comma"
-        case 47: return "Period"
-        case 44: return "Slash"
-
-        case 49: return "Space"
-        case 48: return "Tab"
-        case 36: return "Enter"
-        case 51: return "Backspace"
-        case 53: return "Escape"
-
-        case 82: return "Numpad0"
-        case 83: return "Numpad1"
-        case 84: return "Numpad2"
-        case 85: return "Numpad3"
-        case 86: return "Numpad4"
-        case 87: return "Numpad5"
-        case 88: return "Numpad6"
-        case 89: return "Numpad7"
-        case 91: return "Numpad8"
-        case 92: return "Numpad9"
-        case 65: return "NumpadDecimal"
-        case 67: return "NumpadMultiply"
-        case 69: return "NumpadAdd"
-        case 78: return "NumpadSubtract"
-        case 75: return "NumpadDivide"
-        case 76: return "NumpadEnter"
-        case 81: return "NumpadEqual"
-
-        case 114: return "Help"
-
-        case 115: return "Home"
-        case 119: return "End"
-        case 116: return "PageUp"
-        case 121: return "PageDown"
-        case 117: return "Delete"
-
-        case 123: return "ArrowLeft"
-        case 124: return "ArrowRight"
-        case 125: return "ArrowDown"
-        case 126: return "ArrowUp"
-
-        case 55: return "MetaLeft"
-        case 54: return "MetaRight"
-        case 56: return "ShiftLeft"
-        case 60: return "ShiftRight"
-        case 58: return "AltLeft"
-        case 61: return "AltRight"
-        case 59: return "ControlLeft"
-        case 62: return "ControlRight"
-        case 57: return "CapsLock"
-
-        case 122: return "F1"
-        case 120: return "F2"
-        case 99: return "F3"
-        case 118: return "F4"
-        case 96: return "F5"
-        case 97: return "F6"
-        case 98: return "F7"
-        case 100: return "F8"
-        case 101: return "F9"
-        case 109: return "F10"
-        case 103: return "F11"
-        case 111: return "F12"
-
-        case 105: return "F13"
-        case 107: return "F14"
-        case 113: return "F15"
-        case 106: return "F16"
-        case 64: return "F17"
-
-        default:
-            return nil
-        }
+    private static func macKeyCodeForGLKVMKey(_ key: String) -> UInt16? {
+        glkvmKeyToMacKeyCode[key]
     }
 
     private static func sendRelativeMouseMove(_ move: PendingRelativeMouseMove, through ws: GLKVMClient.WebSocketClient) async {

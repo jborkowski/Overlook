@@ -50,35 +50,32 @@ struct VirtualMediaPanel: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "externaldrive.fill")
-                .font(.system(size: 21, weight: .medium))
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .background(LinearGradient(colors: [.teal, .blue], startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: 11))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Virtual Media").font(.system(size: 18, weight: .semibold))
-                Text(library.target).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            }
-            Spacer()
-            if let state = library.snapshot {
-                let ready = state.canManage || state.mounted
-                let color: Color = state.busy ? .orange : state.mounted ? .blue : ready ? .green : .secondary
-                HStack(spacing: 6) {
-                    Circle().fill(color).frame(width: 7, height: 7)
-                    Text(state.busy ? "Busy" : state.mounted ? "Mounted" : ready ? "Ready" : "Offline")
+        SheetHeading(
+            title: "Virtual Media",
+            symbol: "externaldrive.fill",
+            size: .compact,
+            badgeStyle: AnyShapeStyle(LinearGradient(colors: [.teal, .blue], startPoint: .topLeading, endPoint: .bottomTrailing))
+        ) {
+            Text(library.target).lineLimit(1).truncationMode(.middle)
+        } trailing: {
+            HStack(spacing: 10) {
+                if let state = library.snapshot {
+                    let ready = state.canManage || state.mounted
+                    let color: Color = state.busy ? .orange : state.mounted ? .blue : ready ? .green : .secondary
+                    HStack(spacing: 6) {
+                        Circle().fill(color).frame(width: 7, height: 7)
+                        Text(state.busy ? "Busy" : state.mounted ? "Mounted" : ready ? "Ready" : "Offline")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(color.opacity(0.11), in: Capsule())
                 }
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(color.opacity(0.11), in: Capsule())
+                Button { library.refresh() } label: {
+                    Image(systemName: "arrow.clockwise").frame(width: 22, height: 22)
+                }
+                .buttonStyle(.borderless).disabled(library.working).help("Refresh files and drive status")
+                .accessibilityLabel("Refresh drive")
             }
-            Button { library.refresh() } label: {
-                Image(systemName: "arrow.clockwise").frame(width: 22, height: 22)
-            }
-            .buttonStyle(.borderless).disabled(library.working).help("Refresh files and drive status")
-            .accessibilityLabel("Refresh drive")
         }
         .padding(.horizontal, 22).padding(.vertical, 16)
     }
@@ -158,16 +155,18 @@ struct VirtualMediaPanel: View {
         let url = MediaLibrary.directLink(link)
         let suggested = url?.lastPathComponent ?? ""
         let name = remoteName.isEmpty ? suggested : remoteName
-        return VStack(alignment: .leading, spacing: 14) {
-            Label("Import from URL", systemImage: "link").font(.title3.bold())
-            Text("Enter a direct HTTPS file link. Overlook downloads it temporarily to this Mac, then uploads it to the KVM.")
-                .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 18) {
+            SheetHeading(
+                title: "Import from URL",
+                symbol: "link",
+                detail: "Enter a direct HTTPS file link. Overlook downloads it temporarily to this Mac, then uploads it to the KVM.",
+                size: .compact
+            )
             TextField("https://example.com/file.iso", text: $link)
                 .accessibilityLabel("File URL")
             TextField(suggested.isEmpty ? "File name on the drive" : suggested, text: $remoteName)
                 .accessibilityLabel("File name on the drive")
-            HStack {
-                Spacer()
+            PanelFooter {
                 Button("Cancel") { addingLink = false }.keyboardShortcut(.cancelAction)
                 Button("Import") {
                     if let url { library.importLink(url, name: name) }
@@ -177,7 +176,7 @@ struct VirtualMediaPanel: View {
                 .disabled(url == nil || !MediaFile.validName(name) || !library.canManage)
             }
         }
-        .textFieldStyle(.roundedBorder).padding(22).frame(width: 414)
+        .controlSize(.large).textFieldStyle(.roundedBorder).padding(24).frame(width: 432)
     }
 
     private var uploadArea: some View {
@@ -289,21 +288,19 @@ struct VirtualMediaPanel: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 14) {
+        PanelFooter(showsDivider: false) {
             if let state = library.snapshot, state.canManage {
                 Text(state.usb == nil ? "Enable USB Storage in the GL.iNet console for file sharing."
                      : "USB sharing lets the remote PC read and change every file on this drive.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("Done") { dismiss() }.disabled(library.working).keyboardShortcut(.cancelAction)
+            } else if library.snapshot?.mounted == true {
+                Text("Closing this panel leaves the media mounted.").font(.callout).foregroundStyle(.secondary)
+            }
+        } actions: {
+            Button("Done") { dismiss() }.disabled(library.working).keyboardShortcut(.cancelAction)
+            if let state = library.snapshot, state.canManage {
                 Button("Mount USB Drive…") { pending = .mountUSB }
                     .buttonStyle(.borderedProminent).disabled(library.working || !state.canMountUSB)
-            } else {
-                if library.snapshot?.mounted == true {
-                    Text("Closing this panel leaves the media mounted.").font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Done") { dismiss() }.disabled(library.working).keyboardShortcut(.cancelAction)
             }
         }
         .controlSize(.large).padding(.horizontal, 22).frame(height: 68)

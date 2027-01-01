@@ -117,6 +117,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             kvmDeviceManager: kvmDeviceManager,
             webRTCManager: webRTCManager,
             inputManager: inputManager,
+            sessionRecovery: sessionRecovery,
             showMainWindow: { [weak self] in
                 self?.showMainWindow()
             }

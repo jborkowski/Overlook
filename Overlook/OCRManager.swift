@@ -10,6 +10,7 @@ class OCRManager: ObservableObject {
     @Published var lastRecognizedText = ""
     @Published var recognizedRegions: [TextRegion] = []
     
+    nonisolated private let ciContext = CIContext()
     nonisolated(unsafe) private var textRecognitionRequest: VNRecognizeTextRequest?
     nonisolated(unsafe) private var textObservationRequest: VNRecognizeTextRequest?
     nonisolated(unsafe) private var ocrQueue = DispatchQueue(label: "com.overlook.ocr", qos: .userInitiated)
@@ -210,8 +211,7 @@ class OCRManager: ObservableObject {
             return pixelBuffer
         }
         
-        let context = CIContext()
-        context.render(croppedImage, to: outputBuffer)
+        ciContext.render(croppedImage, to: outputBuffer)
         
         return outputBuffer
     }

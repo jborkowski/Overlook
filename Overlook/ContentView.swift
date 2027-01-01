@@ -610,9 +610,13 @@ struct ContentView: View {
                         inputManager.startFullInputCapture()
                     }) {
 #if canImport(WebRTC)
+                        let client = kvmDeviceManager.glkvmClient
+                        let turn = try? await client?.getTurnCredentials()
+                        guard kvmDeviceManager.isCurrentAttempt(attempt),
+                              kvmDeviceManager.glkvmClient === client else { return }
                         // A re-login can still have the previous WebRTC session.
                         webRTCManager.disconnect()
-                        try await webRTCManager.connect(to: connectedDevice)
+                        try await webRTCManager.connect(to: connectedDevice, turnCredentials: turn)
 #endif
                     }
                 } catch {
@@ -677,7 +681,9 @@ struct ContentView: View {
         guard current() else { return .retry }
         await inputManager.reconnectGLKVMWebSocket()
         guard current() else { return .retry }
-        await webRTCManager.reconnect(to: device)
+        let turn = try? await client.getTurnCredentials()
+        guard current() else { return .retry }
+        await webRTCManager.reconnect(to: device, turnCredentials: turn)
         return .negotiating
     }
 
@@ -699,7 +705,9 @@ struct ContentView: View {
             }
             await inputManager.reconnectGLKVMWebSocket()
             guard client === kvmDeviceManager.glkvmClient else { return }
-            await webRTCManager.reconnect(to: device)
+            let turn = try? await client?.getTurnCredentials()
+            guard client === kvmDeviceManager.glkvmClient else { return }
+            await webRTCManager.reconnect(to: device, turnCredentials: turn)
         }
     }
 

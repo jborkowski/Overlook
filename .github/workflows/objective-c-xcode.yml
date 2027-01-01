@@ -53,3 +53,37 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
+
+  test:
+    name: Standalone Swift Tests (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run standalone Swift test suites
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d)"
+          shared=(Overlook/{ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift)
+
+          check() {
+            local name="$1"
+            shift
+            xcrun swiftc "$@" "Tests/${name}Tests.swift" -o "$out/$name"
+            "$out/$name"
+          }
+
+          check KeyboardCapture Overlook/{RemoteKeyboardShortcuts,ExclusiveKeyboard}.swift
+          check CaptureFrameColor Overlook/CaptureFrame.swift
+          check DisplayProfile Overlook/DisplayProfile.swift
+          check SessionRecovery Overlook/SessionRecovery.swift
+          check DeviceSelection "${shared[@]}" Tests/TestCredentials.swift
+          check SessionSafety "${shared[@]}" Tests/TestCredentials.swift Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
+          check SignIn "${shared[@]}"
+          check ATXPower "${shared[@]}"
+          check ATXClient "${shared[@]}"
+          check SystemConfig "${shared[@]}"
+          check VirtualMedia "${shared[@]}" Overlook/VirtualMedia.swift
+          check TLSPinning "${shared[@]}"

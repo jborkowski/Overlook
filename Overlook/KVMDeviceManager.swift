@@ -30,12 +30,6 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         return URLSession(configuration: config, delegate: DeviceTLSDelegate.unpinned(), delegateQueue: nil)
     }()
 
-    private let commonProbeTargets: [(host: String, port: Int)] = [
-        ("192.168.200.5", 443),
-        ("192.168.200.1", 443),
-        ("192.168.200.1", 80),
-    ]
-
     private static let savedDevicesKey = "overlook.saved_devices.v1"
     private static let automaticConnectionKey = "overlook.connectOnLaunch.v1"
     private var didCheckStartupConnection = false
@@ -120,16 +114,6 @@ final class KVMDeviceManager: NSObject, ObservableObject {
                 // Network scan for known ports
                 group.addTask {
                     await self.scanKnownPorts()
-                }
-
-                // Quick probe for common/default KVM addresses
-                group.addTask {
-                    await self.probeCommonTargets()
-                }
-                
-                // Tailscale network discovery
-                group.addTask {
-                    await self.discoverTailscaleDevices()
                 }
                 
                 // Collect results
@@ -377,8 +361,6 @@ final class KVMDeviceManager: NSObject, ObservableObject {
             ]
         }
 
-        prefixes.insert("192.168.200")
-
         for prefix in prefixes {
             for i in 1...254 {
                 hosts.append("\(prefix).\(i)")
@@ -386,84 +368,6 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
 
         return hosts
-    }
-
-    private func probeCommonTargets() async -> [KVMDevice] {
-        var devices: [KVMDevice] = []
-        for target in commonProbeTargets {
-            if let device = await checkKVMService(host: target.host, port: target.port) {
-                devices.append(device)
-                continue
-            }
-
-            // If the port is open but the HTTP probe didn't identify the service,
-            // still surface it for the common/default targets (helps with devices
-            // that redirect/behave oddly on probe endpoints).
-            if await probeTCPPortOpen(host: target.host, port: target.port) {
-                devices.append(
-                    KVMDevice(
-                        id: "scanned-\(target.host)-\(target.port)",
-                        name: "KVM @ \(target.host):\(target.port)",
-                        host: target.host,
-                        port: target.port,
-                        type: .glinetComet,
-                        authToken: "",
-                        capabilities: [.videoStreaming, .keyboardInput, .mouseInput, .virtualMedia, .powerManagement]
-                    )
-                )
-            }
-        }
-        return devices
-    }
-
-    private func probeTCPPortOpen(host: String, port: Int) async -> Bool {
-        guard let endpointPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
-            return false
-        }
-
-        final class Flag {
-            var value: Bool = false
-        }
-
-        let queue = DispatchQueue(label: "com.overlook.probe.port")
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: .tcp)
-
-        return await withCheckedContinuation { continuation in
-            let finished = Flag()
-
-            let timeoutWorkItem = DispatchWorkItem {
-                if finished.value { return }
-                finished.value = true
-                connection.stateUpdateHandler = nil
-                connection.cancel()
-                continuation.resume(returning: false)
-            }
-
-            queue.asyncAfter(deadline: .now() + 0.7, execute: timeoutWorkItem)
-
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if finished.value { return }
-                    finished.value = true
-                    timeoutWorkItem.cancel()
-                    connection.stateUpdateHandler = nil
-                    connection.cancel()
-                    continuation.resume(returning: true)
-                case .failed, .cancelled:
-                    if finished.value { return }
-                    finished.value = true
-                    timeoutWorkItem.cancel()
-                    connection.stateUpdateHandler = nil
-                    connection.cancel()
-                    continuation.resume(returning: false)
-                default:
-                    break
-                }
-            }
-
-            connection.start(queue: queue)
-        }
     }
     
     private func checkKVMService(host: String, port: Int) async -> KVMDevice? {
@@ -552,43 +456,6 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
 
         return false
-    }
-    
-    private func discoverTailscaleDevices() async -> [KVMDevice] {
-        var devices: [KVMDevice] = []
-        
-        // Check if Tailscale is available and discover devices on Tailscale network
-        let tailscaleHosts = await getTailscaleHosts()
-        
-        for host in tailscaleHosts {
-            if let device = await checkTailscaleKVM(host: host) {
-                devices.append(device)
-            }
-        }
-        
-        return devices
-    }
-    
-    private func getTailscaleHosts() async -> [String] {
-        // Get Tailscale network hosts
-        // This would typically involve calling tailscale API or parsing status output
-        return []
-    }
-    
-    private func checkTailscaleKVM(host: String) async -> KVMDevice? {
-        // Check common KVM ports on Tailscale hosts
-        let ports = [8443, 8080, 443]
-        
-        for port in ports {
-            if let device = await checkKVMService(host: host, port: port) {
-                var tailscaleDevice = device
-                tailscaleDevice.type = .tailscale
-                tailscaleDevice.name = "\(device.name) (Tailscale)"
-                return tailscaleDevice
-            }
-        }
-        
-        return nil
     }
     
     private func removeDuplicates(from devices: [KVMDevice]) -> [KVMDevice] {
@@ -809,7 +676,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
         }
 
         try checkAttempt(attempt)
-        guard let client = try? GLKVMClient(device: finalDevice, allowInsecureTLS: true, configuration: clientConfiguration) else {
+        guard let client = try? GLKVMClient(device: finalDevice, allowInsecureTLS: true, configuration: clientConfiguration, defaults: deviceDefaults) else {
             throw KVMError.connectionFailed
         }
 
@@ -862,9 +729,9 @@ final class KVMDeviceManager: NSObject, ObservableObject {
 
         try checkAttempt(attempt)
         // Trust on first use: pin the certificate of the first successful connection.
-        if DeviceCertificatePins.pin(host: finalDevice.host, port: finalDevice.port) == nil,
+        if DeviceCertificatePins.pin(host: finalDevice.host, port: finalDevice.port, defaults: deviceDefaults) == nil,
            let fingerprint = client.serverCertificateFingerprint {
-            DeviceCertificatePins.setPin(fingerprint, host: finalDevice.host, port: finalDevice.port)
+            DeviceCertificatePins.setPin(fingerprint, host: finalDevice.host, port: finalDevice.port, defaults: deviceDefaults)
         }
 
         let tokenInKeychain = await storeToken(of: finalDevice)
@@ -896,7 +763,7 @@ final class KVMDeviceManager: NSObject, ObservableObject {
     /// Replaces the pin with the certificate the device presented in `mismatch`. Only that exact
     /// certificate is trusted; if the device presents yet another one, the warning appears again.
     func trustNewCertificate(_ mismatch: DeviceCertificateMismatch) {
-        DeviceCertificatePins.setPin(mismatch.presentedFingerprint, host: mismatch.host, port: mismatch.port)
+        DeviceCertificatePins.setPin(mismatch.presentedFingerprint, host: mismatch.host, port: mismatch.port, defaults: deviceDefaults)
     }
 
     /// Saves the device's token in the Keychain off the main thread, so a Keychain
@@ -1495,18 +1362,18 @@ enum DeviceCertificatePins {
         key(host: host, port: port) == key(host: otherHost, port: otherPort)
     }
 
-    private static func readAll() -> [String: String] {
-        UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
+    private static func readAll(from defaults: UserDefaults) -> [String: String] {
+        defaults.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
     }
 
-    static func pin(host: String, port: Int) -> String? {
-        readAll()[key(host: host, port: port)]
+    static func pin(host: String, port: Int, defaults: UserDefaults = .standard) -> String? {
+        readAll(from: defaults)[key(host: host, port: port)]
     }
 
-    static func setPin(_ fingerprint: String, host: String, port: Int) {
-        var pins = readAll()
+    static func setPin(_ fingerprint: String, host: String, port: Int, defaults: UserDefaults = .standard) {
+        var pins = readAll(from: defaults)
         pins[key(host: host, port: port)] = fingerprint
-        UserDefaults.standard.set(pins, forKey: defaultsKey)
+        defaults.set(pins, forKey: defaultsKey)
     }
 
     static func removePin(host: String, port: Int, from defaults: UserDefaults) {
@@ -1574,31 +1441,35 @@ struct DeviceCertificateMismatch: Error, CustomStringConvertible {
 /// the HTTP API and login, the `/api/ws` WebSocket (all through `GLKVMClient`),
 /// Janus signaling (`WebRTCManager`) and the discovery probe.
 ///
-/// With an endpoint, the device's self-signed certificate is accepted only if its
-/// fingerprint matches the pin for `host:port`. Without a pin yet, the first certificate
-/// this session sees is accepted and kept in `observedFingerprint`, so the caller can pin
-/// it once the connection succeeds; later connections in the same session must match it.
-/// A mismatch cancels the handshake and is kept in `mismatch`.
+/// With an endpoint, certificates trusted by the system CA store (e.g. Tailscale Serve
+/// or a trusted local CA) are accepted without pinning so renewals never trigger false
+/// mismatch alerts. Otherwise, the device's self-signed certificate is accepted only if
+/// its fingerprint matches the pin for `host:port`. Without a pin yet, the first
+/// certificate this session sees is accepted and kept in `observedFingerprint`, so the
+/// caller can pin it once the connection succeeds; later connections in the same session
+/// must match it. A mismatch cancels the handshake and is kept in `mismatch`.
 ///
 /// Without an endpoint (discovery probes, which send no credentials), any certificate is
 /// accepted and nothing is pinned.
-final class DeviceTLSDelegate: NSObject, URLSessionDelegate {
+final class DeviceTLSDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
     private let endpoint: (host: String, port: Int)?
+    private let defaults: UserDefaults
     private let lock = NSLock()
     private var _observedFingerprint: String?
     private var _mismatch: DeviceCertificateMismatch?
 
-    convenience init(host: String, port: Int) {
-        self.init(endpoint: (host, port))
+    convenience init(host: String, port: Int, defaults: UserDefaults = .standard) {
+        self.init(endpoint: (host, port), defaults: defaults)
     }
 
     /// Accepts any certificate without pinning. Only for requests that carry no credentials.
     static func unpinned() -> DeviceTLSDelegate {
-        DeviceTLSDelegate(endpoint: nil)
+        DeviceTLSDelegate(endpoint: nil, defaults: .standard)
     }
 
-    private init(endpoint: (host: String, port: Int)?) {
+    private init(endpoint: (host: String, port: Int)?, defaults: UserDefaults) {
         self.endpoint = endpoint
+        self.defaults = defaults
     }
 
     var observedFingerprint: String? {
@@ -1629,6 +1500,13 @@ final class DeviceTLSDelegate: NSObject, URLSessionDelegate {
             return
         }
 
+        let policy = SecPolicyCreateSSL(true, endpoint.host as CFString)
+        if SecTrustSetPolicies(trust, policy) == errSecSuccess,
+           SecTrustEvaluateWithError(trust, nil) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+
         guard let fingerprint = DeviceCertificatePins.leafFingerprint(of: trust),
               accept(fingerprint, host: endpoint.host, port: endpoint.port) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
@@ -1638,11 +1516,11 @@ final class DeviceTLSDelegate: NSObject, URLSessionDelegate {
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
 
-    private func accept(_ fingerprint: String, host: String, port: Int) -> Bool {
+    func accept(_ fingerprint: String, host: String, port: Int) -> Bool {
         lock.lock()
         defer { lock.unlock() }
 
-        if let expected = DeviceCertificatePins.pin(host: host, port: port) ?? _observedFingerprint,
+        if let expected = DeviceCertificatePins.pin(host: host, port: port, defaults: defaults) ?? _observedFingerprint,
            expected != fingerprint {
             _mismatch = DeviceCertificateMismatch(host: host, port: port, pinnedFingerprint: expected, presentedFingerprint: fingerprint)
             NSLog("[Overlook tls] certificate of %@:%d changed: pinned %@, presented %@; connection stopped", host, port, expected, fingerprint)

@@ -273,7 +273,7 @@ final class GLKVMClient {
     /// With `allowInsecureTLS`, the device's self-signed certificate is accepted if it matches
     /// the pin for `host:port` (see `DeviceTLSDelegate`); otherwise the system's checks apply.
     init(host: String, port: Int = 443, authToken: String? = nil, allowInsecureTLS: Bool = true,
-         configuration: URLSessionConfiguration = .default) throws {
+         configuration: URLSessionConfiguration = .default, defaults: UserDefaults = .standard) throws {
         let scheme = Self.defaultHTTPScheme(for: port)
         guard let url = URL(string: "\(scheme)://\(host):\(port)") else {
             throw ClientError.invalidBaseURL
@@ -286,9 +286,17 @@ final class GLKVMClient {
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
 
-        let trustDelegate = allowInsecureTLS ? DeviceTLSDelegate(host: host, port: port) : nil
+        let trustDelegate = allowInsecureTLS ? DeviceTLSDelegate(host: host, port: port, defaults: defaults) : nil
         self.trustDelegate = trustDelegate
         self.session = URLSession(configuration: config, delegate: trustDelegate, delegateQueue: nil)
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    func invalidate() {
+        session.invalidateAndCancel()
     }
 
     /// Fingerprint of the certificate this client's connections presented, nil before the
@@ -324,8 +332,9 @@ final class GLKVMClient {
     }
 
     convenience init(device: KVMDevice, allowInsecureTLS: Bool = true,
-                     configuration: URLSessionConfiguration = .default) throws {
-        try self.init(host: device.host, port: device.port, authToken: device.authToken.isEmpty ? nil : device.authToken, allowInsecureTLS: allowInsecureTLS, configuration: configuration)
+                     configuration: URLSessionConfiguration = .default,
+                     defaults: UserDefaults = .standard) throws {
+        try self.init(host: device.host, port: device.port, authToken: device.authToken.isEmpty ? nil : device.authToken, allowInsecureTLS: allowInsecureTLS, configuration: configuration, defaults: defaults)
     }
 
     private func makeURL(path: String, queryItems: [URLQueryItem] = []) throws -> URL {
@@ -395,8 +404,7 @@ final class GLKVMClient {
         do {
             return try decoder.decode(Response.self, from: data)
         } catch {
-            let preview = String(data: data.prefix(512), encoding: .utf8) ?? "<binary \(data.count)B>"
-            NSLog("[Overlook glkvm] decode failed for %@ (status=%d): %@ | body: %@", url.absoluteString, http.statusCode, "\(error)", preview)
+            NSLog("[Overlook glkvm] decode failed for %@ (status=%d, bytes=%d): %@", url.path, http.statusCode, data.count, "\(error)")
             throw ClientError.decodingFailed
         }
     }
@@ -482,8 +490,7 @@ final class GLKVMClient {
             return token
         }
 
-        let preview = String(data: data.prefix(512), encoding: .utf8) ?? "<binary \(data.count)B>"
-        NSLog("[Overlook glkvm] login succeeded but no auth token was found. body: %@", preview)
+        NSLog("[Overlook glkvm] login succeeded but no auth token was found for %@ (status=%d, bytes=%d)", url.path, http.statusCode, data.count)
         throw ClientError.decodingFailed
     }
 
@@ -576,18 +583,6 @@ final class GLKVMClient {
         }
         components.scheme = baseURL.scheme == "http" ? "ws" : "wss"
         components.path = "/api/ws"
-        guard let url = components.url else {
-            throw ClientError.invalidURL
-        }
-        return url
-    }
-
-    func mediaWebsocketURL() throws -> URL {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            throw ClientError.invalidURL
-        }
-        components.scheme = baseURL.scheme == "http" ? "ws" : "wss"
-        components.path = "/api/media/ws"
         guard let url = components.url else {
             throw ClientError.invalidURL
         }

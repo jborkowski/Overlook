@@ -13,6 +13,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     private let kvmDeviceManager: KVMDeviceManager
     private let webRTCManager: WebRTCManager
     private let inputManager: InputManager
+    private let sessionRecovery: SessionRecovery
     private let showMainWindow: () -> Void
     
     @Published var isConnected = false
@@ -25,11 +26,13 @@ class MenuBarAgent: NSObject, ObservableObject {
         kvmDeviceManager: KVMDeviceManager,
         webRTCManager: WebRTCManager,
         inputManager: InputManager,
+        sessionRecovery: SessionRecovery,
         showMainWindow: @escaping () -> Void
     ) {
         self.kvmDeviceManager = kvmDeviceManager
         self.webRTCManager = webRTCManager
         self.inputManager = inputManager
+        self.sessionRecovery = sessionRecovery
         self.showMainWindow = showMainWindow
         super.init()
     }
@@ -481,7 +484,11 @@ class MenuBarAgent: NSObject, ObservableObject {
             }) {
                 closePopover()
 #if canImport(WebRTC)
-                try await webRTCManager.connect(to: connectedDevice)
+                let client = kvmDeviceManager.glkvmClient
+                let turn = try? await client?.getTurnCredentials()
+                guard kvmDeviceManager.isCurrentAttempt(attempt),
+                      kvmDeviceManager.glkvmClient === client else { return }
+                try await webRTCManager.connect(to: connectedDevice, turnCredentials: turn)
 #endif
             }
         } catch {
@@ -497,6 +504,7 @@ class MenuBarAgent: NSObject, ObservableObject {
     }
 
     private func disconnectSession() {
+        sessionRecovery.stop()
         webRTCManager.disconnect(endingSession: true)
 
         let client = kvmDeviceManager.glkvmClient

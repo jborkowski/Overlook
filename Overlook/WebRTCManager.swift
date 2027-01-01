@@ -132,7 +132,7 @@ class WebRTCManager: NSObject, ObservableObject {
     private let streamStallThresholdSeconds: CFTimeInterval = 3.0
     private let initialFrameTimeoutSeconds: CFTimeInterval = 5.0
     
-    private var signalingSession: URLSession?
+    nonisolated(unsafe) private var signalingSession: URLSession?
     private var webSocketTask: URLSessionWebSocketTask?
 
     private var janusSessionId: Int?
@@ -160,6 +160,9 @@ class WebRTCManager: NSObject, ObservableObject {
     }
 
     deinit {
+        signalingSession?.invalidateAndCancel()
+        signalingSession = nil
+
         if let block = audioDevicesListenerBlock {
             var address = AudioObjectPropertyAddress(
                 mSelector: kAudioHardwarePropertyDevices,
@@ -305,7 +308,7 @@ class WebRTCManager: NSObject, ObservableObject {
         }
     }
     
-    func connect(to device: KVMDevice) async throws {
+    func connect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async throws {
         if peerConnection != nil || webSocketTask != nil { disconnect() }
         let generation = streamGeneration
         selectAudioDevice(device)
@@ -333,9 +336,13 @@ class WebRTCManager: NSObject, ObservableObject {
             
             // Create peer connection
             let configuration = RTCConfiguration()
-            configuration.iceServers = [
-                RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"])
-            ]
+            if let turn = turnCredentials, !turn.uris.isEmpty {
+                configuration.iceServers = [
+                    RTCIceServer(urlStrings: turn.uris, username: turn.username, credential: turn.password)
+                ]
+            } else {
+                configuration.iceServers = []
+            }
             configuration.sdpSemantics = .unifiedPlan
             
             let constraints = RTCMediaConstraints(
@@ -369,10 +376,10 @@ class WebRTCManager: NSObject, ObservableObject {
         }
     }
 
-    func reconnect(to device: KVMDevice) async {
+    func reconnect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async {
         disconnect()
         do {
-            try await connect(to: device)
+            try await connect(to: device, turnCredentials: turnCredentials)
         } catch is CancellationError {
             return
         } catch {
@@ -430,6 +437,8 @@ class WebRTCManager: NSObject, ObservableObject {
         let config = URLSessionConfiguration.default
         // Checks the device's certificate against its pin before the token cookie is sent.
         let trustDelegate = DeviceTLSDelegate(host: device.host, port: device.port)
+        signalingSession?.invalidateAndCancel()
+        signalingSession = nil
         let session = URLSession(configuration: config, delegate: trustDelegate, delegateQueue: nil)
         signalingSession = session
 
@@ -1330,6 +1339,8 @@ class WebRTCManager: NSObject, ObservableObject {
         
         webSocketTask?.cancel()
         webSocketTask = nil
+        signalingSession?.invalidateAndCancel()
+        signalingSession = nil
         
         dataChannel?.close()
         dataChannel = nil
@@ -1347,7 +1358,6 @@ class WebRTCManager: NSObject, ObservableObject {
         lastDisconnectReason = nil
         lastVideoFrameAgeSeconds = nil
         connectFailureMessage = nil
-        setLastVideoFrameTime(nil)
         connectedIceTime = nil
         latency = 0
         videoSize = nil
@@ -1370,9 +1380,12 @@ class WebRTCManager: NSObject, ObservableObject {
         lastInboundAudioBytesTimestamp = nil
         lastAudioJitterBufferDelaySeconds = nil
         lastAudioJitterBufferEmittedCount = nil
-        fpsWindowStartTime = 0
-        fpsFrameCount = 0
-        lastFpsPublishTime = 0
+        streamHealthQueue.sync {
+            lastVideoFrameTime = nil
+            fpsWindowStartTime = 0
+            fpsFrameCount = 0
+            lastFpsPublishTime = 0
+        }
     }
 
     private static func ensureMicrophoneAccess() async -> Bool {
@@ -1575,27 +1588,32 @@ extension WebRTCManager: @preconcurrency RTCVideoRenderer {
 
         let now = CACurrentMediaTime()
 
-        setLastVideoFrameTime(now)
+        let fpsToPublish: Double? = streamHealthQueue.sync {
+            lastVideoFrameTime = now
 
-        if fpsWindowStartTime == 0 {
-            fpsWindowStartTime = now
-            lastFpsPublishTime = now
+            if fpsWindowStartTime == 0 {
+                fpsWindowStartTime = now
+                lastFpsPublishTime = now
+            }
+
+            fpsFrameCount += 1
+
+            if now - lastFpsPublishTime >= 0.5 {
+                let dt = now - fpsWindowStartTime
+                // Both the title and the statistics panel display whole frames per second.
+                let fps: Double? = dt > 0 ? (Double(fpsFrameCount) / dt).rounded() : nil
+                fpsWindowStartTime = now
+                fpsFrameCount = 0
+                lastFpsPublishTime = now
+                return fps
+            }
+            return nil
         }
 
-        fpsFrameCount += 1
-
-        if now - lastFpsPublishTime >= 0.5 {
-            let dt = now - fpsWindowStartTime
-            if dt > 0 {
-                // Both the title and the statistics panel display whole frames per second.
-                let fps = (Double(fpsFrameCount) / dt).rounded()
-                Task { @MainActor in
-                    if inboundFps != fps { inboundFps = fps }
-                }
+        if let fpsToPublish {
+            Task { @MainActor in
+                if inboundFps != fpsToPublish { inboundFps = fpsToPublish }
             }
-            fpsWindowStartTime = now
-            fpsFrameCount = 0
-            lastFpsPublishTime = now
         }
 
         guard isFrameCaptureEnabled else { return }
@@ -1665,11 +1683,11 @@ final class WebRTCManager: NSObject, ObservableObject {
     @Published var audioEnabled = false
     @Published var micEnabled = false
     
-    func connect(to device: KVMDevice) async throws {
+    func connect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async throws {
         isConnected = false
     }
 
-    func reconnect(to device: KVMDevice) async {
+    func reconnect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async {
         disconnect()
     }
     

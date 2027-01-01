@@ -8,6 +8,7 @@ struct ContentView: View {
     @Environment(OCRManager.self) var ocrManager
     @Environment(SessionRecovery.self) var sessionRecovery
     @Environment(KVMDeviceManager.self) var kvmDeviceManager
+    @Environment(PowerProfile.self) var powerProfile
     
     @State private var deviceChoice: KVMDevice?
     private var selectedDevice: KVMDevice? {
@@ -57,6 +58,8 @@ struct ContentView: View {
     @State private var isWindowMiniaturized: Bool = false
     @State private var isAppHidden: Bool = false
     @State private var isVideoRenderingPaused: Bool = false
+    @State private var backgroundPauseTask: Task<Void, Never>?
+    private static let backgroundStreamPauseDelay: Duration = .seconds(30)
     @State private var toolbarLayout: ContentControlBar.Layout = .minimal
     @State private var showFullscreenControls: Bool = false
     @State private var fullscreenHoverTask: Task<Void, Never>?
@@ -273,13 +276,28 @@ struct ContentView: View {
             showFullscreenControls = false
             updateVideoRenderingPause()
         }
-        .onChange(of: isConnected) { _, _ in
+        .onChange(of: isConnected) { _, connected in
             updateVideoRenderingPause()
+            if connected {
+                syncKVMStreamerThrottle(powerProfile.shouldThrottleKVM)
+            }
         }
         .onDisappear {
+            backgroundPauseTask?.cancel()
+            backgroundPauseTask = nil
+            powerProfile.setActiveStream(false)
             webRTCManager.setStatsPollingEnabled(false)
             isVideoRenderingPaused = false
             webRTCManager.setVideoRenderingPaused(false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard isEventForCurrentWindow(note) else { return }
+            updateVideoRenderingPause()
+            reconcileSessionOnResume()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            updateVideoRenderingPause()
+            reconcileSessionOnResume()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
             guard isEventForCurrentWindow(note) else { return }
@@ -320,6 +338,7 @@ struct ContentView: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
             isSystemSleeping = false
             updateVideoRenderingPause()
+            reconcileSessionOnResume()
         }
         .onChange(of: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init), initial: true) { _, _ in
             inputManager.setGLKVMClient(kvmDeviceManager.glkvmClient)
@@ -343,10 +362,95 @@ struct ContentView: View {
             isVideoRenderingPaused = shouldPause
         }
         webRTCManager.setVideoRenderingPaused(shouldPause)
+        powerProfile.setActiveStream(isConnected && !shouldPause)
+
+        if isConnected && shouldPause {
+            if !webRTCManager.isStreamPausedForBackground && backgroundPauseTask == nil {
+                backgroundPauseTask = Task { @MainActor in
+                    try? await Task.sleep(for: Self.backgroundStreamPauseDelay, tolerance: .seconds(5))
+                    guard !Task.isCancelled, isConnected, isVideoRenderingPaused, !webRTCManager.isStreamPausedForBackground else { return }
+                    backgroundPauseTask = nil
+                    await pauseStreamForBackground()
+                }
+            }
+        } else {
+            backgroundPauseTask?.cancel()
+            backgroundPauseTask = nil
+            if isConnected && !shouldPause && webRTCManager.isStreamPausedForBackground {
+                Task { @MainActor in
+                    await resumeStreamFromBackground()
+                }
+            }
+        }
+    }
+
+    private func pauseStreamForBackground() async {
+        await webRTCManager.pauseStreamForBackground()
+        await inputManager.setStreamRequested(false)
+    }
+
+    private func resumeStreamFromBackground() async {
+        guard isConnected, !isConnecting, !isReconnecting, let device = kvmDeviceManager.connectedDevice else { return }
+        if let client = kvmDeviceManager.glkvmClient, await isSessionRejected(by: client) {
+            connectToDevice(device)
+            return
+        }
+        await inputManager.setStreamRequested(true)
+        let turn = try? await kvmDeviceManager.glkvmClient?.getTurnCredentials()
+        guard isConnected, kvmDeviceManager.connectedDevice?.id == device.id else { return }
+        await webRTCManager.resumeStreamFromBackground(turnCredentials: turn)
+    }
+
+    private func reconcileSessionOnResume() {
+        guard isConnected, !isConnecting, !isReconnecting, !isVideoRenderingPaused else { return }
+        if webRTCManager.isStreamPausedForBackground {
+            Task { @MainActor in
+                await resumeStreamFromBackground()
+            }
+            return
+        }
+        if webRTCManager.signalingLost || webRTCManager.isStreamStalled || inputManager.isGLKVMWebSocketLost || (!webRTCManager.isConnected && !webRTCManager.isConnecting) {
+            reconnectToConnectedDevice()
+        }
+    }
+
+    private func syncKVMStreamerThrottle(_ shouldThrottle: Bool) {
+        guard let client = kvmDeviceManager.glkvmClient else { return }
+        if shouldThrottle {
+            Task {
+                await powerProfile.applyKVMThrottleIfNeeded(
+                    readState: {
+                        let state = try await client.getStreamerState()
+                        return PowerProfile.StreamerThrottleSnapshot(
+                            desiredFps: state.params?.desiredFps ?? 60,
+                            h264Bitrate: state.params?.h264Bitrate ?? 2000
+                        )
+                    },
+                    applyParams: { try await client.setStreamerParams($0) }
+                )
+            }
+        } else {
+            Task {
+                await powerProfile.restoreKVMThrottleIfNeeded { try await client.setStreamerParams($0) }
+            }
+        }
+    }
+
+    private func powerProfileSync(_ content: some View) -> some View {
+        content
+        .onChange(of: powerProfile.statsPollInterval, initial: true) { _, interval in
+            webRTCManager.setStatsPollInterval(interval)
+        }
+        .onChange(of: powerProfile.prefersLowPowerMouseRate, initial: true) { _, lowPower in
+            inputManager.setMouseMoveRate(lowPower: lowPower)
+        }
+        .onChange(of: powerProfile.shouldThrottleKVM, initial: true) { _, shouldThrottle in
+            syncKVMStreamerThrottle(shouldThrottle)
+        }
     }
 
     private func sessionCommands(_ content: some View) -> some View {
-        content
+        powerProfileSync(content)
         .onChange(of: kvmDeviceManager.openRequest?.id) { _, _ in
             handleOpenRequest()
         }
@@ -549,7 +653,7 @@ struct ContentView: View {
             if showFullscreenControls {
                 viewerToolbar
                     .padding(6)
-                    .background(.regularMaterial, in: Capsule())
+                    .background(powerProfile.overlaySurface(.regularMaterial), in: Capsule())
                     .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
                     .padding(.bottom, 6)
                     .transition(.opacity)
@@ -699,12 +803,16 @@ struct ContentView: View {
     }
 
     private var recoverySignal: SessionRecovery.Signal {
+        let session = kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init)
+        if isSystemSleeping || isVideoRenderingPaused || webRTCManager.isStreamPausedForBackground {
+            return .init(session: session, healthy: true, interrupted: false)
+        }
         let healthy = webRTCManager.isConnected && !webRTCManager.isStreamStalled &&
             !inputManager.isGLKVMWebSocketLost && !webRTCManager.signalingLost
         let lost = webRTCManager.isStreamStalled || inputManager.isGLKVMWebSocketLost ||
             (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) ||
             webRTCManager.signalingLost || webRTCManager.connectFailureMessage != nil
-        return .init(session: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init),
+        return .init(session: session,
                      healthy: healthy, interrupted: lost && !isReconnecting && !isConnecting)
     }
 
@@ -843,6 +951,9 @@ struct ContentView: View {
     /// Closes the current session completely: video, HID, the device client and input capture.
     private func endSession(showConnectionsOverlay: Bool = true) {
         sessionRecovery.stop()
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
+        powerProfile.setActiveStream(false)
         webRTCManager.setStatsPollingEnabled(false)
         isVideoRenderingPaused = false
         webRTCManager.setVideoRenderingPaused(false)
@@ -850,6 +961,9 @@ struct ContentView: View {
 
         let client = kvmDeviceManager.glkvmClient
         Task {
+            if let client {
+                await powerProfile.restoreKVMThrottleIfNeeded { try await client.setStreamerParams($0) }
+            }
             try? await client?.setHidConnected(false)
         }
 
@@ -1022,6 +1136,7 @@ private struct CertificateChangeAlert: ViewModifier {
 /// paste that finishes quickly does not flash it.
 private struct PasteProgressIndicator: View {
     @Environment(InputManager.self) var inputManager
+    @Environment(PowerProfile.self) var powerProfile
     let isCleanView: Bool
 
     @State private var isShown = false
@@ -1051,7 +1166,7 @@ private struct PasteProgressIndicator: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
+                    .background(powerProfile.overlaySurface(.ultraThinMaterial))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .padding(.bottom, 12)
                     .transition(.opacity)
@@ -1691,6 +1806,10 @@ struct ConnectionStatisticsView: View {
             Divider()
             DisclosureGroup(isExpanded: $showStatistics) {
                 VStack(spacing: 8) {
+                    if let codec = webRTCManager.inboundVideoCodec {
+                        let reading = webRTCManager.inboundVideoDecoder.flatMap { $0.isEmpty ? nil : "\(codec) · \($0)" } ?? codec
+                        statistic("Codec", reading)
+                    }
                     metric("Video bitrate", webRTCManager.inboundVideoKbps, "kbps")
                     metric("Playout delay", webRTCManager.inboundVideoPlayoutDelayMs)
                     metric("Jitter", webRTCManager.inboundVideoJitterMs)
@@ -1740,6 +1859,14 @@ struct ConnectionStatisticsView: View {
     }
 }
 
+extension PowerProfile {
+    func overlaySurface(_ material: Material) -> AnyShapeStyle {
+        reduceVisualEffects
+            ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor).opacity(0.92))
+            : AnyShapeStyle(material)
+    }
+}
+
 #Preview {
     ContentView()
         .environment(WebRTCManager())
@@ -1747,4 +1874,5 @@ struct ConnectionStatisticsView: View {
         .environment(OCRManager())
         .environment(KVMDeviceManager())
         .environment(SessionRecovery())
+        .environment(PowerProfile())
 }

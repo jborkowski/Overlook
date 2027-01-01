@@ -18,6 +18,7 @@ struct OverlookApp: App {
                 .environment(appDelegate.ocrManager)
                 .environment(appDelegate.kvmDeviceManager)
                 .environment(appDelegate.sessionRecovery)
+                .environment(appDelegate.powerProfile)
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .onOpenURL { url in
                     _ = appDelegate.kvmDeviceManager.handleURL(url)
@@ -113,6 +114,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let ocrManager = OCRManager()
     let kvmDeviceManager = KVMDeviceManager()
     let sessionRecovery = SessionRecovery()
+    let powerProfile = PowerProfile()
 
     override init() {
         super.init()

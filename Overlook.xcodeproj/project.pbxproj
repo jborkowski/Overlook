@@ -36,6 +36,7 @@
 		01000038 /* CaptureFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000038 /* CaptureFrame.swift */; };
 		01000039 /* ConnectionNameEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000039 /* ConnectionNameEditor.swift */; };
 		0100003A /* AppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003A /* AppIntents.swift */; };
+		0100003B /* PowerProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003B /* PowerProfile.swift */; };
 		6F8FD783960D41AAAAA484CD /* SessionRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C153617ED81413883D96BC2 /* SessionRecovery.swift */; };
 /* End PBXBuildFile section */
 
@@ -73,6 +74,7 @@
 		02000038 /* CaptureFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFrame.swift; sourceTree = "<group>"; };
 		02000039 /* ConnectionNameEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionNameEditor.swift; sourceTree = "<group>"; };
 		0200003A /* AppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntents.swift; sourceTree = "<group>"; };
+		0200003B /* PowerProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerProfile.swift; sourceTree = "<group>"; };
 		03000001 /* Overlook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Overlook.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7C153617ED81413883D96BC2 /* SessionRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecovery.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -128,6 +130,7 @@
 				02000038 /* CaptureFrame.swift */,
 				02000039 /* ConnectionNameEditor.swift */,
 				0200003A /* AppIntents.swift */,
+				0200003B /* PowerProfile.swift */,
 				02000008 /* OCRManager.swift */,
 				02000009 /* KVMDeviceManager.swift */,
 				02000011 /* JSONValue.swift */,
@@ -247,6 +250,7 @@
 				01000038 /* CaptureFrame.swift in Sources */,
 				01000039 /* ConnectionNameEditor.swift in Sources */,
 				0100003A /* AppIntents.swift in Sources */,
+				0100003B /* PowerProfile.swift in Sources */,
 				01000008 /* OCRManager.swift in Sources */,
 				01000009 /* KVMDeviceManager.swift in Sources */,
 				01000011 /* JSONValue.swift in Sources */,
@@ -471,7 +475,7 @@
 			repositoryURL = "https://github.com/stasel/WebRTC";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 109.0.1;
+				minimumVersion = 159.0.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

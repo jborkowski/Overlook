@@ -48,7 +48,9 @@ class InputManager {
     @ObservationIgnored private var pendingAbsoluteMouseMove: PendingAbsoluteMouseMove?
     @ObservationIgnored private var pendingRelativeMouseMove: PendingRelativeMouseMove?
     @ObservationIgnored private var mouseMoveSenderTask: Task<Void, Never>?
-    private static let mouseMoveSendIntervalNs: UInt64 = 8_333_333
+    static let highMouseMoveSendIntervalNs: UInt64 = 8_333_333
+    static let lowPowerMouseMoveSendIntervalNs: UInt64 = 16_666_667
+    private(set) var mouseMoveSendIntervalNs: UInt64 = InputManager.highMouseMoveSendIntervalNs
 
     @ObservationIgnored private var pendingCommandKeyCode: UInt16?
     @ObservationIgnored private var activeCommandKeyCode: UInt16?
@@ -101,6 +103,7 @@ class InputManager {
 
     var transportMode: TransportMode = .glkvmWebSocket
     private(set) var isGLKVMAbsoluteMouseMode = true
+    private(set) var isStreamRequested = true
     
     init() {
         // Key and button releases that happen while another window or app is focused never
@@ -177,6 +180,9 @@ class InputManager {
             // to another device. A new client for the same device, such as a re-login from
             // Reconnect, keeps view-only. Callers start capture after setting the client.
             isViewOnly = false
+        }
+        if client == nil || !isSameDevice {
+            isStreamRequested = true
         }
         isGLKVMAbsoluteMouseMode = true
         pendingAbsoluteMouseMove = nil
@@ -270,10 +276,12 @@ class InputManager {
         }
     }
 
+    func setMouseMoveRate(lowPower: Bool) {
+        mouseMoveSendIntervalNs = lowPower ? Self.lowPowerMouseMoveSendIntervalNs : Self.highMouseMoveSendIntervalNs
+    }
+
     private func startMouseMoveSender() {
         guard mouseMoveSenderTask == nil else { return }
-
-        let sendIntervalNs = Self.mouseMoveSendIntervalNs
 
         // Dequeue and go idle in one main-actor turn. A new move can then always
         // see whether it needs to start a sender. The socket runs on its own actor.
@@ -299,7 +307,7 @@ class InputManager {
                     }
                 }
 
-                try? await Task.sleep(nanoseconds: sendIntervalNs)
+                try? await Task.sleep(nanoseconds: self.mouseMoveSendIntervalNs)
             }
         }
     }
@@ -1271,6 +1279,14 @@ class InputManager {
         glkvmWebSocketWatchTask = nil
     }
 
+    func setStreamRequested(_ requested: Bool) async {
+        guard isStreamRequested != requested else { return }
+        isStreamRequested = requested
+        if transportMode == .glkvmWebSocket, glkvmClient != nil {
+            await reconnectGLKVMWebSocket()
+        }
+    }
+
     /// Replaces the device WebSocket with a new one, even if the current one still looks open.
     func reconnectGLKVMWebSocket() async {
         disconnectGLKVMWebSocket()
@@ -1286,8 +1302,8 @@ class InputManager {
         }
 
         if glkvmWebSocketClient == nil {
-            // Ask for the stream: besides carrying input, this socket keeps the streamer running.
-            guard let ws = try? client.makeWebSocketClient(stream: true, decodeEvents: false) else { return }
+            // Besides carrying input, stream=1 asks the device to keep the streamer running.
+            guard let ws = try? client.makeWebSocketClient(stream: isStreamRequested, decodeEvents: false) else { return }
             glkvmWebSocketClient = ws
             isGLKVMWebSocketLost = false
             watchGLKVMWebSocket(ws)

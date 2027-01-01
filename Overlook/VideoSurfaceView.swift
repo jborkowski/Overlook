@@ -11,6 +11,7 @@ struct VideoSurfaceView: View {
     @Environment(WebRTCManager.self) var webRTCManager
     @Environment(InputManager.self) var inputManager
     @Environment(OCRManager.self) var ocrManager
+    @Environment(PowerProfile.self) var powerProfile
 
     @Binding var isOCRModeEnabled: Bool
     @Binding var selectedText: String
@@ -84,8 +85,10 @@ struct VideoSurfaceView: View {
                         }
                     )
                         .frame(width: geometry.size.width, height: geometry.size.height)
+                } else if webRTCManager.isStreamPausedForBackground {
+                    Color.black
                 } else if let failure = webRTCManager.connectFailureMessage, recoveryMessage == nil {
-                    VStack(spacing: 10) {
+                    statusCard {
                         Text("Video Connection Failed")
                             .font(.headline)
 
@@ -100,10 +103,6 @@ struct VideoSurfaceView: View {
                         }
                         .buttonStyle(.borderedProminent)
                     }
-                    .padding(14)
-                    .background(.ultraThinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .padding()
                 } else {
                     Text("No Video Stream")
                         .foregroundColor(.white)
@@ -156,20 +155,38 @@ struct VideoSurfaceView: View {
                             .keyboardShortcut(.cancelAction)
                     }
                     .font(.callout).padding(8)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .background(powerProfile.overlaySurface(.regularMaterial), in: RoundedRectangle(cornerRadius: 8))
                     .padding(10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
 
                 if inputManager.usesExclusiveKeyboard, !isViewOnly, !isOCRModeEnabled,
                    webRTCManager.isConnected, !webRTCManager.isStreamStalled,
+                   !webRTCManager.isStreamPausedForBackground,
                    !inputManager.isGLKVMWebSocketLost, !isReconnecting {
                     keyboardCaptureIndicator
                 }
 
                 let isConnecting = webRTCManager.isConnecting || isReconnecting
-                if recoveryMessage != nil || isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
-                    VStack(spacing: 10) {
+                if webRTCManager.isStreamPausedForBackground {
+                    statusCard(centered: true) {
+                        Text("Stream paused to save power")
+                            .font(.headline)
+
+                        Text("Video will resume automatically when this window is visible again.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+
+                        Button("Resume") {
+                            onReconnect()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isConnecting)
+                    }
+                } else if recoveryMessage != nil || isConnecting || webRTCManager.isStreamStalled || (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) || inputManager.isGLKVMWebSocketLost {
+                    statusCard(centered: true) {
                         Text(recoveryMessage ?? (isConnecting ? "Connecting…" : "Connection Lost"))
                             .font(.headline)
 
@@ -197,11 +214,6 @@ struct VideoSurfaceView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(isReconnecting || (webRTCManager.isConnecting && recoveryMessage == nil))
                     }
-                    .padding(14)
-                    .background(.ultraThinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding()
                 }
             }
         }
@@ -222,12 +234,27 @@ struct VideoSurfaceView: View {
         }
     }
 
+    @ViewBuilder
+    private func statusCard<Content: View>(centered: Bool = false, @ViewBuilder content: () -> Content) -> some View {
+        let card = VStack(spacing: 10, content: content)
+            .padding(14)
+            .background(powerProfile.overlaySurface(.ultraThinMaterial))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        if centered {
+            card
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding()
+        } else {
+            card.padding()
+        }
+    }
+
     private func indicatorCapsule(_ label: some View) -> some View {
         label
             .font(.caption.weight(.medium))
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(.regularMaterial, in: Capsule())
+            .background(powerProfile.overlaySurface(.regularMaterial), in: Capsule())
     }
 
     @ViewBuilder
@@ -464,6 +491,7 @@ final class TrackingContainerView: NSView {
         embeddedVideoView = videoView
 
         videoView.removeFromSuperview()
+        videoView.wantsLayer = true
         addSubview(videoView)
 
         videoView.translatesAutoresizingMaskIntoConstraints = false
@@ -474,6 +502,7 @@ final class TrackingContainerView: NSView {
             videoView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ]
         NSLayoutConstraint.activate(embeddedConstraints)
+        videoView.needsLayout = true
     }
 
     override func mouseMoved(with event: NSEvent) {

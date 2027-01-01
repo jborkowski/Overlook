@@ -58,3 +58,17 @@ release-arm64 version="1.2.0" identity="5BDF839BECCCADF1DEC070617558E7CFD076261B
             "$dmg" "$zip"
     fi
     rm -rf .build/release
+
+# Sample CPU, idle wakeups, and memory for a running Overlook process.
+profile-energy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pid="$(pgrep -x Overlook || true)"
+    if [[ -z "$pid" ]]; then
+        echo "Overlook is not running. Launch Overlook first and rerun 'just profile-energy'." >&2
+        exit 1
+    fi
+    top -l 6 -s 10 -stats pid,command,cpu,idlew,mem -pid "$pid"
+    echo ""
+    echo "For detailed Apple Silicon power measurements, run:"
+    echo '  sudo powermetrics --samplers tasks,gpu_power,cpu_power --show-process-energy -i 5000 -n 6 | grep -A 5 -B 1 -E "Overlook|GPU Power|Package Power"'

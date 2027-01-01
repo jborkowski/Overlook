@@ -45,7 +45,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .keyboard: "capture exclusive control release escape accessibility paste layout keymap input frame border outline color colour opacity transparency"
         case .shortcuts: "copy clipboard paste record hotkey command insert delete keyboard actions"
         case .mouse: "control pointer mode absolute relative polling sensitivity scroll rate direction jiggle"
-        case .video: "screen display quality latency fps bitrate frame rate gop resolution orientation cursor edid hdmi streamer delay"
+        case .video: "screen display quality latency fps bitrate frame rate gop resolution orientation cursor edid hdmi streamer delay power low power thermal"
         case .audio: "sound speaker microphone mic input output playback reconnect"
         case .appearance: "theme light dark system color mode"
         case .hardware: "device fingerbot strength reset restart hid troubleshooting maintenance errors history"
@@ -65,6 +65,7 @@ struct WebUISettingsPanel: View {
     @Environment(WebRTCManager.self) var webRTCManager
     @Environment(InputManager.self) var inputManager
     @Environment(KVMDeviceManager.self) var kvmDeviceManager
+    @Environment(PowerProfile.self) var powerProfile
 
     @Binding var isPresented: Bool
     @Binding var page: SettingsPage
@@ -576,6 +577,7 @@ struct WebUISettingsPanel: View {
     }
 
     @ViewBuilder private var videoPage: some View {
+        @Bindable var powerProfile = powerProfile
         Section("Streaming") {
             Picker("Processing", selection: configBinding(
                 get: { $0.videoProcessing },
@@ -631,6 +633,15 @@ struct WebUISettingsPanel: View {
                     .help("Choose the display that the remote computer detects")
             }
             .disabled(busy)
+        }
+        Section {
+            Toggle("Reduce KVM frame rate in Low Power Mode", isOn: $powerProfile.throttleKVMOnLowPower)
+        } header: {
+            Text("Power")
+        } footer: {
+            Text("Lowers KVM frame rate and bitrate during Low Power Mode or high thermal pressure and restores them automatically.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

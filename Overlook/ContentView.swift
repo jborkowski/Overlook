@@ -217,11 +217,16 @@ struct ContentView: View {
 
             if !didAutoOpenConnections, !isConnected {
                 didAutoOpenConnections = true
+                if handleOpenRequest() {
+                    return
+                }
                 showingConnections = true
                 if let device = kvmDeviceManager.takeStartupDevice() {
                     deviceChoice = device
                     connectToDevice(device)
                 }
+            } else {
+                handleOpenRequest()
             }
         }
         .onChange(of: recoverySignal, initial: true) { _, signal in
@@ -303,6 +308,9 @@ struct ContentView: View {
 
     private func sessionCommands(_ content: some View) -> some View {
         content
+        .onChange(of: kvmDeviceManager.openRequest?.id) { _, _ in
+            handleOpenRequest()
+        }
         .onChange(of: kvmDeviceManager.connectedDevice?.id, initial: true) { _, _ in
             if let device = kvmDeviceManager.connectedDevice {
                 deviceChoice = device
@@ -737,6 +745,22 @@ struct ContentView: View {
 
     private func describeConnectionError(_ error: Error) -> String {
         String(describing: error)
+    }
+
+    @discardableResult
+    private func handleOpenRequest() -> Bool {
+        guard let target = kvmDeviceManager.takeOpenRequest() else { return false }
+        NSApp.activate(ignoringOtherApps: true)
+        windowRef?.makeKeyAndOrderFront(nil)
+        deviceChoice = target
+        showingConnections = false
+        if isConnected, let current = kvmDeviceManager.connectedDevice {
+            if current.matches(host: target.host, port: target.port) { return true }
+            endSession()
+            showingConnections = false
+        }
+        connectToDevice(target)
+        return true
     }
 
     private func toggleConnection() {

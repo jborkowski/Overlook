@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 #if canImport(WebRTC)
 import WebRTC
@@ -17,6 +18,10 @@ struct OverlookApp: App {
                 .environment(appDelegate.ocrManager)
                 .environment(appDelegate.kvmDeviceManager)
                 .environment(appDelegate.sessionRecovery)
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+                .onOpenURL { url in
+                    _ = appDelegate.kvmDeviceManager.requestOpen(url: url)
+                }
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unifiedCompact)
@@ -108,6 +113,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let ocrManager = OCRManager()
     let kvmDeviceManager = KVMDeviceManager()
     let sessionRecovery = SessionRecovery()
+
+    override init() {
+        super.init()
+        let manager = kvmDeviceManager
+        AppDependencyManager.shared.add(dependency: manager)
+    }
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Configure app for KVM control

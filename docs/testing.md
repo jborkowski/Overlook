@@ -15,7 +15,7 @@ done
 
 The same two configurations run in GitHub Actions. [Xcode workflow](../.github/workflows/objective-c-xcode.yml)
 
-## Run the twelve Swift suites
+## Run the thirteen Swift suites
 
 Paste the following into Bash. Each test executable prints its result and exits with an error on failure. Binaries go into a new temporary directory.
 
@@ -23,12 +23,12 @@ Paste the following into Bash. Each test executable prints its result and exits 
 (
   set -e
   out="$(mktemp -d)"
-  shared=(Overlook/{ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift)
+  shared=(Overlook/{AppIntents,ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift)
 
   check() {
     local name="$1"
     shift
-    xcrun swiftc -swift-version 6 "$@" "Tests/${name}Tests.swift" -o "$out/$name"
+    xcrun swiftc -swift-version 6 -module-name "${name}Tests" "$@" "Tests/${name}Tests.swift" -o "$out/$name"
     "$out/$name"
   }
 
@@ -44,10 +44,11 @@ Paste the following into Bash. Each test executable prints its result and exits 
   check SystemConfig "${shared[@]}"
   check VirtualMedia "${shared[@]}" Overlook/VirtualMedia.swift
   check TLSPinning "${shared[@]}"
+  check AppIntents "${shared[@]}" Tests/TestCredentials.swift
 )
 ```
 
-The suites cover keyboard capture and clipboard routing, frame color and opacity, display data, reconnect decisions, device selection and preferences, 2FA sign-in and saved passwords, ATX state and requests, device settings saves, virtual-drive transfers, and TLS certificate pinning. Device tests use isolated preferences and a fake credential store. The session suite holds HID and paste requests in memory to check disconnect and cancellation while the requests are in flight. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
+The suites cover keyboard capture and clipboard routing, frame color and opacity, display data, reconnect decisions, device selection and preferences, 2FA sign-in and saved passwords, ATX state and requests, device settings saves, virtual-drive transfers, TLS certificate pinning, and App Intents / `overlook://` URL routing. Device tests use isolated preferences and a fake credential store. The session suite holds HID and paste requests in memory to check disconnect and cancellation while the requests are in flight. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
 
 ## Check the microphone preference with WebRTC
 
@@ -62,7 +63,7 @@ After the Debug build above, run the session suite again with the pinned WebRTC 
     -c Overlook/WebRTCFactoryBuilder.m -o "$out/builder.o"
   xcrun swiftc -swift-version 6 -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
     -Xcc -Wno-deprecated-declarations -import-objc-header Overlook/Overlook-Bridging-Header.h \
-    Overlook/{ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift \
+    Overlook/{AppIntents,ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift \
     Overlook/{CoreAudioDevices,WebRTCAudioDevice,WebRTCManager,ExclusiveKeyboard,InputManager}.swift \
     "$out/builder.o" Tests/{TestCredentials,SessionSafetyTests}.swift -o "$out/SessionSafety"
   "$out/SessionSafety"

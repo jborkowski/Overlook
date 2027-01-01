@@ -12,8 +12,14 @@ private let tlsLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.r
 @MainActor
 @Observable
 final class KVMDeviceManager {
+    struct OpenRequest: Equatable {
+        let id = UUID()
+        let device: KVMDevice
+    }
+
     var availableDevices: [KVMDevice] = []
     var connectedDevice: KVMDevice?
+    private(set) var openRequest: OpenRequest?
     private var connectionAttempt: UUID?
     var isStartingConnection: Bool { connectionAttempt != nil }
     private(set) var automaticConnectionAddress: String?
@@ -59,12 +65,15 @@ final class KVMDeviceManager {
     @ObservationIgnored private let credentials: any DeviceCredentialStoring
     /// Tests replace this to answer device requests in memory.
     @ObservationIgnored private let clientConfiguration: URLSessionConfiguration
+    @ObservationIgnored private let syncsSystemIndex: Bool
 
     init(deviceDefaults: UserDefaults, credentials: any DeviceCredentialStoring,
-         clientConfiguration: URLSessionConfiguration = .default) {
+         clientConfiguration: URLSessionConfiguration = .default,
+         syncsSystemIndex: Bool = false) {
         self.deviceDefaults = deviceDefaults
         self.credentials = credentials
         self.clientConfiguration = clientConfiguration
+        self.syncsSystemIndex = syncsSystemIndex
         loadPersistedDevices()
         if let address = deviceDefaults.string(forKey: Self.automaticConnectionKey), !address.isEmpty {
             automaticConnectionAddress = address
@@ -73,9 +82,10 @@ final class KVMDeviceManager {
     }
 
     convenience init() {
-        self.init(deviceDefaults: .standard, credentials: DeviceCredentialStore())
+        self.init(deviceDefaults: .standard, credentials: DeviceCredentialStore(), syncsSystemIndex: true)
         setupNetworkMonitoring()
         migratePlaintextTokens()
+        syncSystemIndexIfNeeded()
         Task {
             savedPasswordDeviceKeys = await credentials.accounts(of: .password)
         }
@@ -500,6 +510,51 @@ final class KVMDeviceManager {
         rememberAutomaticConnection(saved.count == 1 ? saved[0] : nil)
     }
 
+    var savedDevices: [KVMDevice] {
+        availableDevices.filter { $0.id.hasPrefix("saved-") }.sorted { $0.displayName < $1.displayName }
+    }
+
+    /// Resolves a machine query (from `overlook://` URLs or App Intents) against saved devices,
+    /// then available devices: exact `host:port`, display name, host, or unique short hostname.
+    func device(matchingQuery query: String) -> KVMDevice? {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return nil }
+        for pool in [savedDevices, availableDevices] {
+            if let match = pool.first(where: { $0.connectionString.lowercased() == needle }) { return match }
+            if let match = pool.first(where: { $0.displayName.lowercased() == needle }) { return match }
+            if let match = pool.first(where: { $0.host.lowercased() == needle }) { return match }
+            let shortMatches = pool.filter {
+                $0.host.split(separator: ".", maxSplits: 1).first?.lowercased() == needle
+            }
+            if shortMatches.count == 1 { return shortMatches[0] }
+        }
+        return nil
+    }
+
+    func requestOpen(_ device: KVMDevice) {
+        didCheckStartupConnection = true
+        openRequest = OpenRequest(device: device)
+    }
+
+    @discardableResult
+    func requestOpen(url: URL) -> Bool {
+        guard let target = OverlookURL.target(from: url),
+              let device = device(matchingQuery: target) else { return false }
+        requestOpen(device)
+        return true
+    }
+
+    func takeOpenRequest() -> KVMDevice? {
+        guard let device = openRequest?.device else { return nil }
+        openRequest = nil
+        return device
+    }
+
+    private func syncSystemIndexIfNeeded() {
+        guard syncsSystemIndex else { return }
+        KVMSpotlightIndex.sync(devices: savedDevices)
+    }
+
     func takeStartupDevice() -> KVMDevice? {
         guard !didCheckStartupConnection else { return nil }
         didCheckStartupConnection = true
@@ -570,6 +625,7 @@ final class KVMDeviceManager {
         DeviceCertificatePins.removePin(host: host, port: port, from: deviceDefaults)
 
         availableDevices.removeAll { $0.host == host && $0.port == port }
+        syncSystemIndexIfNeeded()
         if connectedDevice?.host == host, connectedDevice?.port == port {
             disconnectFromDevice()
         }
@@ -773,6 +829,7 @@ final class KVMDeviceManager {
         let others = availableDevices.filter { !$0.matches(host: saved.host, port: saved.port) }
         availableDevices = removeDuplicates(from: others + [saved]).sorted { $0.displayName < $1.displayName }
         applySingleDeviceDefaultIfNeeded()
+        syncSystemIndexIfNeeded()
         return saved
     }
 

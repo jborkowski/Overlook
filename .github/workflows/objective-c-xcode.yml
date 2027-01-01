@@ -66,12 +66,12 @@ jobs:
         run: |
           set -euo pipefail
           out="$(mktemp -d)"
-          shared=(Overlook/{ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift)
+          shared=(Overlook/{AppIntents,ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift)
 
           check() {
             local name="$1"
             shift
-            xcrun swiftc -swift-version 6 "$@" "Tests/${name}Tests.swift" -o "$out/$name"
+            xcrun swiftc -swift-version 6 -module-name "${name}Tests" "$@" "Tests/${name}Tests.swift" -o "$out/$name"
             "$out/$name"
           }
 
@@ -87,3 +87,4 @@ jobs:
           check SystemConfig "${shared[@]}"
           check VirtualMedia "${shared[@]}" Overlook/VirtualMedia.swift
           check TLSPinning "${shared[@]}"
+          check AppIntents "${shared[@]}" Tests/TestCredentials.swift

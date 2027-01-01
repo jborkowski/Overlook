@@ -44,7 +44,7 @@ struct PasswordPromptSheet: View {
             SheetHeading(title: "Sign in to the KVM", symbol: "lock.fill", detail: message)
             SecureField("Password", text: $password)
                 .textFieldStyle(.roundedBorder).controlSize(.large).focused($focusedField, equals: .password)
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 .textContentType(.password)
                 .submitLabel(needsTwoFactorCode ? .next : .go)
                 .onSubmit { if needsTwoFactorCode { focusedField = .twoFactorCode } else { connect() } }
@@ -54,7 +54,7 @@ struct PasswordPromptSheet: View {
                     .textFieldStyle(.roundedBorder).controlSize(.large)
                     .textContentType(.oneTimeCode)
                     .focused($focusedField, equals: .twoFactorCode)
-                    #if os(iOS)
+                    #if os(iOS) || os(visionOS)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .submitLabel(.go).onSubmit(connect)
                     #endif

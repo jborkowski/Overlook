@@ -6,14 +6,22 @@ import Testing
 struct PadTouchPointerModelTests {
     private let videoRect = CGRect(x: 40, y: 20, width: 800, height: 600)
 
-    @Test func defaultsToTrackpadWithLazyCenterPosition() {
+    @Test func defaultsToPlatformModeWithLazyCenterPosition() {
+        #if os(visionOS)
+        let expectedDefault: PadTouchMode = .direct
+        #else
+        let expectedDefault: PadTouchMode = .trackpad
+        #endif
         var model = PadTouchPointerModel()
-        #expect(model.mode == .trackpad)
+        #expect(PadTouchMode.defaultMode == expectedDefault)
+        #expect(PadTouchMode.resolved(nil) == expectedDefault)
+        #expect(model.mode == expectedDefault)
         #expect(model.virtualPosition == nil)
         #expect(model.doubleTapWindow == 0.30)
         #expect(model.doubleTapSlop == 28)
-        #expect(PadTouchMode.resolved("invalid") == .trackpad)
+        #expect(PadTouchMode.resolved("invalid") == expectedDefault)
         #expect(PadTouchMode.resolved("direct") == .direct)
+        #expect(PadTouchMode.resolved("trackpad") == .trackpad)
 
         let center = model.ensureVirtualPosition(in: videoRect)
         #expect(center == CGPoint(x: videoRect.midX, y: videoRect.midY))

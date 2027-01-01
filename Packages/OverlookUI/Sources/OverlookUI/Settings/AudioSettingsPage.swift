@@ -1,7 +1,9 @@
 import SwiftUI
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 import AVFoundation
+#if os(iOS)
 import AVKit
+#endif
 import UIKit
 #endif
 import OverlookStreaming
@@ -19,7 +21,9 @@ extension WebUISettingsPanel {
             audioPicker("Output", $audioOutputDeviceUID, audioOutputDevices)
             #endif
         } header: {
-            #if os(iOS)
+            #if os(visionOS)
+            Text("Listen on this Apple Vision Pro")
+            #elseif os(iOS)
             Text("Listen on this iPad")
             #elseif os(macOS)
             Text("Listen on this Mac")
@@ -28,7 +32,7 @@ extension WebUISettingsPanel {
         Section("Send to the remote computer") {
             if let notice = webRTCManager.audioNotice { Text(notice).foregroundStyle(.secondary) }
             ConnectionAudioToggle(title: "Share microphone", manager: webRTCManager, device: settingsDevice, microphone: true)
-            #if os(iOS)
+            #if os(iOS) || os(visionOS)
             SettingsMicrophonePicker { recordError("Failed to change microphone: \($0.localizedDescription)") }
             #elseif os(macOS)
             audioPicker("Microphone", $audioInputDeviceUID, audioInputDevices)
@@ -52,7 +56,7 @@ extension WebUISettingsPanel {
                 Spacer()
                 if connected { reconnectStreamButton }
             }
-            #elseif os(iOS)
+            #elseif os(iOS) || os(visionOS)
             if connected { reconnectStreamButton }
             #endif
         }
@@ -95,7 +99,9 @@ struct SettingsAudioRoutePicker: UIViewRepresentable {
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
+#endif
 
+#if os(iOS) || os(visionOS)
 struct SettingsMicrophonePicker: View {
     let onError: (Error) -> Void
 

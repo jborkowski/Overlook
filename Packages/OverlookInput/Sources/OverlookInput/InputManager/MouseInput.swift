@@ -6,7 +6,7 @@ import QuartzCore
 import SwiftUI
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 
@@ -246,7 +246,7 @@ extension InputManager {
             let flags = NSEvent.modifierFlags
             resumePasteModifiers(flags: flags, timestamp: event.timestamp)
             if flags.contains(.command) { flushPendingCommandKeyIfNeeded(timestamp: event.timestamp, modifiers: flags) }
-            #elseif os(iOS)
+            #elseif os(iOS) || os(visionOS)
             resumePasteModifiers(flags: hardwareModifierFlags, timestamp: event.timestamp)
             #endif
         }

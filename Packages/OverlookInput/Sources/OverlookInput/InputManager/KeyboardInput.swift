@@ -5,7 +5,7 @@ import OverlookFoundation
 import QuartzCore
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 
@@ -14,7 +14,7 @@ struct KeyEvent {
     let isKeyDown: Bool
     let modifiers: KeyboardModifierFlags
     let timestamp: CFTimeInterval
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     var unmodifiedCharacters: String? = nil
     #endif
 }
@@ -27,7 +27,7 @@ extension InputManager {
             return physicalKey
         }
         let localLayout: KeyboardLayoutKind
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         if localKeyboardLayout == .automatic, let characters = event.unmodifiedCharacters {
             guard let inferred = KeyboardLayoutMapper.localLayout(forHIDName: physicalKey, unmodifiedCharacters: characters) else {
                 return physicalKey
@@ -364,7 +364,7 @@ extension InputManager {
         commandKeySentToRemote = false
     }
 
-    #elseif os(iOS)
+    #elseif os(iOS) || os(visionOS)
     public func handleHardwareKey(_ key: UIKey, isDown: Bool) {
         guard isKeyboardCaptureEnabled, canControlVideo,
               let code = KeyboardHID.keyCode(for: key.keyCode) else { return }
@@ -486,7 +486,7 @@ extension InputManager {
                 sendKeyEvent(KeyEvent(keyCode: keyCode, isKeyDown: false, modifiers: [], timestamp: timestamp))
             }
         }
-        #elseif os(iOS)
+        #elseif os(iOS) || os(visionOS)
         guard canControlVideo, isRemoteKeyboardActionAvailable(action) else { return }
         switch action {
         case .paste:
@@ -505,7 +505,7 @@ extension InputManager {
     }
 
     private func sendHIDChord(_ keys: [String], releasing releases: [String] = [], through ws: GLKVMClient.WebSocketClient) {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         let canSend = { [weak self] in self?.canControlVideo == true && self?.isTypingPassword == false && self?.glkvmWebSocketClient === ws }
         #else
         let canSend = { true }
@@ -599,7 +599,7 @@ extension InputManager {
             return
         }
 
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         guard transportMode == .webRTC, let resolvedKey,
               let wireKeyCode = KeyboardHID.macKeyCode(forHIDName: resolvedKey) else { return }
         #else

@@ -154,6 +154,39 @@ _ipad-device:
         sys.exit("Multiple iPads available. Pass a device ID, e.g. just ipad <id>.")
     print(ipads[0]["identifier"])
 
+# Build, install, and launch the Release app on the connected Apple Vision Pro.
+vision device=`just _vision-device`: (vision-install device) (vision-launch device)
+
+# Build and install the Release app on Apple Vision Pro without launching it.
+vision-install device=`just _vision-device`:
+    xcodebuild build -quiet -project Overlook.xcodeproj -scheme Overlook -configuration Release \
+        -destination {{quote("platform=visionOS,id=" + device)}} -derivedDataPath .build/vision \
+        -skipPackageUpdates -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+        GCC_GENERATE_DEBUGGING_SYMBOLS=NO ENABLE_DEBUG_DYLIB=NO COPY_PHASE_STRIP=YES STRIP_INSTALLED_PRODUCT=YES
+    xcrun devicectl device install app --device {{quote(device)}} .build/vision/Build/Products/Release-xros/Overlook.app
+
+# Launch the installed app on Apple Vision Pro without a debugger.
+vision-launch device=`just _vision-device`:
+    xcrun devicectl device process launch --device {{quote(device)}} me.thebo.Overlook
+
+_vision-device:
+    #!/usr/bin/env python3
+    import json, subprocess, sys
+
+    devices = json.loads(subprocess.check_output(["xcrun", "xcdevice", "list", "--timeout", "3"]))
+    visions = [
+        d for d in devices
+        if d["available"] and not d["simulator"]
+        and (d.get("modelCode", "").startswith("RealityDevice") or d.get("platform") == "com.apple.platform.xros")
+    ]
+    if not visions:
+        sys.exit("No available Apple Vision Pro. Connect and wake your Apple Vision Pro, then try again.")
+    if len(visions) > 1:
+        for d in visions:
+            print(d["name"], d["identifier"], file=sys.stderr)
+        sys.exit("Multiple Apple Vision Pro devices available. Pass a device ID, e.g. just vision <id>.")
+    print(visions[0]["identifier"])
+
 # Sample CPU, idle wakeups, and memory for a running Overlook process.
 profile-energy:
     #!/usr/bin/env bash

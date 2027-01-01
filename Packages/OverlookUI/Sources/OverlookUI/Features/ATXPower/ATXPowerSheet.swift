@@ -29,7 +29,7 @@ struct ATXPowerSheet: View {
             }
             ForEach(ATXButton.allCases) { button in
                 Divider()
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 VStack(alignment: .leading, spacing: 6) {
                     powerButton(button)
                     Text(button.detail).foregroundStyle(.secondary)
@@ -65,7 +65,7 @@ struct ATXPowerSheet: View {
                 .frame(width: 108)
                 #endif
         }
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         .buttonStyle(.bordered)
         #endif
         .disabled(!control.buttonsEnabled)

@@ -1,5 +1,5 @@
 import SwiftUI
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 import UIKit
 #elseif os(macOS)
 import AppKit
@@ -18,7 +18,7 @@ public struct CaptureFrameColor: RawRepresentable, Equatable, Sendable {
     }
 
     public init?(_ color: Color) {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let components = UIColor(color).cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
               components.count == 4 else { return nil }

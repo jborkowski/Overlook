@@ -13,7 +13,7 @@ for configuration in Debug Release; do
 done
 ```
 
-For iPad, replace `generic/platform=macOS` with `generic/platform=iOS` (device) or `generic/platform=iOS Simulator`. The [Xcode workflow](../.github/workflows/objective-c-xcode.yml) builds Debug and Release for both Mac and iPad devices.
+For iPad, replace `generic/platform=macOS` with `generic/platform=iOS` (device) or `generic/platform=iOS Simulator`. For Apple Vision Pro, use `generic/platform=visionOS` (device) or `generic/platform=visionOS Simulator`. The [Xcode workflow](../.github/workflows/objective-c-xcode.yml) builds Debug and Release for Mac, iPad, and Apple Vision Pro devices.
 
 ## Run the Swift package tests
 
@@ -80,6 +80,16 @@ Use a signed build on a physical iPad and a test KVM. Use disposable text for pa
 4. Test OCR selection, audio routing, microphone permission and Reconnect Stream. Import and export a file through Files, compare its contents, then cancel an import from a cloud provider.
 5. Background the app during sign-in, during streaming and during OCR. Return with Wi-Fi temporarily unavailable. Restore the network and verify video, input and OCR recover without changing machines.
 6. Profile a Release build in Instruments with fixed brightness, network and remote content. Compare idle, streaming, statistics open, OCR active and background intervals of equal length. Record CPU, wakeups, network traffic and energy impact. Repeat in Low Power Mode. Verify that closing statistics and OCR stops their polling and that backgrounding stops video, microphone and stream traffic.
+
+## Check the viewer on Apple Vision Pro
+
+Use a signed build (`just vision`) on Apple Vision Pro (visionOS 26+) or run in the visionOS Simulator with a test KVM.
+
+1. Confirm the `VisionAppIcon` layered icon renders cleanly on the Home View with parallax depth and no dark borders.
+2. Confirm the app opens at a resizable 1280 × 760 window and respects minimum window sizing without clipping toolbar controls.
+3. Connect locally and over a VPN. Verify pointer alignment in all four corners with gaze/pinch and with a paired trackpad or mouse, plus drag, right-click, and two-finger scroll.
+4. Test a Bluetooth keyboard and the onscreen **Keyboard** (modifiers, function keys, Ctrl-Alt-Delete). Verify **View Only** blocks keyboard, pointer, and touch input while leaving OCR text selection available.
+5. Background or close the scene during streaming and return; confirm video, audio, and input recover cleanly.
 
 ## Check the viewer on a Mac
 

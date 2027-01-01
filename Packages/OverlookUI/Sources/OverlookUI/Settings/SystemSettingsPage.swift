@@ -1,7 +1,7 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 import OverlookFoundation
@@ -78,7 +78,7 @@ extension WebUISettingsPanel {
                     Button("Show History…") { showingErrorHistory = true }
                     Button("Copy") { Self.copyToClipboard(message) }
                 }
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 .buttonStyle(.borderless)
                 #elseif os(macOS)
                 .buttonStyle(.link)
@@ -101,7 +101,7 @@ extension WebUISettingsPanel {
     }
 
     static func copyToClipboard(_ text: String) {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         UIPasteboard.general.string = text
         #elseif os(macOS)
         NSPasteboard.general.clearContents()
@@ -161,7 +161,7 @@ extension WebUISettingsPanel {
                 }
             }
             .padding(24)
-            #if os(iOS)
+            #if os(iOS) || os(visionOS)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .presentationSizing(.form)
             #elseif os(macOS)

@@ -192,7 +192,7 @@ struct KeyboardCaptureTests {
         }
     }
 }
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 
 /// Type-checks against UIKit's physical usage and modifiers, with no responder or KVM required.

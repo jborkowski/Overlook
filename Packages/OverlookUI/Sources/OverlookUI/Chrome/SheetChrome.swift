@@ -124,7 +124,7 @@ struct PanelFooter<Leading: View, Actions: View>: View {
             if showsDivider {
                 Divider()
             }
-            #if os(iOS)
+            #if os(iOS) || os(visionOS)
             ViewThatFits(in: .horizontal) {
                 actionRow.fixedSize(horizontal: true, vertical: false)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -161,7 +161,15 @@ extension PanelFooter where Leading == EmptyView {
 
 extension View {
     func panelForm(width: CGFloat) -> some View {
-        #if os(iOS)
+        #if os(visionOS)
+        ScrollView {
+            self.frame(maxWidth: width, alignment: .leading)
+                .padding(24)
+                .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationSizing(.form)
+        #elseif os(iOS)
         ScrollView {
             self.frame(maxWidth: width, alignment: .leading)
                 .padding(24)

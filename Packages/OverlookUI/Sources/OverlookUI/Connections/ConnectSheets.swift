@@ -62,7 +62,7 @@ struct ConnectionDevicePicker: NSViewRepresentable {
         }
     }
 }
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 struct ConnectionDevicePicker: View {
     let devices: [KVMDevice]
     @Binding var selection: KVMDevice?
@@ -133,7 +133,7 @@ struct AddDeviceSheet: View {
                     Text("Host or IP address").fontWeight(.medium)
                     TextField("kvm.local", text: $hostPort)
                         .accessibilityLabel("Host or IP address").focused($focusedField, equals: .address)
-                        #if os(iOS)
+                        #if os(iOS) || os(visionOS)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         .submitLabel(.next).onSubmit { focusedField = .port }
                         #endif
@@ -142,7 +142,7 @@ struct AddDeviceSheet: View {
                     Text("Port").fontWeight(.medium)
                     TextField("443", text: $port)
                         .accessibilityLabel("Port").focused($focusedField, equals: .port)
-                        #if os(iOS)
+                        #if os(iOS) || os(visionOS)
                         .keyboardType(.numbersAndPunctuation)
                         .submitLabel(.next).onSubmit { focusedField = .name }
                         #endif
@@ -156,7 +156,7 @@ struct AddDeviceSheet: View {
                 Text("Connection name (optional)").fontWeight(.medium)
                 TextField("e.g. Office PC", text: $connectionName)
                     .accessibilityLabel("Connection name").focused($focusedField, equals: .name)
-                    #if os(iOS)
+                    #if os(iOS) || os(visionOS)
                     .submitLabel(.done).onSubmit(save)
                     #endif
             }
@@ -219,7 +219,7 @@ struct RemoteLoginPasswordSheet: View {
                 .controlSize(.large)
                 .focused($passwordFocused)
                 .accessibilityLabel("Remote machine login password")
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 .submitLabel(.done).onSubmit(save)
                 #endif
             Toggle("Press Return after typing", isOn: $pressReturn)

@@ -1,7 +1,7 @@
 import Foundation
 #if os(macOS)
 import Carbon
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 
@@ -157,7 +157,7 @@ public enum KeyboardLayoutMapper {
         }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     public static func unshiftedUSCharacter(forHIDName name: String) -> Character? {
         qwertyStrokeToChar[HIDKeyStroke(key: name)]
     }
@@ -210,7 +210,7 @@ public enum KeyboardHID {
     public static func macKeyCode(forHIDName name: String) -> UInt16? { glkvmKeyToMacKeyCode[name] }
 
     public static func hidName(forKeyCode code: UInt16) -> String? {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         if code >= hidOnlyKeyCodeBase { return hidUsageNames[code - hidOnlyKeyCodeBase] }
         #endif
         return macKeyCodeToGLKVMKey[code]
@@ -226,7 +226,7 @@ public enum KeyboardHID {
         }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     /// Existing shortcut preferences and the WebRTC wire format use Mac virtual key codes.
     /// Preserve those codes where possible and keep iPad-only usages outside their range.
     private static let hidOnlyKeyCodeBase: UInt16 = 0x100

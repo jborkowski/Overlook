@@ -46,6 +46,9 @@ struct OverlookApp: App {
             CleanViewCommands()
             InputModeCommands()
         }
+        #elseif os(visionOS)
+        .defaultSize(width: 1280, height: 760)
+        .windowResizability(.contentMinSize)
         #endif
     }
 }

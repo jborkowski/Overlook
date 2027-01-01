@@ -1,7 +1,7 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import CoreTransferable
 import UIKit
 import UniformTypeIdentifiers
@@ -13,7 +13,7 @@ struct VirtualMediaPanel: View {
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
     @State private var dropping = false
-    #elseif os(iOS)
+    #elseif os(iOS) || os(visionOS)
     @State private var importingFiles = false
     @State private var exportingFile = false
     @State private var export: MediaStagedFile?
@@ -53,7 +53,7 @@ struct VirtualMediaPanel: View {
         .frame(width: 586, height: 516)
         .background(Color(nsColor: .windowBackgroundColor))
         .interactiveDismissDisabled(library.working)
-        #elseif os(iOS)
+        #elseif os(iOS) || os(visionOS)
         .presentationSizing(.form)
         .background(Color(uiColor: .systemBackground))
         .interactiveDismissDisabled(library.working || export != nil)
@@ -175,7 +175,7 @@ struct VirtualMediaPanel: View {
                     Image(systemName: "tray").font(.system(size: 28, weight: .light)).foregroundStyle(.tertiary)
                     Text("No files yet").font(.headline)
                     Group {
-                        #if os(iOS)
+                        #if os(iOS) || os(visionOS)
                         Text("Upload from Files or mount the drive to copy files back from the PC.")
                         #else
                         Text("Upload from your Mac or mount the drive to copy files back from the PC.")
@@ -202,7 +202,7 @@ struct VirtualMediaPanel: View {
     }
 
     private var fileListBackground: Color {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         Color(uiColor: .secondarySystemBackground)
         #else
         Color(nsColor: .controlBackgroundColor)
@@ -227,14 +227,14 @@ struct VirtualMediaPanel: View {
             )
             TextField("https://example.com/file.iso", text: $link)
                 .accessibilityLabel("File URL")
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 .focused($linkField, equals: .url)
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.next).onSubmit { linkField = .name }
                 #endif
             TextField(suggested.isEmpty ? "File name on the drive" : suggested, text: $remoteName)
                 .accessibilityLabel("File name on the drive")
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 .focused($linkField, equals: .name)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.done).onSubmit(importFile)
@@ -248,13 +248,13 @@ struct VirtualMediaPanel: View {
         }
         .controlSize(.large).textFieldStyle(.roundedBorder)
         .panelForm(width: 432)
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         .onAppear { linkField = .url }
         #endif
     }
 
     private var uploadArea: some View {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         Button { importingFiles = true } label: {
             Label("Upload from Files…", systemImage: "arrow.up.doc")
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -326,7 +326,7 @@ struct VirtualMediaPanel: View {
                 Image(systemName: "arrow.down.to.line").frame(width: 24, height: 26)
             }
             .buttonStyle(.borderless).disabled(!file.complete || !MediaFile.validName(file.name))
-            #if os(iOS)
+            #if os(iOS) || os(visionOS)
             .help("Save to Files")
             #else
             .help("Download to your Mac")
@@ -340,7 +340,7 @@ struct VirtualMediaPanel: View {
         }
         .disabled(!library.canManage)
         .padding(.horizontal, 12)
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         .frame(minHeight: 48)
         #else
         .frame(height: 48)
@@ -397,7 +397,7 @@ struct VirtualMediaPanel: View {
             }
         }
         .controlSize(.large).padding(.horizontal, 22)
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         .padding(.vertical, 12)
         #else
         .frame(height: 68)
@@ -426,7 +426,7 @@ struct VirtualMediaPanel: View {
         picker.message = "Choose a folder for “\(file.name)”."
         picker.begin { if $0 == .OK, let url = picker.url { library.download(file, to: url) } }
     }
-    #elseif os(iOS)
+    #elseif os(iOS) || os(visionOS)
     private func download(_ file: MediaFile) {
         guard export == nil else { return }
         library.prepareExport(file) { staged in
@@ -437,7 +437,7 @@ struct VirtualMediaPanel: View {
     #endif
 }
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 extension MediaStagedFile: @retroactive Transferable {
     public static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .data) { SentTransferredFile($0.url) }

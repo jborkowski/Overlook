@@ -7,14 +7,16 @@ import AVFoundation
 #endif
 #if canImport(WebRTC)
 @preconcurrency import WebRTC
+#elseif canImport(LiveKitWebRTC)
+@preconcurrency import LiveKitWebRTC
 #endif
 import OverlookDevice
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 public enum WebRTCAudioRouting {
     public static func setPreferredInput(_ input: AVAudioSessionPortDescription?) throws {
         let session = AVAudioSession.sharedInstance()
-        #if canImport(WebRTC)
+        #if canImport(WebRTC) || canImport(LiveKitWebRTC)
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }
@@ -31,7 +33,7 @@ public enum WebRTCAudioRouting {
 }
 #endif
 
-#if canImport(WebRTC)
+#if canImport(WebRTC) || canImport(LiveKitWebRTC)
 extension WebRTCManager {
 #if os(macOS)
     func startAudioDeviceChangeMonitoring() {
@@ -193,9 +195,11 @@ extension WebRTCManager {
     }
 
     func clearAudioPeer() {
-#if os(iOS)
-        if audioPeerConnection != nil {
-            RTCAudioSession.sharedInstance().isAudioEnabled = false
+#if os(iOS) || os(visionOS)
+        let rtcSession = RTCAudioSession.sharedInstance()
+        let shouldDeactivateAudio = audioPeerConnection != nil || rtcSession.isAudioEnabled || rtcSession.isActive
+        if shouldDeactivateAudio {
+            rtcSession.isAudioEnabled = false
         }
 #endif
         localAudioTrack?.isEnabled = false
@@ -203,19 +207,48 @@ extension WebRTCManager {
         localAudioTrack = nil
         audioPeerConnection?.close()
         audioPeerConnection = nil
+#if os(iOS) || os(visionOS)
+        if shouldDeactivateAudio {
+            // Release AVAudioSession after WebRTC stops the audio unit and outside the session lock.
+            setNativeAudioSessionActive(false)
+        }
+#endif
     }
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
+    private func setNativeAudioSessionActive(_ active: Bool) {
+        let rtcSession = RTCAudioSession.sharedInstance()
+        rtcSession.lockForConfiguration()
+        defer { rtcSession.unlockForConfiguration() }
+        do {
+            if active {
+                try AVAudioSession.sharedInstance().setActive(true)
+            } else {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        } catch {
+            print("Failed to \(active ? "activate" : "deactivate") AVAudioSession: \(error)")
+        }
+    }
+
     private func enableNativeAudio() {
-        // WebRTC owns activation, interruptions, and route changes for its native audio unit.
+        // WebRTC owns interruptions and route changes; keep activation explicit so DSP sleeps when audio is off.
         let configuration = RTCAudioSessionConfiguration()
+#if os(iOS)
         if micEnabled {
             configuration.categoryOptions.insert(.defaultToSpeaker)
         } else {
             configuration.mode = AVAudioSession.Mode.default.rawValue
             configuration.categoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
         }
+#else
+        if !micEnabled {
+            configuration.mode = AVAudioSession.Mode.default.rawValue
+            configuration.categoryOptions = [.allowBluetoothA2DP]
+        }
+#endif
         RTCAudioSessionConfiguration.setWebRTC(configuration)
+        setNativeAudioSessionActive(true)
         RTCAudioSession.sharedInstance().isAudioEnabled = true
     }
 #endif
@@ -237,7 +270,7 @@ extension WebRTCManager {
             guard peerConnection === video, janusSessionId == session, !isStreamPausedForBackground else { throw CancellationError() }
             if !granted {
                 audioSettings.update(for: device, microphone: false)
-#if os(iOS)
+#if os(iOS) || os(visionOS)
                 audioNotice = "Allow Overlook in Settings → Privacy & Security → Microphone to share your microphone."
 #else
                 audioNotice = "Allow Overlook in System Settings → Privacy & Security → Microphone to share your microphone."
@@ -263,7 +296,7 @@ extension WebRTCManager {
         }
         janusAudioHandleId = handle
         guard !isStreamPausedForBackground else { throw CancellationError() }
-#if os(iOS)
+#if os(iOS) || os(visionOS)
         enableNativeAudio()
 #endif
         try await sendJanusMessage([
@@ -274,7 +307,7 @@ extension WebRTCManager {
     }
 
     static func ensureMicrophoneAccess() async -> Bool {
-#if os(iOS)
+#if os(iOS) || os(visionOS)
         return await AVAudioApplication.requestRecordPermission()
 #elseif canImport(AVFoundation)
         switch AVCaptureDevice.authorizationStatus(for: .audio) {

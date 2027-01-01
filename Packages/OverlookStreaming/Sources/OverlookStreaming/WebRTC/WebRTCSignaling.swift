@@ -1,6 +1,10 @@
 import Foundation
+#if canImport(WebRTC) || canImport(LiveKitWebRTC)
 #if canImport(WebRTC)
 @preconcurrency import WebRTC
+#else
+@preconcurrency import LiveKitWebRTC
+#endif
 import OverlookDevice
 
 extension WebRTCManager {

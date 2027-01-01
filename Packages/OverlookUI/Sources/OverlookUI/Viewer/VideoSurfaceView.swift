@@ -16,7 +16,7 @@ struct VideoSurfaceView: View {
     @Environment(OCRManager.self) var ocrManager
 #if os(macOS)
     @Environment(PowerProfile.self) var powerProfile
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.scenePhase) private var scenePhase
 #endif
@@ -34,8 +34,11 @@ struct VideoSurfaceView: View {
 
     let onReconnect: () -> Void
     @Binding var showsKeyboard: Bool
-#if os(iOS)
-    @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.trackpad.rawValue
+#if os(visionOS)
+    @Binding var pendingVirtualModifiers: UIKeyModifierFlags
+#endif
+#if os(iOS) || os(visionOS)
+    @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.defaultMode.rawValue
     @State private var isVisible = false
 #endif
 
@@ -57,7 +60,7 @@ struct VideoSurfaceView: View {
     private var isConnecting: Bool { webRTCManager.isConnecting || isReconnecting }
 
     private var backgroundResumeMessage: LocalizedStringKey {
-#if os(iOS)
+#if os(iOS) || os(visionOS)
         "Video will resume automatically when you return to the viewer."
 #else
         "Video will resume automatically when this window is visible again."
@@ -71,7 +74,7 @@ struct VideoSurfaceView: View {
     }
 
     private var isOCRCaptureActive: Bool {
-#if os(iOS)
+#if os(iOS) || os(visionOS)
         isOCRModeEnabled && !isShowingOCRResult && isEnabled && scenePhase == .active &&
             webRTCManager.isConnected && !showsRecoveryOverlay
 #else
@@ -79,7 +82,7 @@ struct VideoSurfaceView: View {
 #endif
     }
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
     private var isPadInputEnabled: Bool {
         isVisible && isEnabled && scenePhase == .active && !isViewOnly && !isOCRModeEnabled && !isShowingOCRResult &&
             webRTCManager.isConnected && !webRTCManager.isStreamPausedForBackground && !showsRecoveryOverlay
@@ -92,7 +95,20 @@ struct VideoSurfaceView: View {
                 Color.black
 
                 if let videoView = webRTCManager.videoView {
-#if os(iOS)
+#if os(visionOS)
+                    PadInputView(
+                        videoView: videoView,
+                        videoSize: currentVideoSize(),
+                        inputManager: inputManager,
+                        isInputEnabled: isPadInputEnabled,
+                        isKeyboardCaptureEnabled: inputManager.isKeyboardCaptureEnabled,
+                        touchMode: PadTouchMode.resolved(padTouchModeRaw),
+                        showsKeyboard: $showsKeyboard,
+                        pendingModifiers: $pendingVirtualModifiers
+                    )
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .allowsHitTesting(isPadInputEnabled)
+#elseif os(iOS)
                     PadInputView(
                         videoView: videoView,
                         videoSize: currentVideoSize(),
@@ -276,7 +292,7 @@ struct VideoSurfaceView: View {
             setOCRMode(enabled)
         }
         .onAppear {
-#if os(iOS)
+#if os(iOS) || os(visionOS)
             isVisible = true
 #endif
             setOCRMode(isOCRCaptureActive)
@@ -289,7 +305,7 @@ struct VideoSurfaceView: View {
         .onDisappear {
 #if os(macOS)
             inputManager.releaseExclusiveControl()
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
             isVisible = false
 #endif
             setOCRMode(false)

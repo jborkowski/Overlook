@@ -6,6 +6,7 @@ let package = Package(
     platforms: [
         .macOS(.v15),
         .iOS(.v18),
+        .visionOS(.v2),
     ],
     products: [
         .library(
@@ -18,12 +19,13 @@ let package = Package(
         .package(path: "../OverlookDevice"),
         .package(path: "../OverlookInput"),
         .package(url: "https://github.com/stasel/WebRTC", from: "159.0.0"),
+        .package(url: "https://github.com/livekit/webrtc-xcframework", exact: "150.7871.10"),
     ],
     targets: [
         .target(
             name: "OverlookWebRTCBridge",
             dependencies: [
-                .product(name: "WebRTC", package: "WebRTC"),
+                .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS])),
             ],
             publicHeadersPath: "include"
         ),
@@ -32,8 +34,9 @@ let package = Package(
             dependencies: [
                 "OverlookFoundation",
                 "OverlookDevice",
-                "OverlookWebRTCBridge",
-                .product(name: "WebRTC", package: "WebRTC"),
+                .target(name: "OverlookWebRTCBridge", condition: .when(platforms: [.macOS])),
+                .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS, .iOS])),
+                .product(name: "LiveKitWebRTC", package: "webrtc-xcframework", condition: .when(platforms: [.visionOS])),
             ],
             resources: [
                 .copy("Video/VideoShaders.metal"),
@@ -43,7 +46,7 @@ let package = Package(
             name: "MetalVideoBenchmark",
             dependencies: [
                 "OverlookStreaming",
-                .product(name: "WebRTC", package: "WebRTC"),
+                .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS])),
             ]
         ),
         .testTarget(

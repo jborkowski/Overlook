@@ -27,6 +27,8 @@
 	<string>Overlook needs local network access to discover and connect to KVM devices on your network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
+		<key>UIApplicationPreferredDefaultSceneSessionRole</key>
+		<string>UIWindowSceneSessionRoleApplication</string>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>

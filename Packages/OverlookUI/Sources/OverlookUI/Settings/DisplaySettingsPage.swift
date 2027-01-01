@@ -134,7 +134,9 @@ extension WebUISettingsPanel {
             }
             .pickerStyle(.segmented)
         } header: {
-            #if os(iOS)
+            #if os(visionOS)
+            Text("Overlook on this Apple Vision Pro")
+            #elseif os(iOS)
             Text("Overlook on this iPad")
             #elseif os(macOS)
             Text("Overlook on this Mac")

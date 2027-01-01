@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 import OverlookFoundation
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 import Synchronization
 #endif
 
@@ -125,7 +125,7 @@ public enum MediaAction: Equatable, Sendable {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 /// Keeps an on-disk transfer alive without loading a disk image into memory.
 public final class MediaStagedFile: Sendable {
     public let url: URL
@@ -407,7 +407,7 @@ public final class MediaLibrary: Identifiable {
                 guard url.isFileURL, MediaFile.validName(url.lastPathComponent) else { throw MediaIssue.unsupportedFile }
                 let name = url.lastPathComponent
                 let title = urls.count > 1 ? "Uploading \(index + 1) of \(urls.count) · \(name)" : "Uploading \(name)"
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 self.activity = "Preparing \(name)…"
                 self.transferID = nil
                 self.fraction = nil
@@ -446,7 +446,7 @@ public final class MediaLibrary: Identifiable {
         try check()
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     public func prepareExport(_ file: MediaFile, onReady: @escaping (MediaStagedFile) -> Void) {
         guard canManage, let before = snapshot, file.complete, MediaFile.validName(file.name),
               before.files.contains(file) else { return }

@@ -1,7 +1,7 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 import OverlookFoundation
@@ -125,7 +125,7 @@ struct WebUISettingsPanel: View {
     @State var showingErrorHistory: Bool = false
 
     @State var search = ""
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     @State var compactColumn: NavigationSplitViewColumn = .detail
     #endif
     @State var profileEditor: DisplayProfileEditor?
@@ -284,7 +284,7 @@ struct WebUISettingsPanel: View {
     }
 
     @ViewBuilder private var settingsLayout: some View {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         NavigationSplitView(preferredCompactColumn: $compactColumn) {
             List {
                 ForEach(matchingPages) { item in
@@ -357,7 +357,7 @@ struct WebUISettingsPanel: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     private var loadingStatus: some View {
         HStack {
             ProgressView().controlSize(.small)
@@ -401,7 +401,7 @@ struct WebUISettingsPanel: View {
             Spacer()
             Button("Done") { isPresented = false }
                 .buttonStyle(.borderedProminent)
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 .keyboardShortcut(recordingShortcut == nil ? .cancelAction : nil)
                 #else
                 .keyboardShortcut(.cancelAction)

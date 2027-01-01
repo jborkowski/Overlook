@@ -6,7 +6,7 @@ import OverlookFoundation
 import QuartzCore
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 
@@ -64,7 +64,7 @@ public final class InputManager {
     @ObservationIgnored var pendingCommandKeyCode: UInt16?
     @ObservationIgnored var activeCommandKeyCode: UInt16?
     @ObservationIgnored var commandKeySentToRemote = false
-    #elseif os(iOS)
+    #elseif os(iOS) || os(visionOS)
     public var usesExclusiveKeyboard: Bool { false }
     public var hasExclusiveControl: Bool { false }
     @ObservationIgnored var hardwareKeys: Set<UInt16> = []
@@ -176,7 +176,7 @@ public final class InputManager {
             NSApplication.willTerminateNotification,
             NSMenu.didBeginTrackingNotification,
         ]
-        #elseif os(iOS)
+        #elseif os(iOS) || os(visionOS)
         let releaseNotifications: [Notification.Name] = [
             UIScene.willDeactivateNotification,
             UIApplication.willResignActiveNotification,
@@ -363,7 +363,7 @@ public final class InputManager {
         pendingCommandKeyCode = activeCommandKeyCode ?? pendingCommandKeyCode
         activeCommandKeyCode = nil
         commandKeySentToRemote = false
-        #elseif os(iOS)
+        #elseif os(iOS) || os(visionOS)
         hardwareKeys.removeAll()
         hardwareModifierFlags = []
         #endif
@@ -460,7 +460,7 @@ public final class InputManager {
     }
 
     private func reconnectGLKVMWebSocketIfNeeded() async {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         guard UIApplication.shared.applicationState != .background else { return }
         #endif
         if transportMode != .glkvmWebSocket {
@@ -477,7 +477,7 @@ public final class InputManager {
             isGLKVMWebSocketLost = false
             watchGLKVMWebSocket(ws)
             await ws.connect()
-            #if os(iOS)
+            #if os(iOS) || os(visionOS)
             if glkvmWebSocketClient === ws, UIApplication.shared.applicationState == .background {
                 disconnectGLKVMWebSocket()
             }

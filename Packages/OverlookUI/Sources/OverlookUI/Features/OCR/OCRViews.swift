@@ -1,7 +1,7 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 import OverlookInput
@@ -70,12 +70,17 @@ struct OCRResultView: View {
             .cornerRadius(8)
 
             PanelFooter { actions }
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
             VStack(alignment: .leading, spacing: 4) {
                 Label("Recognized Text", systemImage: "text.viewfinder")
                     .font(.title2.bold())
+                #if os(visionOS)
+                Text("Select a passage or copy all the text to this Apple Vision Pro.")
+                    .foregroundStyle(.secondary)
+                #else
                 Text("Select a passage or copy all the text to this iPad.")
                     .foregroundStyle(.secondary)
+                #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -93,7 +98,7 @@ struct OCRResultView: View {
         .padding(24)
 #if os(macOS)
         .frame(width: 520)
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
         .frame(maxWidth: 520)
 #endif
     }
@@ -105,7 +110,7 @@ struct OCRResultView: View {
 #if os(macOS)
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(selectedText, forType: .string)
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
             UIPasteboard.general.string = selectedText
 #endif
             dismiss()
@@ -114,7 +119,7 @@ struct OCRResultView: View {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 private struct SelectableOCRText: UIViewRepresentable {
     let text: String
 

@@ -5,12 +5,14 @@ import CoreVideo
 #if os(macOS)
 import AppKit
 import CoreAudio
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 import QuartzCore
 #if canImport(WebRTC)
 @preconcurrency import WebRTC
+#elseif canImport(LiveKitWebRTC)
+@preconcurrency import LiveKitWebRTC
 #endif
 #if canImport(AVFoundation)
 import AVFoundation
@@ -24,7 +26,7 @@ import OverlookDevice
 import OverlookWebRTCBridge
 #endif
 
-#if canImport(WebRTC)
+#if canImport(WebRTC) || canImport(LiveKitWebRTC)
 @Observable
 @MainActor
 public final class WebRTCManager: NSObject, InputTransport {
@@ -153,13 +155,13 @@ public final class WebRTCManager: NSObject, InputTransport {
         signalingSession = nil
 #if os(macOS)
         stopAudioDeviceChangeMonitoring()
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
         clearAudioPeer()
 #endif
     }
 
     private func setupWebRTC() {
-#if os(iOS)
+#if os(iOS) || os(visionOS)
         if factory == nil {
             // Keep the native audio unit off until playback or a permitted mic is requested.
             RTCAudioSession.sharedInstance().useManualAudio = true

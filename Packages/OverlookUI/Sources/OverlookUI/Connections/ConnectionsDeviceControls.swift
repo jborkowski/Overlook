@@ -71,7 +71,7 @@ struct ConnectionsDeviceControls: View {
                             Label("Login password saved", systemImage: "person.badge.key").fixedSize()
                         }
                     }
-                    #if os(iOS)
+                    #if os(iOS) || os(visionOS)
                     .labelStyle(.iconOnly)
                     #endif
                     .font(.callout).foregroundStyle(.secondary)

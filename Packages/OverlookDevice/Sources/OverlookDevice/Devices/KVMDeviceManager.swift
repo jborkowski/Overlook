@@ -102,7 +102,7 @@ public final class KVMDeviceManager {
 
     public convenience init() {
         let defaults = UserDefaults.standard
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         let credentials = DeviceCredentialStore(installationDefaults: defaults)
         #else
         let credentials = DeviceCredentialStore()

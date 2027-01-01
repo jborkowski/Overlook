@@ -46,7 +46,7 @@ extension WebUISettingsPanel {
                 LabeledContent("Address", value: device.connectionString).textSelection(.enabled)
                 if let fingerprint = DeviceCertificatePins.pin(host: device.host, port: device.port)
                     ?? kvmDeviceManager.glkvmClient?.serverCertificateFingerprint {
-                    #if os(iOS)
+                    #if os(iOS) || os(visionOS)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("TLS Fingerprint")
                         Text(fingerprint).font(.footnote.monospaced()).foregroundStyle(.secondary)

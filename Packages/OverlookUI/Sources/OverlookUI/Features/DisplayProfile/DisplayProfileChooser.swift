@@ -1,5 +1,5 @@
 import SwiftUI
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 import UIKit
 #endif
 import OverlookFoundation
@@ -7,7 +7,7 @@ import OverlookFoundation
 struct DisplayProfileChooser: View {
     @Bindable var editor: DisplayProfileEditor
     @Environment(\.dismiss) private var dismiss
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     @FocusState private var searching: Bool
     #endif
 
@@ -52,7 +52,7 @@ struct DisplayProfileChooser: View {
             }
         }
         .padding(22)
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         .presentationSizing(.form)
         #else
         .frame(width: 554, height: 478)
@@ -66,7 +66,7 @@ struct DisplayProfileChooser: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search resolution, refresh rate, or display", text: $editor.query)
                     .textFieldStyle(.plain).accessibilityLabel("Search display profiles")
-                    #if os(iOS)
+                    #if os(iOS) || os(visionOS)
                     .focused($searching).submitLabel(.search).onSubmit { searching = false }
                     #endif
                 if !editor.query.isEmpty {
@@ -75,7 +75,7 @@ struct DisplayProfileChooser: View {
                 }
             }
             .padding(.horizontal, 10)
-            #if os(iOS)
+            #if os(iOS) || os(visionOS)
             .frame(minHeight: 44)
             #else
             .frame(height: 30)
@@ -84,21 +84,14 @@ struct DisplayProfileChooser: View {
 
             let profiles = editor.visibleProfiles
             Group {
-                #if os(iOS)
+                #if os(visionOS)
                 List(profiles, selection: $editor.selection) { profile in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(profile.resolution).monospacedDigit()
-                            Text("\(profile.refresh) · \(profile.manufacturer)")
-                                .monospacedDigit().font(.callout).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if profile.id == editor.activeID {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                                .accessibilityLabel("In use")
-                        }
-                    }
-                    .tag(profile.id)
+                    presetRow(profile)
+                }
+                .listStyle(.plain)
+                #elseif os(iOS)
+                List(profiles, selection: $editor.selection) { profile in
+                    presetRow(profile)
                 }
                 .listStyle(.plain)
                 .scrollDismissesKeyboard(.interactively)
@@ -128,8 +121,26 @@ struct DisplayProfileChooser: View {
         }
     }
 
+    #if os(iOS) || os(visionOS)
+    private func presetRow(_ profile: DisplayProfile) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(profile.resolution).monospacedDigit()
+                Text("\(profile.refresh) · \(profile.manufacturer)")
+                    .monospacedDigit().font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if profile.id == editor.activeID {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    .accessibilityLabel("In use")
+            }
+        }
+        .tag(profile.id)
+    }
+    #endif
+
     private var editorBackground: Color {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         Color(uiColor: .secondarySystemBackground)
         #else
         Color(nsColor: .textBackgroundColor)

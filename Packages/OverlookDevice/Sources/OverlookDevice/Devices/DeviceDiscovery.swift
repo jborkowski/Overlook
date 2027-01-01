@@ -207,7 +207,7 @@ extension KVMDeviceManager {
 
                 let flags = Int32(p.pointee.ifa_flags)
                 if (flags & IFF_LOOPBACK) != 0 { continue }
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 guard String(cString: p.pointee.ifa_name).hasPrefix("en") else { continue }
                 #endif
 

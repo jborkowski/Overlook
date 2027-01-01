@@ -2,7 +2,7 @@
 
 [![Xcode - Build](https://github.com/rcawston/Overlook/actions/workflows/objective-c-xcode.yml/badge.svg)](https://github.com/rcawston/Overlook/actions/workflows/objective-c-xcode.yml)
 
-Overlook is a native Mac and iPad remote console for GL.iNet Comet and GLKVM devices. It streams video over WebRTC and sends keyboard and mouse input through the KVM. You can use it over a local network or VPN, even at a login screen or in the BIOS.
+Overlook is a native Mac, iPad, and Apple Vision Pro remote console for GL.iNet Comet and GLKVM devices. It streams video over WebRTC and sends keyboard and mouse input through the KVM. You can use it over a local network or VPN, even at a login screen or in the BIOS.
 
 On Mac, **click the live video to give the remote computer your keyboard and mouse.** Press **Control + Shift + Escape** (the default) to return to your Mac.
 
@@ -17,6 +17,12 @@ On Mac, **click the live video to give the remote computer your keyboard and mou
 Use **Keyboard** for the onscreen keyboard, modifiers, function keys and Ctrl-Alt-Delete. Hardware keyboards send keys while the viewer has control. iPadOS keeps system shortcuts such as **⌘Tab**; use the onscreen modifiers to send those combinations to the remote instead. **View Only** stops remote input.
 
 Use **Virtual Media** to import and export through Files. Choose audio output with the system route picker. When you put Overlook in the background it releases input and closes the stream. Returning reconnects to the same KVM.
+
+## Connect from Apple Vision Pro
+
+1. Open `Overlook.xcodeproj` in Xcode, select the **Overlook** scheme and an Apple Vision Pro running **visionOS 26 or later**, verify signing under **Signing & Capabilities**, and run the app. From the command line you can also run `just vision`.
+2. Allow Local Network access. In **Settings → Connections**, scan or use **Add Device** to enter an address, then select **Connect**. Overlook opens in a resizable window sized for a remote desktop (1280 × 760 by default).
+3. Use a paired hardware keyboard and trackpad or mouse for full pointer and key control, or pinch/drag directly in the viewer and use **Keyboard** for the onscreen keyboard, modifiers, function keys, and Ctrl-Alt-Delete. Switch between **Trackpad** and **Direct Touch** from the toolbar menu or **Settings → Mouse**. **View Only** stops remote input while keeping OCR text selection available.
 
 ## How exclusive keyboard capture works on Mac
 
@@ -103,14 +109,14 @@ Packages/
 ├── OverlookDevice/      GLKVM HTTP client, device store, virtual media, App Intents
 ├── OverlookInput/       Exclusive keyboard capture, HID mapping, paste runner
 ├── OverlookStreaming/   WebRTC session, Metal renderer, CoreAudio bridge (pins WebRTC)
-└── OverlookUI/          Shared Mac/iPad views, settings, viewer chrome
+└── OverlookUI/          Shared Mac/iPad/visionOS views, settings, viewer chrome
 ```
 
 ## Guides and development
 
 - Connection setup, keyboard layouts, file sharing, device trust, and troubleshooting. [User guide](docs/guide.md)
 - Build verification and the 19 Swift test suites (`just test`). [Development checks](docs/testing.md)
-- The Mac and iPad Debug and Release build jobs. [Xcode workflow](.github/workflows/objective-c-xcode.yml)
+- The Mac, iPad, and Apple Vision Pro Debug and Release build jobs. [Xcode workflow](.github/workflows/objective-c-xcode.yml)
 
 ## License
 

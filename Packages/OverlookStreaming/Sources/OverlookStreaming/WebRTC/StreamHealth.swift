@@ -3,8 +3,12 @@ import Foundation
 import CoreVideo
 #endif
 import QuartzCore
+#if canImport(WebRTC) || canImport(LiveKitWebRTC)
 #if canImport(WebRTC)
 @preconcurrency import WebRTC
+#else
+@preconcurrency import LiveKitWebRTC
+#endif
 
 struct SendableBox<T>: @unchecked Sendable {
     let value: T

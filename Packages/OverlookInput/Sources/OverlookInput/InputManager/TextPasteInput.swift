@@ -3,7 +3,7 @@ import OverlookDevice
 import OverlookFoundation
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 
@@ -32,7 +32,7 @@ extension InputManager {
         })
     }
 
-    #elseif os(iOS)
+    #elseif os(iOS) || os(visionOS)
     public func typeClipboard(to client: GLKVMClient) {
         guard glkvmClient === client, canTypeMacClipboard else { return }
         releaseHeldInput()
@@ -270,7 +270,7 @@ extension InputManager {
         pasteTask = nil
         typingSource = nil
         pasteProgress = nil
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         softwareInputQueue.removeAll()
         #endif
     }

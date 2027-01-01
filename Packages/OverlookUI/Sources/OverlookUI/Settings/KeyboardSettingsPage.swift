@@ -1,7 +1,7 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 import OverlookFoundation
@@ -27,13 +27,17 @@ extension WebUISettingsPanel {
                 }
             }
         } header: {
-            #if os(iOS)
+            #if os(visionOS)
+            Text("Control from this Apple Vision Pro")
+            #elseif os(iOS)
             Text("Control from this iPad")
             #elseif os(macOS)
             Text("Control from this Mac")
             #endif
         } footer: {
-            #if os(iOS)
+            #if os(visionOS)
+            sectionFooter("visionOS reserves some keyboard shortcuts. Choose which commands to send in Shortcuts and match the local keyboard layout to your physical keyboard.")
+            #elseif os(iOS)
             sectionFooter("iPadOS reserves some keyboard shortcuts. Choose which commands to send in Shortcuts and match the local keyboard layout to your physical keyboard.")
             #elseif os(macOS)
             sectionFooter(
@@ -114,7 +118,7 @@ extension WebUISettingsPanel {
         } else {
             standardShortcuts
         }
-        #elseif os(iOS)
+        #elseif os(iOS) || os(visionOS)
         standardShortcuts
         #endif
         if let shortcuts = config?.shortcuts, !shortcuts.isEmpty {
@@ -154,7 +158,7 @@ extension WebUISettingsPanel {
         } footer: {
             sectionFooter("By default, Overlook follows macOS. Changing Natural scrolling here affects only input sent from this Mac, not the KVM’s scrolling settings.")
         }
-        #elseif os(iOS)
+        #elseif os(iOS) || os(visionOS)
         PadTouchModeSettingsSection()
         #endif
         remoteControls { deviceMouseSettings }
@@ -242,7 +246,7 @@ extension WebUISettingsPanel {
 
 struct RemoteKeyboardShortcutRow: View {
     @Environment(InputManager.self) var inputManager
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     @Environment(\.scenePhase) private var scenePhase
     #endif
 
@@ -282,7 +286,7 @@ struct RemoteKeyboardShortcutRow: View {
                         startRecording()
                     }
                 }
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 .buttonStyle(.borderless)
                 #endif
                 .frame(minWidth: 110)
@@ -291,7 +295,7 @@ struct RemoteKeyboardShortcutRow: View {
                 #endif
                 .accessibilityLabel("\(action.title) shortcut")
                 .accessibilityValue(isRecording ? "Recording" : shortcutLabel)
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 .accessibilityHint("Use a hardware keyboard to record a shortcut")
                 #endif
 
@@ -332,7 +336,7 @@ struct RemoteKeyboardShortcutRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         .background(alignment: .topLeading) {
             ShortcutKeyRecorder(isRecording: isRecording, onKey: handleRecording)
                 .frame(width: 0, height: 0)
@@ -358,7 +362,7 @@ struct RemoteKeyboardShortcutRow: View {
     }
 
     private func startRecording() {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         guard isActive, isAvailable, !isRecording, recordingAction == nil else { return }
         #elseif os(macOS)
         guard keyMonitor == nil else { return }
@@ -389,7 +393,7 @@ struct RemoteKeyboardShortcutRow: View {
         if recordingAction == action { recordingAction = nil }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     private func handleRecording(_ key: UIKey) {
         guard isRecording else { return }
         switch key.keyCode {
@@ -438,9 +442,9 @@ struct RemoteKeyboardShortcutRow: View {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 private struct PadTouchModeSettingsSection: View {
-    @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.trackpad.rawValue
+    @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.defaultMode.rawValue
 
     var body: some View {
         Section {
@@ -453,11 +457,21 @@ private struct PadTouchModeSettingsSection: View {
                 }
             }
         } header: {
+            #if os(visionOS)
+            Text("From This Apple Vision Pro")
+            #else
             Text("From This iPad")
+            #endif
         } footer: {
+            #if os(visionOS)
+            Text("Direct Touch clicks where you look or tap. Trackpad moves the remote pointer relative to your drag with smooth acceleration.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            #else
             Text("Trackpad moves the remote pointer relative to your finger with smooth acceleration. Direct Touch jumps the pointer under your finger.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            #endif
         }
     }
 }

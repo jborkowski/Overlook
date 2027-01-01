@@ -111,7 +111,7 @@ private final class MediaFixture: URLProtocol {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 private final class MediaBlockingFilePresenter: NSObject, NSFilePresenter {
     let presentedItemURL: URL?
     let presentedItemOperationQueue = OperationQueue()
@@ -247,7 +247,7 @@ struct VirtualMediaTests {
         try await wait()
         #expect(library.snapshot!.files.contains(where: { $0.name == "Link.txt" && $0.size == 4 }))
         let previousCount = writes().count
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         try await Self.checkFilesStaging(in: root, library: library)
         #expect(writes().count == previousCount)
         library.refresh()
@@ -265,7 +265,7 @@ struct VirtualMediaTests {
         #expect(writes().count == previousCount)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     @MainActor private static func checkFilesStaging(in root: URL, library: MediaLibrary) async throws {
         let source = root.appendingPathComponent("staging.img")
         let payload = Data(repeating: 0xa5, count: 2_097_157)

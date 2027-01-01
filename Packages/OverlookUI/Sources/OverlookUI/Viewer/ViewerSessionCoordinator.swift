@@ -2,7 +2,7 @@ import Foundation
 import Observation
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 import OverlookFoundation
@@ -38,7 +38,7 @@ final class ViewerSessionCoordinator {
 
     var isVideoRenderingPaused = false
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     var isSuspended = false
     #else
     var isSystemSleeping = false
@@ -61,7 +61,7 @@ final class ViewerSessionCoordinator {
         onHideOverlaysForMobile: () -> Void = {}
     ) {
         guard let attempt = context.kvmDeviceManager.beginConnectionAttempt() else { return }
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         showingConnections = false
         onHideOverlaysForMobile()
         #endif
@@ -78,7 +78,7 @@ final class ViewerSessionCoordinator {
 
                 do {
                     try await context.kvmDeviceManager.finishConnection(to: connectedDevice, attempt: attempt, prepareInput: { client in
-                        #if os(iOS)
+                        #if os(iOS) || os(visionOS)
                         guard !self.isSuspended else { return }
                         #endif
                         context.inputManager.setGLKVMClient(client)

@@ -23,8 +23,16 @@ public enum PadTouchMode: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    public static func resolved(_ rawValue: String) -> Self {
-        Self(rawValue: rawValue) ?? .trackpad
+    public static var defaultMode: PadTouchMode {
+        #if os(visionOS)
+        .direct
+        #else
+        .trackpad
+        #endif
+    }
+
+    public static func resolved(_ rawValue: String?) -> Self {
+        rawValue.flatMap(Self.init(rawValue:)) ?? .defaultMode
     }
 }
 
@@ -39,7 +47,7 @@ public struct PadTouchPointerModel: Sendable {
     private var lastTapTime: TimeInterval?
 
     public init(
-        mode: PadTouchMode = .trackpad,
+        mode: PadTouchMode = .defaultMode,
         doubleTapWindow: TimeInterval = 0.30,
         doubleTapSlop: CGFloat = 28
     ) {

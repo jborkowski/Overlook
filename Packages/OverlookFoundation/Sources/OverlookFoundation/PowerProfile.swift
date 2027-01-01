@@ -1,7 +1,7 @@
 import Foundation
 #if os(macOS)
 import IOKit.ps
-#else
+#elseif os(iOS)
 import UIKit
 #endif
 import Observation
@@ -82,9 +82,11 @@ public final class PowerProfile {
             return false
         }
         return sourceType == kIOPMBatteryPowerKey
-        #else
+        #elseif os(iOS)
         let state = UIDevice.current.batteryState
         return state == .unplugged || state == .unknown
+        #elseif os(visionOS)
+        return false
         #endif
     }
 
@@ -100,9 +102,11 @@ public final class PowerProfile {
             ProcessInfo.processInfo.endActivity(token)
             streamActivityToken = nil
         }
-        #else
+        #elseif os(iOS)
         UIDevice.current.isBatteryMonitoringEnabled = active
         refreshBatteryState()
+        #elseif os(visionOS)
+        refreshSystemState()
         #endif
     }
 
@@ -179,7 +183,7 @@ public final class PowerProfile {
 
     public func setStateForTesting(
         lowPower: Bool,
-        thermalState: ProcessInfo.ThermalState,
+        thermalState: ProcessInfo.ThermalState = .nominal,
         onBattery: Bool
     ) {
         isLowPowerModeEnabled = lowPower
@@ -218,7 +222,7 @@ public final class PowerProfile {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             powerSourceRunLoopSource = source
         }
-        #else
+        #elseif os(iOS)
         let token = NotificationCenter.default.addObserver(
             forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in

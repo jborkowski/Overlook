@@ -4,7 +4,7 @@ import AppKit
 import Carbon
 
 public typealias KeyboardModifierFlags = NSEvent.ModifierFlags
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 
 public typealias KeyboardModifierFlags = UIKeyModifierFlags
@@ -31,6 +31,9 @@ public enum RemoteKeyboardAction: String, CaseIterable, Identifiable, Sendable {
         #if os(macOS)
         case .paste: return "Type Mac Clipboard on Remote"
         case .copyScreenText: return "Copy Screen Text to Mac…"
+        #elseif os(visionOS)
+        case .paste: return "Type Vision Pro Clipboard on Remote"
+        case .copyScreenText: return "Copy Screen Text to Vision Pro…"
         #elseif os(iOS)
         case .paste: return "Type iPad Clipboard on Remote"
         case .copyScreenText: return "Copy Screen Text to iPad…"
@@ -47,7 +50,7 @@ public enum RemoteKeyboardAction: String, CaseIterable, Identifiable, Sendable {
         case .paste:
             #if os(macOS)
             return RemoteKeyboardShortcut(keyCode: UInt16(kVK_ANSI_V), modifiers: [.command, .shift])
-            #elseif os(iOS)
+            #elseif os(iOS) || os(visionOS)
             return KeyboardHID.keyCode(for: .keyboardV).map {
                 RemoteKeyboardShortcut(keyCode: $0, modifiers: [.command, .shift])
             }
@@ -83,7 +86,7 @@ public struct RemoteKeyboardShortcut: Codable, Hashable, Sendable {
     public var modifiers: KeyboardModifierFlags {
         #if os(macOS)
         KeyboardModifierFlags(rawValue: modifierFlags).intersection(Self.relevantModifiers)
-        #elseif os(iOS)
+        #elseif os(iOS) || os(visionOS)
         KeyboardModifierFlags(rawValue: Int(bitPattern: modifierFlags)).intersection(Self.relevantModifiers)
         #endif
     }
@@ -110,7 +113,7 @@ public struct RemoteKeyboardShortcut: Codable, Hashable, Sendable {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     @MainActor
     public init?(key: UIKey) {
         guard let code = KeyboardHID.keyCode(for: key.keyCode), !Self.isModifierKey(code) else { return nil }
@@ -164,7 +167,7 @@ public struct RemoteKeyboardShortcut: Codable, Hashable, Sendable {
         if let character = layoutCharacter(for: keyCode), !character.isEmpty {
             return character.uppercased()
         }
-        #elseif os(iOS)
+        #elseif os(iOS) || os(visionOS)
         if let name = KeyboardHID.hidName(forKeyCode: keyCode) {
             switch name {
             case "Backspace": return "⌫"
@@ -298,7 +301,7 @@ public struct RemoteKeyboardShortcuts: Equatable, Sendable {
             }
             if RemoteKeyboardShortcut.keyName(for: shortcut.keyCode) == "R" { return "for scanning devices" }
         }
-        #elseif os(iOS)
+        #elseif os(iOS) || os(visionOS)
         if key == "Escape" { return "for Escape" }
         #endif
         return nil

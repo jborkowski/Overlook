@@ -7,7 +7,11 @@ import CoreMedia
 import CoreVideo
 @preconcurrency import MetalKit
 import Synchronization
+#if os(visionOS)
+@preconcurrency import LiveKitWebRTC
+#else
 @preconcurrency import WebRTC
+#endif
 
 public struct VideoQuadUniforms {
     public var scale: SIMD2<Float>

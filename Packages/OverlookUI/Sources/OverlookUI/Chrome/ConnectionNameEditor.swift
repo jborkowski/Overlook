@@ -51,7 +51,7 @@ struct ConnectionNameEditor: View {
                 TextField(device.name, text: $draft)
                     .textFieldStyle(.roundedBorder).controlSize(.large)
                     .focused($focused).accessibilityLabel("Connection name")
-                    #if os(iOS)
+                    #if os(iOS) || os(visionOS)
                     .submitLabel(.done).onSubmit(save)
                     #endif
                 Text("Leave blank to use the automatic name.")

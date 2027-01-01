@@ -161,4 +161,46 @@ struct PowerProfileTests {
         profile.setActiveStream(false)
         #expect(!profile.isStreamActivityActive)
     }
+
+    @Test @MainActor
+    func thermalPressurePolicy() {
+        let suiteName = "overlook.power.tests.thermal.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let profile = PowerProfile(defaults: defaults, observeSystem: false)
+
+        // Default thermalState parameter treats .nominal as unconstrained.
+        profile.setStateForTesting(lowPower: false, onBattery: false)
+        #expect(profile.thermalState == .nominal)
+        #expect(!profile.isConstrained)
+        #expect(!profile.reduceVisualEffects)
+        #expect(profile.statsPollInterval == 2.0)
+        #expect(!profile.prefersLowPowerMouseRate)
+        #expect(!profile.shouldThrottleKVM)
+
+        // .fair remains unconstrained.
+        profile.setStateForTesting(lowPower: false, thermalState: .fair, onBattery: false)
+        #expect(profile.thermalState == .fair)
+        #expect(!profile.isConstrained)
+        #expect(!profile.reduceVisualEffects)
+        #expect(profile.statsPollInterval == 2.0)
+        #expect(!profile.prefersLowPowerMouseRate)
+        #expect(!profile.shouldThrottleKVM)
+
+        // .serious and .critical elevate pressure without Low Power Mode or battery.
+        for state in [ProcessInfo.ThermalState.serious, .critical] {
+            profile.throttleKVMOnLowPower = false
+            profile.setStateForTesting(lowPower: false, thermalState: state, onBattery: false)
+            #expect(profile.thermalState == state)
+            #expect(profile.isConstrained)
+            #expect(profile.reduceVisualEffects)
+            #expect(profile.statsPollInterval == 5.0)
+            #expect(profile.prefersLowPowerMouseRate)
+            #expect(!profile.shouldThrottleKVM)
+
+            profile.throttleKVMOnLowPower = true
+            #expect(profile.shouldThrottleKVM)
+        }
+    }
 }

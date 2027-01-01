@@ -158,10 +158,11 @@ public struct KVMDeviceEntityQuery: EntityStringQuery {
 public struct OpenKVMDeviceIntent: OpenIntent {
     public static let title: LocalizedStringResource = "Connect to Machine"
     public static let description = IntentDescription("Opens Overlook and connects to a saved KVM machine.")
-    @available(macOS 26, iOS 26, *)
+    @available(macOS 26, iOS 26, visionOS 26, *)
     public static var supportedModes: IntentModes { .foreground }
     @available(macOS, introduced: 15, obsoleted: 26)
     @available(iOS, introduced: 18, obsoleted: 26)
+    @available(visionOS, introduced: 2, obsoleted: 26)
     public static var openAppWhenRun: Bool { true }
 
     @Parameter(title: "Machine")
@@ -192,7 +193,7 @@ public struct OpenKVMDeviceIntent: OpenIntent {
 public struct DisconnectKVMDeviceIntent: AppIntent {
     public static let title: LocalizedStringResource = "Disconnect from Machine"
     public static let description = IntentDescription("Disconnects Overlook from a saved KVM machine if it is currently connected.")
-    @available(macOS 26, iOS 26, *)
+    @available(macOS 26, iOS 26, visionOS 26, *)
     public static var supportedModes: IntentModes { .background }
 
     @Parameter(title: "Machine")

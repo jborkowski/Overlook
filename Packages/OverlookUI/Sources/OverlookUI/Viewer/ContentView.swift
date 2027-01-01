@@ -2,7 +2,7 @@ import SwiftUI
 import Foundation
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 import OverlookFoundation
@@ -36,7 +36,12 @@ public struct ContentView: View {
 
     @State private var toolbarLayout: ContentControlBar.Layout = .minimal
     @State private var showsKeyboard = false
-    #if os(iOS)
+    #if os(visionOS)
+    @State private var pendingVirtualModifiers: UIKeyModifierFlags = []
+    @State private var backgroundPauseTask: Task<Void, Never>?
+    private static let visionOSBackgroundPauseDelay: Duration = .seconds(5)
+    #endif
+    #if os(iOS) || os(visionOS)
     @Environment(\.scenePhase) private var scenePhase
     #else
     @State private var pausedCaptureKeyboardWasEnabled: Bool?
@@ -103,7 +108,52 @@ public struct ContentView: View {
     }
 
     private var sessionContent: some View {
-        #if os(iOS)
+        #if os(visionOS)
+        viewer
+            .ornament(
+                visibility: isCleanView ? .visible : .hidden,
+                attachmentAnchor: .scene(.topTrailing)
+            ) {
+                Button("Show Controls", systemImage: "ellipsis.circle.fill") { isCleanView = false }
+                    .labelStyle(.iconOnly)
+                    .font(.title2)
+                    .frame(width: 48, height: 48)
+                    .buttonStyle(.borderless)
+                    .glassBackgroundEffect(in: Circle())
+                    .accessibilityLabel("Show Controls")
+            }
+            .ornament(
+                visibility: !isCleanView || showsKeyboard ? .visible : .hidden,
+                attachmentAnchor: .scene(.bottom)
+            ) {
+                VStack(spacing: 10) {
+                    if showsKeyboard {
+                        SpatialVirtualKeyBar(
+                            pendingModifiers: $pendingVirtualModifiers,
+                            onSendKey: { key, modifiers in
+                                inputManager.sendSpecialKey(key, modifiers: modifiers)
+                            },
+                            onHide: {
+                                pendingVirtualModifiers = []
+                                showsKeyboard = false
+                            }
+                        )
+                        .glassBackgroundEffect(in: Capsule())
+                    }
+                    if !isCleanView {
+                        viewerToolbar
+                            .glassBackgroundEffect(in: Capsule())
+                    }
+                }
+            }
+            .onChange(of: showsKeyboard) { _, showing in
+                if !showing { pendingVirtualModifiers = [] }
+            }
+            .onGeometryChange(for: ContentControlBar.Layout.self) { geometry in
+                ContentControlBar.Layout(width: geometry.size.width)
+            } action: { toolbarLayout = $0 }
+            .preferredColorScheme(preferredColorScheme)
+        #elseif os(iOS)
         VStack(spacing: 0) {
             if !isCleanView {
                 viewerToolbar
@@ -148,8 +198,26 @@ public struct ContentView: View {
         #endif
     }
 
+    private var showsDisconnectedPlaceholder: Bool {
+        !session.isConnected && !webRTCManager.isConnecting && webRTCManager.connectFailureMessage == nil
+    }
+
     private var viewer: some View {
         ZStack(alignment: .trailing) {
+            #if os(visionOS)
+            VideoSurfaceView(
+                isOCRModeEnabled: $isOCRModeEnabled,
+                selectedText: $selectedText,
+                isShowingOCRResult: $isShowingOCRResult,
+                isReconnecting: session.isReconnecting || sessionRecovery.phase == .attempting,
+                recoveryMessage: sessionRecovery.phase.message,
+                isViewOnly: isViewOnly,
+                onReconnect: { session.reconnectToConnectedDevice(context: sessionContext) },
+                showsKeyboard: $showsKeyboard,
+                pendingVirtualModifiers: $pendingVirtualModifiers
+            )
+            .disabled(hasViewerOverlay)
+            #elseif os(iOS)
             VideoSurfaceView(
                 isOCRModeEnabled: $isOCRModeEnabled,
                 selectedText: $selectedText,
@@ -160,9 +228,18 @@ public struct ContentView: View {
                 onReconnect: { session.reconnectToConnectedDevice(context: sessionContext) },
                 showsKeyboard: $showsKeyboard
             )
-            #if os(iOS)
             .disabled(hasViewerOverlay)
             #else
+            VideoSurfaceView(
+                isOCRModeEnabled: $isOCRModeEnabled,
+                selectedText: $selectedText,
+                isShowingOCRResult: $isShowingOCRResult,
+                isReconnecting: session.isReconnecting || sessionRecovery.phase == .attempting,
+                recoveryMessage: sessionRecovery.phase.message,
+                isViewOnly: isViewOnly,
+                onReconnect: { session.reconnectToConnectedDevice(context: sessionContext) },
+                showsKeyboard: $showsKeyboard
+            )
             // Covers the hidden title bar in clean view. Without clean view the content
             // starts below the toolbar, so there is no safe area to ignore.
             .ignoresSafeArea()
@@ -175,8 +252,10 @@ public struct ContentView: View {
             }
             #endif
 
-            if !session.isConnected && !webRTCManager.isConnecting && webRTCManager.connectFailureMessage == nil {
-                #if os(iOS)
+            if showsDisconnectedPlaceholder {
+                #if os(visionOS)
+                Color.clear
+                #elseif os(iOS)
                 Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
                 #else
                 Rectangle().fill(Color(nsColor: .underPageBackgroundColor).gradient).ignoresSafeArea()
@@ -196,6 +275,9 @@ public struct ContentView: View {
 
             PasteProgressIndicator(isCleanView: isCleanView)
         }
+        #if os(visionOS)
+        .background(showsDisconnectedPlaceholder ? Color.clear : Color.black)
+        #endif
     }
 
     private func sessionEvents(_ content: some View) -> some View {
@@ -230,7 +312,7 @@ public struct ContentView: View {
         }
         .onChange(of: session.recoverySignal(context: sessionContext), initial: true) { _, signal in
             if signal.interrupted {
-                #if os(iOS)
+                #if os(iOS) || os(visionOS)
                 inputManager.releaseHeldInput(preservingPaste: true)
                 #else
                 inputManager.releaseExclusiveControl(preservingPaste: true)
@@ -274,23 +356,51 @@ public struct ContentView: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     private func windowEvents(_ content: some View) -> some View {
         content
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase != .active {
                     showsKeyboard = false
+                    #if os(visionOS)
+                    pendingVirtualModifiers = []
+                    #endif
                     inputManager.releaseHeldInput()
                 }
-                if phase == .background {
-                    session.isSuspended = true
-                    kvmDeviceManager.cancelScan()
-                    sessionRecovery.stop()
-                    inputManager.disconnectGLKVMWebSocket()
-                    webRTCManager.disconnect()
+                #if os(visionOS)
+                switch phase {
+                case .active:
+                    backgroundPauseTask?.cancel()
+                    backgroundPauseTask = nil
+                case .inactive:
+                    if !session.isSuspended && backgroundPauseTask == nil {
+                        backgroundPauseTask = Task { @MainActor in
+                            try? await Task.sleep(for: Self.visionOSBackgroundPauseDelay)
+                            guard !Task.isCancelled, scenePhase != .active, !session.isSuspended else { return }
+                            backgroundPauseTask = nil
+                            suspendSessionForBackground()
+                        }
+                    }
+                case .background:
+                    backgroundPauseTask?.cancel()
+                    backgroundPauseTask = nil
+                    suspendSessionForBackground()
+                @unknown default:
+                    break
                 }
+                #else
+                if phase == .background {
+                    suspendSessionForBackground()
+                }
+                #endif
                 updateVideoRenderingPause()
             }
+            #if os(visionOS)
+            .onDisappear {
+                backgroundPauseTask?.cancel()
+                backgroundPauseTask = nil
+            }
+            #endif
             // An in-flight login may install a new client while the app is suspended.
             .onChange(of: session.isSuspended && scenePhase == .active && !isConnecting && !session.isReconnecting) { _, ready in
                 guard ready else { return }
@@ -307,6 +417,14 @@ public struct ContentView: View {
             .onChange(of: canSendPadInput, initial: true) { _, _ in
                 updateInputCaptureForUIOverlays()
             }
+    }
+
+    private func suspendSessionForBackground() {
+        session.isSuspended = true
+        kvmDeviceManager.cancelScan()
+        sessionRecovery.stop()
+        inputManager.disconnectGLKVMWebSocket()
+        webRTCManager.disconnect()
     }
 
     private func updateVideoRenderingPause() {
@@ -618,7 +736,7 @@ public struct ContentView: View {
 
     private var viewerToolbar: some View {
         let client = kvmDeviceManager.glkvmClient
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         let isFullscreen = false
         #endif
         return ContentControlBar(
@@ -1070,11 +1188,120 @@ public struct ContentView: View {
             inputManager.startFullInputCapture()
         } else {
             showsKeyboard = false
+            #if os(visionOS)
+            pendingVirtualModifiers = []
+            #endif
             inputManager.stopFullInputCapture()
         }
     }
     #endif
 }
+
+#if os(visionOS)
+private struct SpatialVirtualKeyBar: View {
+    @Binding var pendingModifiers: UIKeyModifierFlags
+    let onSendKey: (UIKeyboardHIDUsage, UIKeyModifierFlags) -> Void
+    let onHide: () -> Void
+
+    private static let modifiers: [(String, String, UIKeyModifierFlags)] = [
+        ("Ctrl", "Control", .control),
+        ("Alt", "Alt", .alternate),
+        ("Cmd", "Command", .command),
+        ("Shift", "Shift", .shift),
+    ]
+
+    private static let specialKeys: [(String, String?, UIKeyboardHIDUsage)] = [
+        ("Esc", "Escape", .keyboardEscape),
+        ("Tab", nil, .keyboardTab),
+        ("←", "Left Arrow", .keyboardLeftArrow),
+        ("↑", "Up Arrow", .keyboardUpArrow),
+        ("↓", "Down Arrow", .keyboardDownArrow),
+        ("→", "Right Arrow", .keyboardRightArrow),
+        ("Del", "Forward Delete", .keyboardDeleteForward),
+        ("Home", nil, .keyboardHome),
+        ("End", nil, .keyboardEnd),
+        ("PgUp", "Page Up", .keyboardPageUp),
+        ("PgDn", "Page Down", .keyboardPageDown),
+        ("Insert", nil, .keyboardInsert),
+    ]
+
+    private static let functionKeys: [UIKeyboardHIDUsage] = [
+        .keyboardF1, .keyboardF2, .keyboardF3, .keyboardF4,
+        .keyboardF5, .keyboardF6, .keyboardF7, .keyboardF8,
+        .keyboardF9, .keyboardF10, .keyboardF11, .keyboardF12,
+    ]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Button("Hide", action: onHide)
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Hide Remote Keyboard")
+
+                Divider().frame(height: 22).padding(.horizontal, 2)
+
+                ForEach(Array(Self.modifiers.enumerated()), id: \.offset) { _, item in
+                    let isSelected = pendingModifiers.contains(item.2)
+                    modifierButton(title: item.0, accessibilityLabel: item.1, isSelected: isSelected) {
+                        pendingModifiers.formSymmetricDifference(item.2)
+                    }
+                }
+
+                Divider().frame(height: 22).padding(.horizontal, 2)
+
+                ForEach(Array(Self.specialKeys.enumerated()), id: \.offset) { _, item in
+                    Button(item.0) { send(item.2) }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel(item.1 ?? item.0)
+                }
+
+                Button("Ctrl+Alt+Del") {
+                    pendingModifiers = []
+                    onSendKey(.keyboardDeleteForward, [.control, .alternate])
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Control Alt Delete")
+
+                Divider().frame(height: 22).padding(.horizontal, 2)
+
+                ForEach(Array(Self.functionKeys.enumerated()), id: \.offset) { index, key in
+                    Button("F\(index + 1)") { send(key) }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .controlSize(.small)
+        }
+        .frame(maxWidth: 920)
+    }
+
+    @ViewBuilder
+    private func modifierButton(
+        title: String,
+        accessibilityLabel: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        if isSelected {
+            Button(title, action: action)
+                .buttonStyle(.borderedProminent)
+                .accessibilityLabel(accessibilityLabel)
+                .accessibilityAddTraits(.isSelected)
+        } else {
+            Button(title, action: action)
+                .buttonStyle(.bordered)
+                .accessibilityLabel(accessibilityLabel)
+        }
+    }
+
+    private func send(_ key: UIKeyboardHIDUsage) {
+        let modifiers = pendingModifiers
+        pendingModifiers = []
+        onSendKey(key, modifiers)
+    }
+}
+#endif
 
 #Preview {
     ContentView()

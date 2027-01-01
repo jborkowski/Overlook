@@ -1,7 +1,7 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(visionOS)
 import UIKit
 #endif
 import OverlookFoundation
@@ -488,7 +488,7 @@ struct ConnectionSelector: View {
             rows.fixedSize(horizontal: false, vertical: true)
             ScrollView { rows }
         }
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)
         .frame(maxHeight: 420)
         .padding(10)
@@ -509,7 +509,7 @@ struct ConnectionSelector: View {
                 Button {
                     onSelect(device)
                 } label: {
-                    #if os(iOS)
+                    #if os(iOS) || os(visionOS)
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(device.displayName)
@@ -556,7 +556,7 @@ struct ConnectionSelector: View {
 
 extension PowerProfile {
     func overlaySurface(_ material: Material) -> AnyShapeStyle {
-        #if os(iOS)
+        #if os(iOS) || os(visionOS)
         let background = Color(uiColor: .systemBackground)
         #else
         let background = Color(nsColor: .windowBackgroundColor)

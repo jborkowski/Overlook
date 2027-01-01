@@ -133,9 +133,9 @@ struct ContentControlBar: View {
         self.perform = perform
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(visionOS)
     @Environment(KVMDeviceManager.self) private var devices
-    @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.trackpad.rawValue
+    @AppStorage(PadTouchMode.preferenceKey) private var padTouchModeRaw = PadTouchMode.defaultMode.rawValue
 
     private var touchMode: PadTouchMode { PadTouchMode.resolved(padTouchModeRaw) }
 
@@ -148,62 +148,46 @@ struct ContentControlBar: View {
 
     var body: some View {
         let compact = layout == .minimal || layout == .menu
-        HStack(spacing: 0) {
-            Button { perform(.devices) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "display.2")
-                    if layout != .minimal {
-                        Text(devices.connectedDevice?.displayName ?? "Connections")
-                            .font(.headline).lineLimit(1).truncationMode(.middle)
-                    }
-                    Image(systemName: "chevron.down").font(.caption.bold())
+        #if os(visionOS)
+        HStack(spacing: 4) {
+            connectionsButton
+            if connected {
+                ornamentDivider
+                padButton(.keyboard)
+                clipboardMenu
+                padButton(.viewOnly)
+                audioButton
+                ornamentDivider
+            }
+            if compact {
+                compactOverflowMenu
+            } else {
+                touchModeMenu
+                if connected {
+                    padButton(.media)
+                    padButton(.power)
+                    padButton(.clean)
                 }
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+                padButton(.settings)
             }
-            .popover(isPresented: $showingConnections, arrowEdge: .top) {
-                connectionsPopoverContent()
-                    .presentationCompactAdaptation(.popover)
-            }
-            .accessibilityLabel("Connections · \(connectionStatus)")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .fixedSize(horizontal: true, vertical: false)
+        #else
+        HStack(spacing: 0) {
+            connectionsButton
             Spacer(minLength: 0)
             if connected {
                 padButton(.keyboard)
-                Menu {
-                    clipboardCommands
-                } label: {
-                    Image(systemName: selectingText ? "text.viewfinder" : "clipboard")
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Clipboard")
-                .disabled(!hasEnabledClipboardCommand)
+                clipboardMenu
                 padButton(.viewOnly)
-                padButton(.audio)
-                    .popover(isPresented: $showingAudio) {
-                        audioPopoverContent()
-                            .presentationCompactAdaptation(.popover)
-                    }
+                audioButton
             }
             if compact {
-                Menu {
-                    touchModeMenuContent
-                    Divider()
-                    ForEach([Action.media, .power, .clean, .settings], id: \.self) { action in
-                        Button(action.title, systemImage: action.symbol) { perform(action) }
-                            .disabled(!enabled(action))
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Viewer controls")
+                compactOverflowMenu
             } else {
-                Menu {
-                    touchModeMenuContent
-                } label: {
-                    Image(systemName: touchMode.symbol)
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Touch Input: \(touchMode.title)")
+                touchModeMenu
                 if connected {
                     padButton(.media)
                     padButton(.power)
@@ -213,7 +197,106 @@ struct ContentControlBar: View {
             }
         }
         .padding(.vertical, 3)
+        #endif
     }
+
+    private var connectionsButton: some View {
+        Button { perform(.devices) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "display.2")
+                if layout != .minimal {
+                    Text(devices.connectedDevice?.displayName ?? "Connections")
+                        .font(.headline).lineLimit(1).truncationMode(.middle)
+                }
+                Image(systemName: "chevron.down").font(.caption.bold())
+            }
+            #if os(visionOS)
+            .padding(.horizontal, 12)
+            #endif
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Capsule())
+        }
+        #if os(visionOS)
+        .buttonStyle(.borderless)
+        .popover(isPresented: $showingConnections, arrowEdge: .bottom) {
+            connectionsPopoverContent()
+                .presentationCompactAdaptation(.popover)
+        }
+        #else
+        .popover(isPresented: $showingConnections, arrowEdge: .top) {
+            connectionsPopoverContent()
+                .presentationCompactAdaptation(.popover)
+        }
+        #endif
+        .accessibilityLabel("Connections · \(connectionStatus)")
+    }
+
+    private var clipboardMenu: some View {
+        Menu {
+            clipboardCommands
+        } label: {
+            Image(systemName: selectingText ? "text.viewfinder" : "clipboard")
+                .frame(width: 44, height: 44)
+        }
+        #if os(visionOS)
+        .menuStyle(.borderlessButton)
+        #endif
+        .accessibilityLabel("Clipboard")
+        .disabled(!hasEnabledClipboardCommand)
+    }
+
+    private var audioButton: some View {
+        padButton(.audio)
+            #if os(visionOS)
+            .popover(isPresented: $showingAudio, arrowEdge: .bottom) {
+                audioPopoverContent()
+                    .presentationCompactAdaptation(.popover)
+            }
+            #else
+            .popover(isPresented: $showingAudio) {
+                audioPopoverContent()
+                    .presentationCompactAdaptation(.popover)
+            }
+            #endif
+    }
+
+    private var compactOverflowMenu: some View {
+        Menu {
+            touchModeMenuContent
+            Divider()
+            ForEach([Action.media, .power, .clean, .settings], id: \.self) { action in
+                Button(action.title, systemImage: action.symbol) { perform(action) }
+                    .disabled(!enabled(action))
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+        }
+        #if os(visionOS)
+        .menuStyle(.borderlessButton)
+        #endif
+        .accessibilityLabel("Viewer controls")
+    }
+
+    private var touchModeMenu: some View {
+        Menu {
+            touchModeMenuContent
+        } label: {
+            Image(systemName: touchMode.symbol)
+                .frame(width: 44, height: 44)
+        }
+        #if os(visionOS)
+        .menuStyle(.borderlessButton)
+        #endif
+        .accessibilityLabel("Touch Input: \(touchMode.title)")
+    }
+
+    #if os(visionOS)
+    private var ornamentDivider: some View {
+        Divider()
+            .frame(height: 22)
+            .padding(.horizontal, 4)
+    }
+    #endif
 
     private var touchModeMenuContent: some View {
         Picker("Touch Input", selection: touchModeBinding) {
@@ -229,9 +312,12 @@ struct ContentControlBar: View {
         } label: {
             Image(systemName: action == .audio && microphoneOn ? "mic.fill" : action.symbol)
                 .frame(width: 44, height: 44)
-                .background(selected(action) ? Color.accentColor.opacity(0.18) : .clear, in: Circle())
-                .contentShape(Rectangle())
+                .background(selected(action) ? Color.accentColor.opacity(0.24) : .clear, in: Circle())
+                .contentShape(Circle())
         }
+        #if os(visionOS)
+        .buttonStyle(.borderless)
+        #endif
         .accessibilityLabel(action.title)
         .accessibilityAddTraits(selected(action) ? .isSelected : [])
         .disabled(!enabled(action))

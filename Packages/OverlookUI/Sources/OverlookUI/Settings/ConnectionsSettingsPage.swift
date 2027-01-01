@@ -23,7 +23,7 @@ extension WebUISettingsPanel {
                     Button(otherActiveDevice.map { "Disconnect from \($0.displayName)" } ?? "Disconnect") {
                         onDisconnect()
                     }
-                    #if os(iOS)
+                    #if os(iOS) || os(visionOS)
                     .buttonStyle(.borderless)
                     #endif
                     .disabled(isConnecting)
@@ -59,7 +59,7 @@ extension WebUISettingsPanel {
                 .disabled(isConnecting)
                 Spacer()
             }
-            #if os(iOS)
+            #if os(iOS) || os(visionOS)
             .buttonStyle(.borderless)
             #endif
             if let savedDeviceAddress {

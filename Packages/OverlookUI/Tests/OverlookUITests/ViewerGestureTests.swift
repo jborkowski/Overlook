@@ -3,6 +3,36 @@ import Testing
 @testable import OverlookUI
 
 struct ViewerGestureTests {
+    @Test func triplePinchAlternatesMotionWithoutRemoteClicks() {
+        var sequence = PinchSequence()
+        let point = CGPoint(x: 85, y: 120)
+        #expect(sequence.motion(from: point, dragSlop: 28) == .pointer)
+        for expected in [PinchSequence.Motion.scroll, .pointer] {
+            let first = sequence.tap(at: point, time: 1)
+            #expect(sequence.continues(at: 1.2, within: 0.3))
+            let second = sequence.tap(at: point, time: 1.25)
+            #expect(sequence.continues(at: 1.45, within: 0.3))
+            let third = sequence.tap(at: point, time: 1.5)
+            #expect([first, second, third] == [false, false, true])
+            #expect(sequence.takeClicks().isEmpty)
+            #expect(sequence.motion(from: point, dragSlop: 28) == expected)
+        }
+    }
+
+    @Test func interruptedPinchesPreserveClicksAndDragIntent() {
+        var sequence = PinchSequence()
+        let point = CGPoint(x: 85, y: 120)
+        _ = sequence.tap(at: point, time: 1)
+        #expect(!sequence.continues(at: 1.31, within: 0.3))
+        #expect(sequence.takeClicks() == [point])
+        _ = sequence.tap(at: point, time: 2)
+        #expect(sequence.motion(from: CGPoint(x: 86, y: 118), dragSlop: 28) == .drag)
+        #expect(sequence.motion(from: .zero, dragSlop: 28) == .pointer)
+        _ = sequence.tap(at: point, time: 2.2)
+        #expect(sequence.takeClicks() == [point, point])
+        #expect(sequence.takeClicks().isEmpty)
+    }
+
     @Test func scrollAccumulatesBothAxesAndRespectsSpeed() {
         var wheel = GestureWheel()
         let first = wheel.steps(for: CGPoint(x: -8, y: 7), speed: 1)

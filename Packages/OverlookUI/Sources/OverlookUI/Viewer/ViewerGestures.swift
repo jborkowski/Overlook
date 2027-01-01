@@ -18,6 +18,43 @@ struct ViewerGesturePreferences: DynamicProperty {
     #endif
 }
 
+struct PinchSequence {
+    enum Motion { case pointer, scroll, drag }
+
+    private(set) var scrolling = false
+    private var taps: [CGPoint] = []
+    private var lastRelease: TimeInterval = 0
+
+    var pending: Bool { !taps.isEmpty }
+
+    func continues(at time: TimeInterval, within interval: TimeInterval) -> Bool {
+        pending && time - lastRelease <= interval
+    }
+
+    // Clicks sent to the KVM can't be retracted if a third pinch follows.
+    mutating func tap(at point: CGPoint, time: TimeInterval) -> Bool {
+        lastRelease = time
+        taps.append(point)
+        guard taps.count == 3 else { return false }
+        taps.removeAll()
+        scrolling.toggle()
+        return true
+    }
+
+    func motion(from origin: CGPoint, dragSlop: CGFloat) -> Motion {
+        if taps.count == 1, let first = taps.first,
+           hypot(first.x - origin.x, first.y - origin.y) <= dragSlop {
+            return .drag
+        }
+        return scrolling ? .scroll : .pointer
+    }
+
+    mutating func takeClicks() -> [CGPoint] {
+        defer { taps.removeAll() }
+        return taps
+    }
+}
+
 /// Continuous gestures report points; the KVM wheel accepts whole detents.
 struct GestureWheel {
     private var remainder = CGPoint.zero

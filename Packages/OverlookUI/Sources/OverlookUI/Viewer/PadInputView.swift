@@ -114,6 +114,7 @@ class PadKeyboardResponder: UIView {
 private final class PinchTapRecognizer: UIGestureRecognizer {
     private var origin: CGPoint?
     var onBegin: ((CGPoint) -> Void)?
+    var onReset: (() -> Void)?
     static let allowableMovement: CGFloat = 22
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -151,6 +152,7 @@ private final class PinchTapRecognizer: UIGestureRecognizer {
     override func reset() {
         super.reset()
         origin = nil
+        onReset?()
     }
 }
 #endif
@@ -165,6 +167,10 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var onHideKeyboard: (() -> Void)?
     private var pinchAnchor: PinchAnchor?
     #if os(visionOS)
+    private var pinches = PinchSequence()
+    private var pinchMotion = PinchSequence.Motion.pointer
+    private var pendingClicks: Task<Void, Never>?
+    private let motionLabel = UILabel()
     private var nextPinchRightClick = false
     private var pendingRightClickClear = false
     private var onConsumeNextPinchRightClick: (() -> Void)?
@@ -221,6 +227,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         #endif
     }()
 
+    #if os(iOS)
     private var doubleTapDragTouch: UITouch?
     private var doubleTapDragLastPoint = CGPoint.zero
     private var doubleTapDragLastTime: TimeInterval = 0
@@ -233,8 +240,16 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var suppressedLeftTaps = 0
 
     private var isTouchDragging: Bool { longPressDragButton != nil || doubleTapDragTouch != nil }
+    #else
+    private var isTouchDragging: Bool { longPressDragButton != nil }
+    #endif
     private var canReceiveInput: Bool { isInputEnabled && window?.isKeyWindow == true }
-    fileprivate var canReceiveKeyboard: Bool { canReceiveInput && isKeyboardCaptureEnabled }
+    fileprivate var canReceiveKeyboard: Bool {
+        #if os(visionOS)
+        guard window?.windowScene?.activationState == .foregroundActive else { return false }
+        #endif
+        return canReceiveInput && isKeyboardCaptureEnabled
+    }
     private var canReceiveMouse: Bool { canReceiveInput && inputManager?.isMouseCaptureEnabled == true }
     private var currentVideoRect: CGRect {
         viewport.videoRect(in: bounds.size, video: videoSize)
@@ -271,6 +286,13 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
         #if os(visionOS)
         addInteraction(UIPointerInteraction(delegate: self))
+        motionLabel.backgroundColor = UIColor.black.withAlphaComponent(0.7)
+        motionLabel.textColor = .white
+        motionLabel.textAlignment = .center
+        motionLabel.layer.cornerRadius = 16
+        motionLabel.clipsToBounds = true
+        motionLabel.alpha = 0
+        addSubview(motionLabel)
         let spatialTouchTypes: [NSNumber] = [
             NSNumber(value: UITouch.TouchType.direct.rawValue),
             NSNumber(value: UITouch.TouchType.indirect.rawValue),
@@ -295,8 +317,15 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         // Capture before UIKit can cancel or delay delivery to the view.
         leftTap.onBegin = { [weak self] point in
             guard let self else { return }
+            if nextPinchRightClick || !pinches.continues(at: CACurrentMediaTime(), within: pointerModel.doubleTapWindow) {
+                flushPinchClicks()
+            } else {
+                pendingClicks?.cancel()
+                pendingClicks = nil
+            }
             pinchAnchor = allowsDirectTouch(at: point) ? PinchAnchor(origin: point, cursor: pointerModel.virtualPosition) : nil
         }
+        leftTap.onReset = { [weak self] in self?.schedulePinchClicks() }
         touchMove.require(toFail: leftTap)
         rightDrag.numberOfTouchesRequired = 2
         rightDrag.allowableMovement = Self.dragAllowableMovement
@@ -446,9 +475,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     ) {
         let videoChanged = self.videoView !== videoView
         let managerChanged = self.inputManager !== inputManager
-        let shouldFocus = videoChanged || managerChanged || !self.isInputEnabled ||
-            !self.isKeyboardCaptureEnabled || self.showsKeyboard != showsKeyboard
         #if os(visionOS)
+        // A visible visionOS window can remain key in its scene while another app is in use.
+        let shouldFocus = self.showsKeyboard != showsKeyboard && (showsKeyboard || softwareKeyboard.isFirstResponder)
         self.onConsumeNextPinchRightClick = onConsumeNextPinchRightClick
         if !nextPinchRightClick {
             pendingRightClickClear = false
@@ -461,6 +490,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         if pendingModifiers().isEmpty {
             softwareKeyboard.resetPendingExternalModifierClear()
         }
+        #else
+        let shouldFocus = videoChanged || managerChanged || !self.isInputEnabled ||
+            !self.isKeyboardCaptureEnabled || self.showsKeyboard != showsKeyboard
         #endif
         if videoChanged || managerChanged || pointerModel.mode != touchMode { releaseInput(deferCallbacks: true) }
         if videoChanged {
@@ -500,6 +532,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        #if os(visionOS)
+        motionLabel.frame = CGRect(x: bounds.midX - 56, y: 12, width: 112, height: 32)
+        #endif
         videoView?.bounds = CGRect(origin: .zero, size: bounds.size)
         videoView?.center = CGPoint(x: bounds.midX, y: bounds.midY)
         updateViewport()
@@ -519,6 +554,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         if let window, window !== newWindow {
             NotificationCenter.default.removeObserver(self, name: UIWindow.didBecomeKeyNotification, object: window)
             NotificationCenter.default.removeObserver(self, name: UIWindow.didResignKeyNotification, object: window)
+            #if os(visionOS)
+            NotificationCenter.default.removeObserver(self, name: UIScene.willDeactivateNotification, object: window.windowScene)
+            #endif
             if window.isKeyWindow { inputManager?.cancelPaste() }
             releaseInput()
             resignKeyboard()
@@ -531,13 +569,33 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         if let window {
             NotificationCenter.default.addObserver(self, selector: #selector(windowKeyStatusChanged(_:)), name: UIWindow.didBecomeKeyNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(windowKeyStatusChanged(_:)), name: UIWindow.didResignKeyNotification, object: window)
+            #if os(visionOS)
+            if let scene = window.windowScene {
+                NotificationCenter.default.addObserver(self, selector: #selector(sceneWillDeactivate(_:)), name: UIScene.willDeactivateNotification, object: scene)
+            }
+            #endif
         }
-        updateInputAvailability(shouldFocus: true)
+        updateWindowInput()
     }
+
+    #if os(visionOS)
+    @objc private func sceneWillDeactivate(_ notification: Notification) {
+        releaseInput()
+        resignKeyboard()
+    }
+    #endif
 
     @objc private func windowKeyStatusChanged(_ notification: Notification) {
         if notification.name == UIWindow.didResignKeyNotification { inputManager?.cancelPaste() }
+        updateWindowInput()
+    }
+
+    private func updateWindowInput() {
+        #if os(visionOS)
+        updateInputAvailability(shouldFocus: false)
+        #else
         updateInputAvailability(shouldFocus: true)
+        #endif
     }
 
     private func updateInputAvailability(shouldFocus: Bool, deferCallbacks: Bool = false) {
@@ -576,6 +634,36 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     }
 
     #if os(visionOS)
+    private func schedulePinchClicks() {
+        guard pinches.pending, pendingClicks == nil else { return }
+        let delay = pointerModel.doubleTapWindow
+        pendingClicks = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            self?.flushPinchClicks()
+        }
+    }
+
+    private func flushPinchClicks() {
+        pendingClicks?.cancel()
+        pendingClicks = nil
+        let points = pinches.takeClicks()
+        guard canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging else { return }
+        for point in points {
+            let cursor = cursorPointForTouch(point)
+            sendButton(.left, isDown: true, at: cursor)
+            sendButton(.left, isDown: false, at: cursor)
+        }
+    }
+
+    private func showPinchMode() {
+        motionLabel.layer.removeAllAnimations()
+        motionLabel.text = pinches.scrolling ? "Scroll" : "Pointer"
+        motionLabel.alpha = 1
+        if !pinches.scrolling {
+            UIView.animate(withDuration: 0.2, delay: 0.8) { self.motionLabel.alpha = 0 }
+        }
+    }
+
     private func consumeNextPinchRightClick(deferCallback: Bool = false) {
         let shouldClearBinding = nextPinchRightClick || pendingRightClickClear
         nextPinchRightClick = false
@@ -609,6 +697,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         isPanningVideo = false
         touchScrollAnchor = nil
         longPressDragButton = nil
+        #if os(iOS)
         doubleTapDragTouch = nil
         singleTapTouch = nil
         singleTapStartPoint = nil
@@ -618,10 +707,15 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         singleTapDelivered = false
         suppressedLeftTaps = 0
         pointerModel.resetDragGesture()
+        #endif
         removeVisualFeedback()
         softwareKeyboard.clearPendingModifiers(deferExternalCallback: deferCallbacks)
         pinchAnchor = nil
         #if os(visionOS)
+        pendingClicks?.cancel()
+        pendingClicks = nil
+        _ = pinches.takeClicks()
+        pinchMotion = .pointer
         consumeNextPinchRightClick(deferCallback: deferCallbacks)
         #endif
     }
@@ -636,6 +730,14 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         #if os(visionOS)
         let isModifier = KeyboardHID.keyCode(for: key.keyCode).map(RemoteKeyboardShortcut.isModifierKey) ?? false
         if isDown, !isModifier {
+            // A system shortcut can consume the modifier's key-up during an app switch.
+            for held in heldKeys.reversed() {
+                guard let code = KeyboardHID.keyCode(for: held.keyCode),
+                      let flag = KeyboardHID.modifier(forKeyCode: code),
+                      !key.modifierFlags.contains(flag) else { continue }
+                inputManager.handleHardwareKey(held, isDown: false)
+                heldKeys.removeAll { $0.keyCode == held.keyCode }
+            }
             let extraModifiers = softwareKeyboard.takePendingModifiers()
             if !extraModifiers.isEmpty {
                 inputManager.sendSpecialKey(key.keyCode, modifiers: key.modifierFlags.union(extraModifiers))
@@ -732,6 +834,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
                                              viewSize: bounds.size, videoSize: videoSize)
     }
 
+    #if os(iOS)
     private func endDoubleTapDrag(at rawPoint: CGPoint? = nil) {
         guard doubleTapDragTouch != nil else { return }
         doubleTapDragTouch = nil
@@ -740,6 +843,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         sendButton(.left, isDown: false, at: cursor)
         hideHoldRing()
     }
+    #endif
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard canReceiveMouse else { return false }
@@ -760,7 +864,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             return false
         }
         #endif
-        let point = gestureRecognizer === touchScroll ? touchScrollOrigin() : gestureRecognizer.location(in: self)
+        let point = gestureRecognizer === touchScroll ? touchScrollOrigin(touchScroll) : gestureRecognizer.location(in: self)
         return allowsDirectTouch(at: point)
     }
 
@@ -777,6 +881,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             return
         }
         stopCoasting()
+        #if os(visionOS)
+        if pinches.pending { flushPinchClicks() }
+        #endif
         pointerModel.syncIndirectPointer(at: point, in: currentVideoRect)
         moveMouse(to: point, from: lastHoverPoint)
         lastHoverPoint = point
@@ -784,56 +891,68 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     @objc private func handleTap(_ gesture: UIGestureRecognizer) {
         guard canReceiveMouse, pointerButtons.isEmpty else { return }
-        if gesture === leftTap {
-            if suppressedLeftTaps > 0 {
-                suppressedLeftTaps -= 1
-                return
-            }
-            guard !isTouchDragging else { return }
-        } else if isTouchDragging {
+        #if os(iOS)
+        if gesture === leftTap, suppressedLeftTaps > 0 {
+            suppressedLeftTaps -= 1
             return
         }
+        #endif
+        guard !isTouchDragging else { return }
         let rawPoint = gesture.location(in: self)
         guard allowsDirectTouch(at: rawPoint) else { return }
         focusKeyboard()
         let target = gesture === leftTap ? pinchAnchor?.target : nil
+        #if os(visionOS)
+        if gesture === leftTap && !nextPinchRightClick {
+            if pinches.tap(at: target ?? rawPoint, time: CACurrentMediaTime()) {
+                showPinchMode()
+            } else {
+                schedulePinchClicks()
+            }
+            return
+        }
+        flushPinchClicks()
+        #endif
         let cursor = cursorPointForTouch(target ?? rawPoint)
         let button: MouseButton
-        if gesture === rightTap {
-            button = .right
-            #if os(visionOS)
-            consumeNextPinchRightClick()
-            #endif
-            triggerLightHaptic()
-            showTapPulse(at: cursor, color: .systemOrange)
-        } else if gesture === middleTap {
-            button = .middle
-            #if os(visionOS)
-            consumeNextPinchRightClick()
-            #endif
-            triggerLightHaptic()
-            showTapPulse(at: cursor, color: .systemPurple)
-        } else {
-            #if os(visionOS)
-            if nextPinchRightClick {
-                consumeNextPinchRightClick()
-                button = .right
-                triggerLightHaptic()
-                showTapPulse(at: cursor, color: .systemOrange)
-            } else {
-                button = .left
-            }
-            #else
+        #if os(visionOS)
+        consumeNextPinchRightClick()
+        button = gesture === middleTap ? .middle : .right
+        #else
+        if gesture === leftTap {
             button = .left
-            #endif
             singleTapDelivered = true
             pendingFirstTapCursorPoint = nil
+        } else {
+            button = gesture === middleTap ? .middle : .right
+        }
+        #endif
+        if button != .left {
+            triggerLightHaptic()
+            showTapPulse(at: cursor, color: button == .middle ? .systemPurple : .systemOrange)
         }
         sendButton(button, isDown: true, at: cursor)
         sendButton(button, isDown: false, at: cursor)
     }
 
     @objc private func handleTouchMove(_ gesture: UIPanGestureRecognizer) {
+        #if os(visionOS)
+        if gesture.state == .began {
+            focusKeyboard()
+            let origin = pinchAnchor?.origin ?? touchScrollOrigin(gesture)
+            pinchMotion = pinches.motion(from: origin, dragSlop: pointerModel.doubleTapSlop)
+            if pinchMotion == .pointer { flushPinchClicks() }
+        }
+        switch pinchMotion {
+        case .scroll:
+            handleScroll(gesture)
+            return
+        case .drag:
+            handleLongPressDrag(gesture, button: .left, ringColor: Self.leftDragRingColor)
+            return
+        case .pointer: break
+        }
+        #endif
         guard canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging,
               gesture.state == .began || gesture.state == .changed else { return }
         let point = gesture.location(in: self)
@@ -858,11 +977,12 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     }
     #endif
 
-    private func handleLongPressDrag(_ gesture: UILongPressGestureRecognizer, button: MouseButton, ringColor: UIColor) {
+    private func handleLongPressDrag(_ gesture: UIGestureRecognizer, button: MouseButton, ringColor: UIColor) {
         switch gesture.state {
         case .began:
             guard canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging else { return }
             #if os(visionOS)
+            flushPinchClicks()
             consumeNextPinchRightClick()
             #endif
             focusKeyboard()
@@ -911,6 +1031,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     @objc private func handleZoom(_ gesture: UIPinchGestureRecognizer) {
         guard canReceiveMouse, !isTouchDragging, gesture.state == .began || gesture.state == .changed else { return }
+        #if os(visionOS)
+        if gesture.state == .began { flushPinchClicks() }
+        #endif
         stopCoasting()
         let center = gesture.location(in: self)
         if gesture.state == .began { lastZoomCenter = center }
@@ -920,21 +1043,26 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         lastZoomCenter = center
     }
 
-    private func touchScrollOrigin() -> CGPoint {
-        let point = touchScroll.location(in: self)
-        let translation = touchScroll.translation(in: self)
+    private func touchScrollOrigin(_ gesture: UIPanGestureRecognizer) -> CGPoint {
+        let point = gesture.location(in: self)
+        let translation = gesture.translation(in: self)
         return CGPoint(x: point.x - translation.x, y: point.y - translation.y)
     }
 
     @objc private func handleScroll(_ gesture: UIPanGestureRecognizer) {
         let state = gesture.state
+        let spatial = gesture === touchScroll || gesture === touchMove
         if state == .began {
+            #if os(visionOS)
+            flushPinchClicks()
+            #endif
             stopCoasting()
             wheel = GestureWheel()
             lastScrollTranslation = .zero
-            isPanningVideo = viewport.scale > 1 && panWhenZoomed && gesture !== wheelScroll && pointerButtons.isEmpty
-            if gesture === touchScroll && pointerModel.mode == .direct {
-                touchScrollAnchor = touchScrollOrigin()
+            isPanningVideo = viewport.scale > 1 && panWhenZoomed && pointerButtons.isEmpty &&
+                (gesture === touchScroll || gesture === trackpadScroll)
+            if spatial && pointerModel.mode == .direct {
+                touchScrollAnchor = touchScrollOrigin(gesture)
             } else {
                 touchScrollAnchor = nil
             }
@@ -964,7 +1092,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             return
         }
         // The system already applies its scrolling direction to hardware events.
-        let sign: CGFloat = gesture === touchScroll && inputManager?.usesNaturalScrolling == false ? -1 : 1
+        let sign: CGFloat = spatial && inputManager?.usesNaturalScrolling == false ? -1 : 1
         let steps = wheel.steps(for: CGPoint(x: -delta.x * sign, y: delta.y * sign), speed: scrollSpeed)
         sendScroll(steps)
         if state == .ended, inputManager?.usesMomentumScrolling == true, touchScrollAnchor == nil {
@@ -1003,21 +1131,14 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         }
     }
 
-    private func isSpatialTouch(_ touch: UITouch) -> Bool {
-        #if os(visionOS)
-        touch.type == .direct || touch.type == .indirect
-        #else
-        touch.type == .direct
-        #endif
-    }
-
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         stopCoasting()
-        let spatialTouches = touches.filter(isSpatialTouch)
+        #if os(iOS)
+        let spatialTouches = touches.filter { $0.type == .direct }
         if !spatialTouches.isEmpty {
             let activeSpatialCount = (event?.allTouches ?? touches).filter {
-                isSpatialTouch($0) && $0.phase != .ended && $0.phase != .cancelled
+                $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
             }.count
             if activeSpatialCount > 1 {
                 pinchAnchor = nil
@@ -1027,12 +1148,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
                       let touch = spatialTouches.first {
                 let point = touch.location(in: self)
                 let now = CACurrentMediaTime()
-                #if os(visionOS)
-                let allowDoubleTapDrag = !nextPinchRightClick
-                #else
-                let allowDoubleTapDrag = true
-                #endif
-                if allowDoubleTapDrag, allowsDirectTouch(at: point), pointerModel.shouldBeginDoubleTapDrag(at: point, time: now) {
+                if allowsDirectTouch(at: point), pointerModel.shouldBeginDoubleTapDrag(at: point, time: now) {
                     if !singleTapDelivered, let firstTapCursor = pendingFirstTapCursorPoint {
                         sendButton(.left, isDown: true, at: firstTapCursor)
                         sendButton(.left, isDown: false, at: firstTapCursor)
@@ -1062,8 +1178,12 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             }
         }
 
+        #endif
         let pointers = touches.filter { $0.type == .indirectPointer }
         guard canReceiveMouse, !isTouchDragging, let touch = pointers.first else { return }
+        #if os(visionOS)
+        flushPinchClicks()
+        #endif
         let point = touch.location(in: self)
         let isStarting = pointerTouches.isEmpty && pointerButtons.isEmpty
         if isStarting {
@@ -1084,6 +1204,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
+        #if os(iOS)
         if let dragTouch = doubleTapDragTouch, touches.contains(dragTouch), canReceiveMouse {
             let point = dragTouch.location(in: self)
             if pinchAnchor?.allowsDrag(to: point) == false { return }
@@ -1096,6 +1217,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             doubleTapDragLastPoint = point
             doubleTapDragLastTime = now
         }
+        #endif
         guard canReceiveMouse, let touch = activePointer(in: touches) else { return }
         let point = touch.location(in: self)
         if isOverVideo(point) {
@@ -1107,18 +1229,13 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
+        #if os(iOS)
         if let dragTouch = doubleTapDragTouch, touches.contains(dragTouch) {
             endDoubleTapDrag(at: pointerModel.mode == .direct ? dragTouch.location(in: self) : nil)
         } else if let tapTouch = singleTapTouch, touches.contains(tapTouch) {
             let point = tapTouch.location(in: self)
             let now = CACurrentMediaTime()
-            #if os(visionOS)
-            let allowTapRegistration = !nextPinchRightClick
-            #else
-            let allowTapRegistration = true
-            #endif
-            if allowTapRegistration,
-               singleTapMaxTouches == 1,
+            if singleTapMaxTouches == 1,
                let startPoint = singleTapStartPoint,
                let startTime = singleTapStartTime,
                now - startTime <= pointerModel.doubleTapWindow,
@@ -1134,6 +1251,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             singleTapStartTime = nil
         }
 
+        #endif
         guard let touch = activePointer(in: touches) else { return }
         pointerTouches.subtract(touches)
         let point = touch.location(in: self)
@@ -1151,6 +1269,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
+        #if os(iOS)
         if let dragTouch = doubleTapDragTouch, touches.contains(dragTouch) {
             endDoubleTapDrag()
         }
@@ -1160,6 +1279,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             singleTapStartTime = nil
             pendingFirstTapCursorPoint = nil
         }
+        #endif
         guard let touch = activePointer(in: touches) else { return }
         reconcilePointerButtons([], at: touch.location(in: self))
         pointerTouches.removeAll()

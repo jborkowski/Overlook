@@ -84,6 +84,10 @@ public final class WebRTCManager: NSObject, InputTransport {
 
     @ObservationIgnored var peerConnection: RTCPeerConnection?
     @ObservationIgnored var audioPeerConnection: RTCPeerConnection?
+    @ObservationIgnored var audioNeedsReconcile = false
+#if os(iOS) || os(visionOS)
+    @ObservationIgnored var ownsNativeAudioSession = false
+#endif
     @ObservationIgnored var videoTrack: RTCVideoTrack?
     @ObservationIgnored var isVideoRendererAttached = false
     @ObservationIgnored var isVideoRenderingPaused = false
@@ -151,6 +155,14 @@ public final class WebRTCManager: NSObject, InputTransport {
     }
 
     isolated deinit {
+        connectionTimer?.invalidate()
+        connectionTimer = nil
+        streamHealthTimer?.invalidate()
+        streamHealthTimer = nil
+        janusKeepAliveTimer?.invalidate()
+        janusKeepAliveTimer = nil
+        webSocketTask?.cancel()
+        webSocketTask = nil
         signalingSession?.invalidateAndCancel()
         signalingSession = nil
 #if os(macOS)
@@ -329,6 +341,7 @@ public final class WebRTCManager: NSObject, InputTransport {
         }
         streamGeneration = UUID()
         updatingAudio = false
+        audioNeedsReconcile = false
         stopLatencyMonitoring()
         stopStreamHealthMonitoring()
 
@@ -389,11 +402,11 @@ extension WebRTCManager: RTCPeerConnectionDelegate {
     nonisolated public func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
 
     nonisolated public func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCIceConnectionState) {
-        let pcID = ObjectIdentifier(peerConnection)
-        Task { @MainActor in
+        Task { @MainActor [weak self, weak peerConnection] in
             // Drive UI connection state from the video peer connection only.
             // Audio may connect/disconnect independently when split into a separate PeerConnection.
-            guard let videoPC = self.peerConnection, pcID == ObjectIdentifier(videoPC) else {
+            guard let self, let peerConnection,
+                  let videoPC = self.peerConnection, peerConnection === videoPC else {
                 return
             }
 
@@ -423,20 +436,20 @@ extension WebRTCManager: RTCPeerConnectionDelegate {
     }
 
     nonisolated public func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCIceGatheringState) {
-        let pcID = ObjectIdentifier(peerConnection)
-        Task { @MainActor in
-            guard stateChanged == .complete, let handleId = self.janusHandleID(forPeerConnectionID: pcID) else { return }
+        Task { @MainActor [weak self, weak peerConnection] in
+            guard let self, let peerConnection, stateChanged == .complete,
+                  let handleId = self.janusHandleID(for: peerConnection) else { return }
             try? await self.sendJanusTrickleCompleted(handleId: handleId)
         }
     }
 
     nonisolated public func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
-        let pcID = ObjectIdentifier(peerConnection)
         let sdp = candidate.sdp
         let sdpMid = candidate.sdpMid
         let sdpMLineIndex = candidate.sdpMLineIndex
-        Task { @MainActor in
-            guard let handleId = self.janusHandleID(forPeerConnectionID: pcID) else { return }
+        Task { @MainActor [weak self, weak peerConnection] in
+            guard let self, let peerConnection,
+                  let handleId = self.janusHandleID(for: peerConnection) else { return }
             do {
                 try await self.sendJanusTrickleCandidate(sdp: sdp, sdpMid: sdpMid, sdpMLineIndex: sdpMLineIndex, handleId: handleId)
             } catch {
@@ -450,17 +463,17 @@ extension WebRTCManager: RTCPeerConnectionDelegate {
     nonisolated public func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
 
     nonisolated public func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams: [RTCMediaStream]) {
-        let pcID = ObjectIdentifier(peerConnection)
         let trackBox = SendableBox(value: rtpReceiver.track)
-        Task { @MainActor in
+        Task { @MainActor [weak self, weak peerConnection] in
+            guard let self, let peerConnection else { return }
             if let audioPC = self.audioPeerConnection,
-               pcID == ObjectIdentifier(audioPC),
+               peerConnection === audioPC,
                let track = trackBox.value as? RTCAudioTrack {
                 track.isEnabled = self.audioEnabled
                 track.source.volume = self.playbackVolume
                 return
             }
-            guard let videoPC = self.peerConnection, pcID == ObjectIdentifier(videoPC) else { return }
+            guard let videoPC = self.peerConnection, peerConnection === videoPC else { return }
             guard let track = trackBox.value as? RTCVideoTrack else { return }
             self.setVideoTrack(track)
         }

@@ -14,8 +14,12 @@ struct SendableBox<T>: @unchecked Sendable {
     let value: T
 }
 
+struct WeakBox<T: AnyObject>: @unchecked Sendable {
+    weak var value: T?
+}
+
 struct StreamHealthState: Sendable {
-    var renderer: SendableBox<WebRTCManager.VideoRendererView>?
+    var renderFrameSink: (@Sendable (RTCVideoFrame) -> Void)?
     var lastVideoFrameTime: CFTimeInterval?
     var fpsWindowStartTime: CFTimeInterval = 0
     var fpsFrameCount: Int = 0
@@ -150,7 +154,24 @@ extension WebRTCManager {
         }
         guard !isVideoRendererAttached else { return }
         // Share one WebRTC frame callback between stream health, OCR and display.
-        streamHealthState.withLock { $0.renderer = videoView.map(SendableBox.init(value:)) }
+        let sink: (@Sendable (RTCVideoFrame) -> Void)?
+        if let metalView = videoView as? MetalVideoView {
+            sink = metalView.makeFrameSink()
+        } else if let view = videoView {
+            let weakView = WeakBox(value: view)
+            sink = { frame in
+                guard let renderer = weakView.value else { return }
+                renderer.renderFrame(frame)
+                if !Thread.isMainThread {
+                    // Release the UIView/NSView reference on the main thread if this was the last strong ref.
+                    let box = SendableBox(value: renderer)
+                    DispatchQueue.main.async { _ = box.value }
+                }
+            }
+        } else {
+            sink = nil
+        }
+        streamHealthState.withLock { $0.renderFrameSink = sink }
         isVideoRendererAttached = true
         videoTrack.add(self)
 #if os(macOS)
@@ -161,7 +182,7 @@ extension WebRTCManager {
 
     func detachVideoRenderer() {
         guard isVideoRendererAttached else { return }
-        streamHealthState.withLock { $0.renderer = nil }
+        streamHealthState.withLock { $0.renderFrameSink = nil }
         videoTrack?.remove(self)
         isVideoRendererAttached = false
     }
@@ -373,7 +394,10 @@ extension WebRTCManager {
         guard !isStreamPausedForBackground, self.peerConnection === peerConnection else { return }
         let videoStats = parseInboundRTPStats(from: videoReport, mediaKind: "video", now: CACurrentMediaTime(), tracker: &videoRTPTracker)
         applyVideoStats(videoStats)
-        guard videoStats != nil else { return }
+        guard videoStats != nil else {
+            applyAudioStats(nil)
+            return
+        }
 
         guard let audioPeerConnection else {
             applyAudioStats(nil)
@@ -395,10 +419,10 @@ extension WebRTCManager: RTCVideoRenderer {
         let now = CACurrentMediaTime()
         let minInterval: CFTimeInterval = 0.5
 
-        var renderer: VideoRendererView?
+        var renderFrameSink: (@Sendable (RTCVideoFrame) -> Void)?
         let fpsToPublish: Double? = streamHealthState.withLock { state in
             guard !state.isVideoRenderingPaused else { return nil }
-            renderer = state.renderer?.value
+            renderFrameSink = state.renderFrameSink
             state.lastVideoFrameTime = now
 
             if state.isFrameCaptureEnabled,
@@ -433,7 +457,7 @@ extension WebRTCManager: RTCVideoRenderer {
             return fps
         }
 
-        renderer?.renderFrame(frame)
+        renderFrameSink?(frame)
         if let fpsToPublish {
             Task { @MainActor in
                 guard self.statsPollingEnabled, !self.isVideoRenderingPaused, !self.isStreamPausedForBackground else { return }

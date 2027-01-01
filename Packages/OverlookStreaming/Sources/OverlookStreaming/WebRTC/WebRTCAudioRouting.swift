@@ -159,16 +159,12 @@ extension WebRTCManager {
     public func setAudio(microphone: Bool, enabled: Bool, for target: KVMDevice? = nil) async {
         let device = target ?? lastConnectedDevice
         let current = device.map(isAudioTarget) ?? false
-        guard !current || !updatingAudio else { return }
         if microphone {
             audioSettings.update(for: device, microphone: enabled)
         } else {
             audioSettings.update(for: device, playback: enabled)
         }
         guard current, let device else { return }
-        let generation = streamGeneration
-        updatingAudio = true
-        defer { if generation == streamGeneration { updatingAudio = false } }
         audioNotice = nil
         if microphone && !enabled {
             localAudioTrack?.isEnabled = false
@@ -179,7 +175,14 @@ extension WebRTCManager {
                 receiver.track?.isEnabled = false
             }
         }
+        guard !updatingAudio else {
+            audioNeedsReconcile = true
+            return
+        }
         guard janusSessionId != nil, janusHandleId != nil, !isConnecting else { return }
+        let generation = streamGeneration
+        updatingAudio = true
+        defer { if generation == streamGeneration { updatingAudio = false } }
         do {
             try await configureAudio(for: device)
         } catch {
@@ -196,10 +199,10 @@ extension WebRTCManager {
 
     func clearAudioPeer() {
 #if os(iOS) || os(visionOS)
-        let rtcSession = RTCAudioSession.sharedInstance()
-        let shouldDeactivateAudio = audioPeerConnection != nil || rtcSession.isAudioEnabled || rtcSession.isActive
+        let shouldDeactivateAudio = ownsNativeAudioSession
         if shouldDeactivateAudio {
-            rtcSession.isAudioEnabled = false
+            ownsNativeAudioSession = false
+            RTCAudioSession.sharedInstance().isAudioEnabled = false
         }
 #endif
         localAudioTrack?.isEnabled = false
@@ -209,7 +212,7 @@ extension WebRTCManager {
         audioPeerConnection = nil
 #if os(iOS) || os(visionOS)
         if shouldDeactivateAudio {
-            // Release AVAudioSession after WebRTC stops the audio unit and outside the session lock.
+            // Release RTCAudioSession after WebRTC stops the audio unit and outside the session lock.
             setNativeAudioSessionActive(false)
         }
 #endif
@@ -221,89 +224,119 @@ extension WebRTCManager {
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }
         do {
-            if active {
-                try AVAudioSession.sharedInstance().setActive(true)
-            } else {
-                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }
+            try rtcSession.setActive(active)
         } catch {
-            print("Failed to \(active ? "activate" : "deactivate") AVAudioSession: \(error)")
+            print("Failed to \(active ? "activate" : "deactivate") RTCAudioSession: \(error)")
         }
     }
 
     private func enableNativeAudio() {
         // WebRTC owns interruptions and route changes; keep activation explicit so DSP sleeps when audio is off.
         let configuration = RTCAudioSessionConfiguration()
-#if os(iOS)
         if micEnabled {
-            configuration.categoryOptions.insert(.defaultToSpeaker)
-        } else {
-            configuration.mode = AVAudioSession.Mode.default.rawValue
-            configuration.categoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
-        }
+            configuration.category = AVAudioSession.Category.playAndRecord.rawValue
+#if os(iOS)
+            configuration.categoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
 #else
-        if !micEnabled {
-            configuration.mode = AVAudioSession.Mode.default.rawValue
-            configuration.categoryOptions = [.allowBluetoothA2DP]
-        }
+            configuration.categoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
 #endif
+        } else {
+            configuration.category = AVAudioSession.Category.playback.rawValue
+            configuration.mode = AVAudioSession.Mode.default.rawValue
+            configuration.categoryOptions = []
+        }
         RTCAudioSessionConfiguration.setWebRTC(configuration)
-        setNativeAudioSessionActive(true)
-        RTCAudioSession.sharedInstance().isAudioEnabled = true
+
+        let rtcSession = RTCAudioSession.sharedInstance()
+        rtcSession.lockForConfiguration()
+        var activated = false
+        do {
+            try rtcSession.setConfiguration(configuration)
+        } catch {
+            print("Failed to configure RTCAudioSession: \(error)")
+        }
+        do {
+            try rtcSession.setActive(true)
+            activated = true
+        } catch {
+            print("Failed to activate RTCAudioSession: \(error)")
+        }
+        rtcSession.unlockForConfiguration()
+
+        if activated {
+            ownsNativeAudioSession = true
+            rtcSession.isAudioEnabled = true
+        }
     }
 #endif
 
     func configureAudio(for device: KVMDevice) async throws {
-        guard let session = janusSessionId, let video = peerConnection, let factory else { return }
-        let previousHandle = janusAudioHandleId
-        janusAudioHandleId = nil
-        clearAudioPeer()
-        micEnabled = false
-        audioEnabled = false
-        if let previousHandle {
-            try await sendJanusMessage(["janus": "detach", "transaction": makeJanusTransaction(),
-                                        "session_id": session, "handle_id": previousHandle])
-        }
-        guard peerConnection === video, janusSessionId == session, !isStreamPausedForBackground else { throw CancellationError() }
-        if preferredAudio.microphone {
-            let granted = await requestMicrophoneAccess()
+        while true {
+            guard let session = janusSessionId, let video = peerConnection, let factory else { return }
+            let previousHandle = janusAudioHandleId
+            janusAudioHandleId = nil
+            clearAudioPeer()
+            micEnabled = false
+            audioEnabled = false
+            if let previousHandle {
+                try await sendJanusMessage(["janus": "detach", "transaction": makeJanusTransaction(),
+                                            "session_id": session, "handle_id": previousHandle])
+            }
             guard peerConnection === video, janusSessionId == session, !isStreamPausedForBackground else { throw CancellationError() }
-            if !granted {
-                audioSettings.update(for: device, microphone: false)
+            let desiredPlayback = preferredAudio.playback
+            var desiredMicrophone = preferredAudio.microphone
+            audioNeedsReconcile = false
+            if desiredMicrophone {
+                let granted = await requestMicrophoneAccess()
+                guard peerConnection === video, janusSessionId == session, !isStreamPausedForBackground else { throw CancellationError() }
+                if !granted {
+                    desiredMicrophone = false
+                    audioSettings.update(for: device, microphone: false)
 #if os(iOS) || os(visionOS)
-                audioNotice = "Allow Overlook in Settings → Privacy & Security → Microphone to share your microphone."
+                    audioNotice = "Allow Overlook in Settings → Privacy & Security → Microphone to share your microphone."
 #else
-                audioNotice = "Allow Overlook in System Settings → Privacy & Security → Microphone to share your microphone."
+                    audioNotice = "Allow Overlook in System Settings → Privacy & Security → Microphone to share your microphone."
 #endif
+                }
+            }
+            if audioNeedsReconcile || preferredAudio.playback != desiredPlayback || preferredAudio.microphone != desiredMicrophone {
+                continue
+            }
+            audioEnabled = desiredPlayback
+            micEnabled = desiredMicrophone
+            guard audioEnabled || micEnabled else { return }
+
+            let constraints = RTCMediaConstraints(mandatoryConstraints: nil,
+                    optionalConstraints: ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "false"])
+            guard let audio = factory.peerConnection(with: video.configuration, constraints: constraints, delegate: self)
+            else { throw WebRTCError.factoryNotInitialized }
+            audioPeerConnection = audio
+            if micEnabled { setupLocalMicrophoneTrackIfNeeded(factory: factory, peerConnection: audio) }
+
+            let response = try await requestJanus(["janus": "attach", "plugin": "janus.plugin.ustreamer",
+                "transaction": makeJanusTransaction(), "session_id": session])
+            guard peerConnection === video, audioPeerConnection === audio else { throw CancellationError() }
+            guard let data = response["data"] as? [String: Any], let handle = data["id"] as? Int else {
+                throw WebRTCError.signalingConnectionLost
+            }
+            janusAudioHandleId = handle
+            guard !isStreamPausedForBackground else { throw CancellationError() }
+            if audioNeedsReconcile || preferredAudio.playback != desiredPlayback || preferredAudio.microphone != desiredMicrophone {
+                continue
+            }
+#if os(iOS) || os(visionOS)
+            enableNativeAudio()
+#endif
+            try await sendJanusMessage([
+                "janus": "message", "transaction": makeJanusTransaction(), "session_id": session, "handle_id": handle,
+                "body": ["request": "watch", "params": ["orientation": 0, "audio": audioEnabled, "video": false,
+                                                          "mic": micEnabled, "camera": false]]
+            ])
+            guard peerConnection === video, audioPeerConnection === audio else { throw CancellationError() }
+            if !audioNeedsReconcile && preferredAudio.playback == desiredPlayback && preferredAudio.microphone == desiredMicrophone {
+                return
             }
         }
-        audioEnabled = preferredAudio.playback
-        micEnabled = preferredAudio.microphone
-        guard audioEnabled || micEnabled else { return }
-
-        let constraints = RTCMediaConstraints(mandatoryConstraints: nil,
-                optionalConstraints: ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "false"])
-        guard let audio = factory.peerConnection(with: video.configuration, constraints: constraints, delegate: self)
-        else { throw WebRTCError.factoryNotInitialized }
-        audioPeerConnection = audio
-        if micEnabled { setupLocalMicrophoneTrackIfNeeded(factory: factory, peerConnection: audio) }
-
-        let response = try await requestJanus(["janus": "attach", "plugin": "janus.plugin.ustreamer",
-            "transaction": makeJanusTransaction(), "session_id": session])
-        guard peerConnection === video, audioPeerConnection === audio else { throw CancellationError() }
-        guard let data = response["data"] as? [String: Any], let handle = data["id"] as? Int else {
-            throw WebRTCError.signalingConnectionLost
-        }
-        janusAudioHandleId = handle
-        guard !isStreamPausedForBackground else { throw CancellationError() }
-#if os(iOS) || os(visionOS)
-        enableNativeAudio()
-#endif
-        try await sendJanusMessage([
-            "janus": "message", "transaction": makeJanusTransaction(), "session_id": session, "handle_id": handle,
-            "body": ["request": "watch", "params": ["orientation": 0, "audio": audioEnabled, "video": false,
-                                                      "mic": micEnabled, "camera": false]]
-        ])
     }
 
     static func ensureMicrophoneAccess() async -> Bool {

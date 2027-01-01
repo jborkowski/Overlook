@@ -34,7 +34,20 @@ extension WebRTCManager {
         let socket = session.webSocketTask(with: request)
         webSocketTask = socket
         socket.resume()
-        Task { await listenForSignalingMessages(on: socket) }
+        Task { [weak self] in
+            while true {
+                guard self?.webSocketTask === socket else { return }
+                do {
+                    let message = try await socket.receive()
+                    guard let self, self.webSocketTask === socket else { return }
+                    await self.handleSignalingMessage(message)
+                } catch {
+                    guard let self, self.webSocketTask === socket else { return }
+                    self.handleSignalingReceiveError(error)
+                    return
+                }
+            }
+        }
 
         // Janus session setup
         let createTransaction = makeJanusTransaction()
@@ -136,11 +149,11 @@ extension WebRTCManager {
         ])
     }
 
-    func janusHandleID(forPeerConnectionID pcID: ObjectIdentifier) -> Int? {
-        if let audioPC = audioPeerConnection, pcID == ObjectIdentifier(audioPC) {
+    func janusHandleID(for peerConnection: RTCPeerConnection) -> Int? {
+        if let audioPC = audioPeerConnection, peerConnection === audioPC {
             return janusAudioHandleId
         }
-        if let videoPC = peerConnection, pcID == ObjectIdentifier(videoPC) {
+        if let videoPC = self.peerConnection, peerConnection === videoPC {
             return janusHandleId
         }
         return nil
@@ -227,25 +240,15 @@ extension WebRTCManager {
         return comps.url ?? url
     }
 
-    private func listenForSignalingMessages(on socket: URLSessionWebSocketTask) async {
-        while socket === webSocketTask {
-            do {
-                let message = try await socket.receive()
-                guard socket === webSocketTask else { return }
-                await handleSignalingMessage(message)
-            } catch {
-                guard socket === webSocketTask else { return }
-                signalingLost = true
-                let pending = janusWaiters
-                janusWaiters.removeAll()
-                for waiter in pending.values { waiter.resume(throwing: error) }
-                print("WebSocket receive error: \(error)")
-                isConnecting = false
-                if isConnected || hasEverConnectedToStream || lastDisconnectReason == nil {
-                    lastDisconnectReason = "Signaling connection lost"
-                }
-                break
-            }
+    private func handleSignalingReceiveError(_ error: Error) {
+        signalingLost = true
+        let pending = janusWaiters
+        janusWaiters.removeAll()
+        for waiter in pending.values { waiter.resume(throwing: error) }
+        print("WebSocket receive error: \(error)")
+        isConnecting = false
+        if isConnected || hasEverConnectedToStream || lastDisconnectReason == nil {
+            lastDisconnectReason = "Signaling connection lost"
         }
     }
 

@@ -47,9 +47,12 @@ public struct ColorConversionUniforms {
 
 @MainActor
 public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
-    private struct RenderState: @unchecked Sendable {
-        var pendingFrame: RTCVideoFrame?
-        var displayScheduled = false
+    private final class FrameInbox: @unchecked Sendable {
+        struct State {
+            var pendingFrame: RTCVideoFrame?
+            var displayScheduled = false
+        }
+        let state = Mutex(State())
     }
 
     private final class UploadSlot {
@@ -84,7 +87,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
         case triPlanar(y: MTLTexture, u: MTLTexture, v: MTLTexture, backing: Backing)
     }
 
-    nonisolated private let renderState = Mutex(RenderState())
+    nonisolated private let frameInbox = FrameInbox()
 
     private let commandQueue: MTLCommandQueue?
     private let nv12Pipeline: MTLRenderPipelineState?
@@ -197,15 +200,19 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
             return injected
         }
         guard let device else { return nil }
-        if let moduleLibrary = try? device.makeDefaultLibrary(bundle: .module) {
+        if let moduleLibrary = try? device.makeDefaultLibrary(bundle: .module),
+           moduleLibrary.makeFunction(name: "videoVertexShader") != nil {
             return moduleLibrary
         }
-        if let defaultLibrary = device.makeDefaultLibrary() {
-            return defaultLibrary
-        }
         if let shaderURL = Bundle.module.url(forResource: "VideoShaders", withExtension: "metal"),
-           let source = try? String(contentsOf: shaderURL, encoding: .utf8) {
-            return try? device.makeLibrary(source: source, options: nil)
+           let source = try? String(contentsOf: shaderURL, encoding: .utf8),
+           let sourceLibrary = try? device.makeLibrary(source: source, options: nil),
+           sourceLibrary.makeFunction(name: "videoVertexShader") != nil {
+            return sourceLibrary
+        }
+        if let defaultLibrary = device.makeDefaultLibrary(),
+           defaultLibrary.makeFunction(name: "videoVertexShader") != nil {
+            return defaultLibrary
         }
         return nil
     }
@@ -215,28 +222,51 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
 
     nonisolated public func renderFrame(_ frame: RTCVideoFrame?) {
         guard let frame else { return }
-        let shouldSchedule = renderState.withLock { state -> Bool in
+        Self.enqueue(frame, in: frameInbox) { [weak self] in
+            self?.flushPendingFrameDisplay()
+        }
+    }
+
+    nonisolated func makeFrameSink() -> @Sendable (RTCVideoFrame) -> Void {
+        let inbox = frameInbox
+        return { [weak self] frame in
+            Self.enqueue(frame, in: inbox) { [weak self] in
+                self?.flushPendingFrameDisplay()
+            }
+        }
+    }
+
+    nonisolated private static func enqueue(
+        _ frame: RTCVideoFrame,
+        in inbox: FrameInbox,
+        notifyMain: @escaping @MainActor @Sendable () -> Void
+    ) {
+        let shouldSchedule = inbox.state.withLock { state -> Bool in
             state.pendingFrame = frame
             guard !state.displayScheduled else { return false }
             state.displayScheduled = true
             return true
         }
         guard shouldSchedule else { return }
-        DispatchQueue.main.async { [weak self] in
+        DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                guard let self else { return }
-                let hasPendingFrame = self.renderState.withLock { state in
-                    state.displayScheduled = false
-                    return state.pendingFrame != nil
-                }
-                guard hasPendingFrame else { return }
-                self.requestDisplay()
+                notifyMain()
             }
         }
     }
 
+    @MainActor
+    private func flushPendingFrameDisplay() {
+        let hasPendingFrame = frameInbox.state.withLock { state in
+            state.displayScheduled = false
+            return state.pendingFrame != nil
+        }
+        guard hasPendingFrame else { return }
+        requestDisplay()
+    }
+
     public func clear() {
-        renderState.withLock { state in
+        frameInbox.state.withLock { state in
             state.pendingFrame = nil
         }
         currentFrame = nil
@@ -279,7 +309,7 @@ public final class MetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer {
             return false
         }
 
-        let pendingFrame = renderState.withLock { state in
+        let pendingFrame = frameInbox.state.withLock { state in
             defer { state.pendingFrame = nil }
             return state.pendingFrame
         }

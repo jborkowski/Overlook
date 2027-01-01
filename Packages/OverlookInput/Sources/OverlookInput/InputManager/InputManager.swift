@@ -495,7 +495,8 @@ public final class InputManager {
             self.stopMouseMoveSender()
             self.glkvmWebSocketClient = nil
             // Nothing can be released through a closed socket; this only clears the tracking.
-            self.releaseHeldInput()
+            // Preserve HTTP clipboard paste across transient WebSocket drops.
+            self.releaseHeldInput(preservingPaste: true)
             self.lastHIDTransition = nil
             self.isGLKVMWebSocketLost = true
         }

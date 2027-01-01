@@ -15,7 +15,15 @@ private final class SimulatedPasteBoard: URLProtocol {
         let body: String
     }
 
-    nonisolated(unsafe) static var printRequests: [PrintRequest] = []
+    private static let printRequestsLock = NSLock()
+    nonisolated(unsafe) private static var _printRequests: [PrintRequest] = []
+    static var printRequests: [PrintRequest] {
+        get { printRequestsLock.withLock { _printRequests } }
+        set { printRequestsLock.withLock { _printRequests = newValue } }
+    }
+    private static func appendPrintRequest(_ request: PrintRequest) {
+        printRequestsLock.withLock { _printRequests.append(request) }
+    }
     nonisolated(unsafe) static var deviceKeymap = "en-us"
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -32,7 +40,7 @@ private final class SimulatedPasteBoard: URLProtocol {
             bodyData = Data(#"{"ok":true,"result":{"success":true,"config":{"keymap":"\#(Self.deviceKeymap)","is_absolute_mouse":true}}}"#.utf8)
         case ("POST", "/api/hid/print"):
             let payload = String(decoding: readBody(from: request), as: UTF8.self)
-            Self.printRequests.append(PrintRequest(query: url.query ?? "", body: payload))
+            Self.appendPrintRequest(PrintRequest(query: url.query ?? "", body: payload))
             bodyData = Data(#"{"ok":true,"result":{}}"#.utf8)
         case ("GET", "/api/ws"):
             client!.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))

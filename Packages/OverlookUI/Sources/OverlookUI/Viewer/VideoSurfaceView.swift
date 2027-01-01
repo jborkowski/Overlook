@@ -295,7 +295,10 @@ struct VideoSurfaceView: View {
         }
 #if os(visionOS)
         .onChange(of: isPadInputEnabled) { _, enabled in
-            if !enabled { nextPinchRightClick = false }
+            if !enabled {
+                nextPinchRightClick = false
+                pendingVirtualModifiers = []
+            }
         }
 #endif
         .onAppear {

@@ -118,7 +118,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var onHideKeyboard: (() -> Void)?
     #if os(visionOS)
     private var nextPinchRightClick = false
-    private var rightClickGeneration: UInt64 = 0
+    private var pendingRightClickClear = false
     private var onConsumeNextPinchRightClick: (() -> Void)?
     #endif
     private let softwareKeyboard = PadSoftwareKeyboardResponder(frame: .zero)
@@ -219,7 +219,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         rightTap.require(toFail: middleTap)
         #if os(visionOS)
         rightDrag.numberOfTouchesRequired = 2
-        rightDrag.minimumPressDuration = 0.45
+        rightDrag.minimumPressDuration = 0.38
         rightDrag.allowableMovement = Self.dragAllowableMovement
         rightTap.require(toFail: rightDrag)
         #endif
@@ -369,12 +369,19 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             !self.isKeyboardCaptureEnabled || self.showsKeyboard != showsKeyboard
         #if os(visionOS)
         self.onConsumeNextPinchRightClick = onConsumeNextPinchRightClick
-        if nextPinchRightClick != self.nextPinchRightClick {
-            rightClickGeneration &+= 1
-            self.nextPinchRightClick = nextPinchRightClick
+        if !nextPinchRightClick {
+            pendingRightClickClear = false
+            self.nextPinchRightClick = false
+        } else if !pendingRightClickClear {
+            self.nextPinchRightClick = true
+        }
+        softwareKeyboard.externalPendingModifiers = pendingModifiers
+        softwareKeyboard.onClearExternalModifiers = onClearPendingModifiers
+        if pendingModifiers().isEmpty {
+            softwareKeyboard.resetPendingExternalModifierClear()
         }
         #endif
-        if videoChanged || managerChanged { releaseInput(deferRightClickClear: true) }
+        if videoChanged || managerChanged { releaseInput(deferCallbacks: true) }
         if videoChanged {
             self.videoView?.removeFromSuperview()
             self.videoView = videoView
@@ -386,16 +393,12 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         self.videoSize = videoSize
         self.inputManager = inputManager
         self.onHideKeyboard = onHideKeyboard
-        #if os(visionOS)
-        softwareKeyboard.externalPendingModifiers = pendingModifiers
-        softwareKeyboard.onClearExternalModifiers = onClearPendingModifiers
-        #endif
         self.showsKeyboard = showsKeyboard
         self.isKeyboardCaptureEnabled = isKeyboardCaptureEnabled
         self.isInputEnabled = isInputEnabled
         pointerModel.mode = touchMode
         pointerModel.clamp(to: currentVideoRect)
-        updateInputAvailability(shouldFocus: shouldFocus, deferRightClickClear: true)
+        updateInputAvailability(shouldFocus: shouldFocus, deferCallbacks: true)
     }
 
     override func layoutSubviews() {
@@ -437,9 +440,13 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         updateInputAvailability(shouldFocus: true)
     }
 
-    private func updateInputAvailability(shouldFocus: Bool, deferRightClickClear: Bool = false) {
+    private func updateInputAvailability(shouldFocus: Bool, deferCallbacks: Bool = false) {
+        #if os(visionOS)
+        softwareKeyboard.deferExternalModifierClear = deferCallbacks
+        defer { softwareKeyboard.deferExternalModifierClear = false }
+        #endif
         let enabled = canReceiveInput
-        if !enabled { releaseInput(deferRightClickClear: deferRightClickClear) }
+        if !enabled { releaseInput(deferCallbacks: deferCallbacks) }
         isUserInteractionEnabled = enabled
         gestureRecognizers?.forEach { $0.isEnabled = enabled }
         if !canReceiveKeyboard {
@@ -462,23 +469,25 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     #if os(visionOS)
     private func consumeNextPinchRightClick(deferCallback: Bool = false) {
-        guard nextPinchRightClick else { return }
+        let shouldClearBinding = nextPinchRightClick || pendingRightClickClear
         nextPinchRightClick = false
-        rightClickGeneration &+= 1
-        let token = rightClickGeneration
-        guard let callback = onConsumeNextPinchRightClick else { return }
+        guard shouldClearBinding, let callback = onConsumeNextPinchRightClick else { return }
         if deferCallback {
+            guard !pendingRightClickClear else { return }
+            pendingRightClickClear = true
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.rightClickGeneration == token else { return }
+                guard let self, self.pendingRightClickClear else { return }
+                self.pendingRightClickClear = false
                 callback()
             }
         } else {
+            pendingRightClickClear = false
             callback()
         }
     }
     #endif
 
-    private func releaseInput(deferRightClickClear: Bool = false) {
+    private func releaseInput(deferCallbacks: Bool = false) {
         if !heldKeys.isEmpty || !pointerButtons.isEmpty || isTouchDragging {
             inputManager?.releaseHeldInput(preservingPaste: true)
         }
@@ -500,9 +509,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         suppressedLeftTaps = 0
         pointerModel.resetDragGesture()
         removeVisualFeedback()
-        softwareKeyboard.clearPendingModifiers()
+        softwareKeyboard.clearPendingModifiers(deferExternalCallback: deferCallbacks)
         #if os(visionOS)
-        consumeNextPinchRightClick(deferCallback: deferRightClickClear)
+        consumeNextPinchRightClick(deferCallback: deferCallbacks)
         #endif
     }
 
@@ -513,6 +522,16 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     fileprivate func handleHardwareKey(_ key: UIKey, isDown: Bool) -> Bool {
         guard canReceiveKeyboard, let inputManager else { return false }
+        #if os(visionOS)
+        let isModifier = KeyboardHID.keyCode(for: key.keyCode).map(RemoteKeyboardShortcut.isModifierKey) ?? false
+        if isDown, !isModifier {
+            let extraModifiers = softwareKeyboard.takePendingModifiers()
+            if !extraModifiers.isEmpty {
+                inputManager.sendSpecialKey(key.keyCode, modifiers: key.modifierFlags.union(extraModifiers))
+                return true
+            }
+        }
+        #endif
         if isDown {
             if !heldKeys.contains(where: { $0.keyCode == key.keyCode }) { heldKeys.append(key) }
         } else {
@@ -721,6 +740,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         switch gesture.state {
         case .began:
             guard canReceiveMouse, pointerButtons.isEmpty, !isTouchDragging else { return }
+            #if os(visionOS)
+            consumeNextPinchRightClick()
+            #endif
             focusKeyboard()
             longPressDragButton = button
             pointerModel.resetDragGesture()
@@ -975,7 +997,12 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         if mask.contains(.secondary) { buttons.append(.right) }
         if mask.contains(.button(3)) { buttons.append(.middle) }
         for button in pointerButtons where !buttons.contains(button) { sendButton(button, isDown: false, at: point) }
-        for button in buttons where !pointerButtons.contains(button) { sendButton(button, isDown: true, at: point) }
+        for button in buttons where !pointerButtons.contains(button) {
+            #if os(visionOS)
+            consumeNextPinchRightClick()
+            #endif
+            sendButton(button, isDown: true, at: point)
+        }
         pointerButtons = buttons
     }
 }
@@ -996,6 +1023,12 @@ private final class PadSoftwareKeyboardResponder: PadKeyboardResponder, UIKeyInp
     #if os(visionOS)
     var externalPendingModifiers: (() -> UIKeyModifierFlags)?
     var onClearExternalModifiers: (() -> Void)?
+    var deferExternalModifierClear = false
+    private var pendingExternalModifierClear = false
+
+    func resetPendingExternalModifierClear() {
+        pendingExternalModifierClear = false
+    }
     #endif
 
     private var pendingModifiers: UIKeyModifierFlags = [] {
@@ -1029,21 +1062,49 @@ private final class PadSoftwareKeyboardResponder: PadKeyboardResponder, UIKeyInp
     @discardableResult
     override func resignFirstResponder() -> Bool {
         let didResign = super.resignFirstResponder()
-        if didResign { clearPendingModifiers() }
+        if didResign {
+            #if os(visionOS)
+            clearPendingModifiers(deferExternalCallback: deferExternalModifierClear)
+            #else
+            clearPendingModifiers()
+            #endif
+        }
         return didResign
     }
 
-    func clearPendingModifiers() {
+    func clearPendingModifiers(deferExternalCallback: Bool = false) {
         pendingModifiers = []
         #if os(visionOS)
-        onClearExternalModifiers?()
+        guard let callback = onClearExternalModifiers else { return }
+        if deferExternalCallback {
+            guard externalPendingModifiers?().isEmpty == false else { return }
+            guard !pendingExternalModifierClear else { return }
+            pendingExternalModifierClear = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pendingExternalModifierClear else { return }
+                self.pendingExternalModifierClear = false
+                callback()
+            }
+        } else {
+            pendingExternalModifierClear = false
+            callback()
+        }
         #endif
     }
 
-    private func takePendingModifiers() -> UIKeyModifierFlags {
+    fileprivate func takePendingModifiers() -> UIKeyModifierFlags {
         #if os(visionOS)
-        let modifiers = externalPendingModifiers?() ?? pendingModifiers
-        clearPendingModifiers()
+        guard !pendingExternalModifierClear else {
+            pendingModifiers = []
+            return []
+        }
+        let external = externalPendingModifiers?() ?? []
+        let modifiers = external.isEmpty ? pendingModifiers : external
+        if !external.isEmpty {
+            clearPendingModifiers(deferExternalCallback: deferExternalModifierClear)
+        } else {
+            pendingModifiers = []
+        }
         return modifiers
         #else
         let modifiers = pendingModifiers

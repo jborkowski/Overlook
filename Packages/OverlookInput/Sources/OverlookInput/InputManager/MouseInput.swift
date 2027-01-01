@@ -125,11 +125,15 @@ extension InputManager {
                 }
 
                 if self.transportMode == .glkvmWebSocket, let ws = self.glkvmWebSocketClient {
-                    if isAbsolute, let move = absoluteMove {
-                        try? await ws.sendHidMouseMove(toX: move.toX, toY: move.toY)
-                    } else if let move = relativeMove {
-                        await Self.sendRelativeMouseMove(move, through: ws)
-                    }
+                    await self.enqueueHIDTransition { [weak self] in
+                        guard let self, self.glkvmWebSocketClient === ws, self.isMouseCaptureEnabled,
+                              !self.isTypingPassword, self.isGLKVMAbsoluteMouseMode == isAbsolute else { return }
+                        if isAbsolute, let move = absoluteMove {
+                            try? await ws.sendHidMouseMove(toX: move.toX, toY: move.toY)
+                        } else if let move = relativeMove {
+                            await Self.sendRelativeMouseMove(move, through: ws)
+                        }
+                    }.value
                 }
 
                 try? await Task.sleep(nanoseconds: self.mouseMoveSendIntervalNs)
@@ -263,9 +267,16 @@ extension InputManager {
            let ws = glkvmWebSocketClient {
             let shouldMove = !isTypingPassword && isGLKVMAbsoluteMouseMode && isNormalized(event.position)
             let absolutePoint = shouldMove ? glkvmAbsolutePoint(fromNormalized: event.position) : nil
+            // A button's position supersedes queued hover motion. Relative deltas
+            // must instead be sent on the same side of the press/release as received.
+            if shouldMove { pendingAbsoluteMouseMove = nil }
+            let relativeMove = pendingRelativeMouseMove
+            pendingRelativeMouseMove = nil
             enqueueHIDTransition {
                 if let absolutePoint {
                     try? await ws.sendHidMouseMove(toX: absolutePoint.0, toY: absolutePoint.1)
+                } else if let relativeMove {
+                    await Self.sendRelativeMouseMove(relativeMove, through: ws)
                 }
                 try? await ws.sendHidMouseButton(button: button, state: event.isDown)
             }

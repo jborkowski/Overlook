@@ -5,7 +5,7 @@ import Foundation
 import Network
 import OverlookDevice
 import OverlookFoundation
-import OverlookInput
+@testable import OverlookInput
 import Testing
 
 /// Captures `/api/hid/print` and `/api/system/get_config` requests in memory.
@@ -69,7 +69,7 @@ private final class SimulatedPasteBoard: URLProtocol {
     }
 }
 
-/// Minimal local WebSocket listener on 127.0.0.1:8080 to capture binary HID key frames.
+/// Minimal local WebSocket listener to capture binary HID frames.
 private final class LocalHIDWebSocketServer: @unchecked Sendable {
     struct KeyFrame: Equatable, Sendable {
         let key: String
@@ -79,18 +79,19 @@ private final class LocalHIDWebSocketServer: @unchecked Sendable {
     private let listener: NWListener
     private let lock = NSLock()
     private var connections: [NWConnection] = []
-    private var frames: [KeyFrame] = []
+    private var frames: [Data] = []
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var connectionWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init?() async {
+    var port: UInt16? { listener.port?.rawValue }
+
+    init?(port: NWEndpoint.Port = 8080) async {
         let wsOptions = NWProtocolWebSocket.Options()
         wsOptions.autoReplyPing = true
         let params = NWParameters.tcp
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
         params.allowLocalEndpointReuse = true
-        guard let port = NWEndpoint.Port(rawValue: 8080),
-              let listener = try? NWListener(using: params, on: port) else {
+        guard let listener = try? NWListener(using: params, on: port) else {
             return nil
         }
         self.listener = listener
@@ -160,11 +161,8 @@ private final class LocalHIDWebSocketServer: @unchecked Sendable {
             guard let self else { return }
             if let data, !data.isEmpty,
                let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata,
-               meta.opcode == .binary,
-               data.count >= 2, data[0] == 0x01 {
-                let isDown = data[1] == 0x01
-                let key = String(decoding: data.dropFirst(2), as: UTF8.self)
-                self.record(KeyFrame(key: key, isDown: isDown))
+               meta.opcode == .binary {
+                self.record(data)
             }
             if error == nil {
                 self.receiveNext(on: conn)
@@ -172,7 +170,7 @@ private final class LocalHIDWebSocketServer: @unchecked Sendable {
         }
     }
 
-    private func record(_ frame: KeyFrame) {
+    private func record(_ frame: Data) {
         let toWake: [CheckedContinuation<Void, Never>] = lock.withLock {
             frames.append(frame)
             let w = waiters
@@ -183,12 +181,25 @@ private final class LocalHIDWebSocketServer: @unchecked Sendable {
     }
 
     func waitForFrames(count: Int) async -> [KeyFrame] {
+        func isKeyFrame(_ data: Data) -> Bool { data.count >= 2 && data.first == 0x01 }
+        let captured = await waitForFrames { $0.filter(isKeyFrame).count >= count }
+        return captured.filter(isKeyFrame).map {
+            KeyFrame(key: String(decoding: $0.dropFirst(2), as: UTF8.self), isDown: $0[1] == 0x01)
+        }
+    }
+
+    func waitForFrames(before marker: Data) async -> [Data] {
+        let captured = await waitForFrames { $0.contains(marker) }
+        return Array(captured.prefix { $0 != marker })
+    }
+
+    private func waitForFrames(until isComplete: ([Data]) -> Bool) async -> [Data] {
         while true {
             let current = lock.withLock { frames }
-            if current.count >= count { return current }
+            if isComplete(current) { return current }
             await withCheckedContinuation { continuation in
                 lock.withLock {
-                    if frames.count >= count {
+                    if isComplete(frames) {
                         continuation.resume()
                     } else {
                         waiters.append(continuation)
@@ -533,6 +544,70 @@ struct KeyboardMappingTests {
             ])
             wsInput.setGLKVMClient(nil)
         }
+    }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func absoluteMouseClickDiscardsPendingMove() async throws {
+        let viewSize = CGSize(width: 1, height: 1)
+        let clickPoint = CGPoint(x: 1, y: 0)
+        let frames = try await captureMouseClickFrames(absolute: true) { input in
+            input.handleVideoMouseMove(pointInView: .zero, viewSize: viewSize, videoSize: nil)
+            input.handleVideoMouseButton(button: .left, isDown: true, pointInView: clickPoint, viewSize: viewSize, videoSize: nil)
+            input.handleVideoMouseButton(button: .left, isDown: false, pointInView: clickPoint, viewSize: viewSize, videoSize: nil)
+        }
+
+        let clickTarget = Data([0x03, 0x7F, 0xFF, 0x80, 0x01]) // (32767, -32767)
+        #expect(frames == [clickTarget, leftButtonFrame(isDown: true), clickTarget, leftButtonFrame(isDown: false)])
+    }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func relativeMouseClickFlushesPendingDeltasBeforeEachButtonTransition() async throws {
+        let viewSize = CGSize(width: 1, height: 1)
+        let frames = try await captureMouseClickFrames(absolute: false) { input in
+            input.handleVideoMouseMove(pointInView: .zero, deltaInView: CGSize(width: 7, height: -3), viewSize: viewSize, videoSize: nil)
+            input.handleVideoMouseButton(button: .left, isDown: true, pointInView: .zero, viewSize: viewSize, videoSize: nil)
+            input.handleVideoMouseMove(pointInView: .zero, deltaInView: CGSize(width: -4, height: 9), viewSize: viewSize, videoSize: nil)
+            input.handleVideoMouseButton(button: .left, isDown: false, pointInView: .zero, viewSize: viewSize, videoSize: nil)
+        }
+
+        #expect(frames == [
+            Data([0x04, 0x00, 7, 0xFD]), // (7, -3)
+            leftButtonFrame(isDown: true),
+            Data([0x04, 0x00, 0xFC, 9]), // (-4, 9)
+            leftButtonFrame(isDown: false),
+        ])
+    }
+
+    @MainActor
+    private func captureMouseClickFrames(absolute: Bool, send: (InputManager) -> Void) async throws -> [Data] {
+        let server = try #require(await LocalHIDWebSocketServer(port: .any))
+        defer { server.stop() }
+        let port = try #require(server.port)
+        let ws = GLKVMClient.WebSocketClient(
+            session: URLSession(configuration: .ephemeral),
+            request: URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/api/ws")!)
+        )
+        await ws.connect()
+
+        let input = InputManager()
+        // Attach the loopback socket directly so device-config refresh cannot change the mouse mode.
+        input.glkvmWebSocketClient = ws
+        defer { input.disconnectGLKVMWebSocket() }
+        input.setGLKVMAbsoluteMouseMode(absolute)
+        input.isMouseCaptureEnabled = true
+        send(input)
+
+        // Drain both send paths and mark the end on the wire to catch any late moves.
+        await input.mouseMoveSenderTask?.value
+        await input.lastHIDTransition?.value
+        try await ws.sendHidKey(key: "F24", state: false)
+        return await server.waitForFrames(before: Data([0x01, 0x00] + Array("F24".utf8)))
+    }
+
+    private func leftButtonFrame(isDown: Bool) -> Data {
+        Data([0x02, isDown ? 0x01 : 0x00] + Array("left".utf8))
     }
 }
 #endif

@@ -108,6 +108,49 @@ class PadKeyboardResponder: UIView {
     }
 }
 
+#if os(visionOS)
+// A pinch can drift farther than UIKit's tap tolerance as the fingers close.
+private final class PinchTapRecognizer: UIGestureRecognizer {
+    private var origin: CGPoint?
+    static let allowableMovement: CGFloat = 22
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard origin == nil, touches.count == 1, let touch = touches.first else {
+            state = .failed
+            return
+        }
+        origin = touch.location(in: view)
+    }
+
+    private func isWithinTolerance(_ touches: Set<UITouch>) -> Bool {
+        guard let origin, let point = touches.first?.location(in: view) else { return false }
+        return hypot(point.x - origin.x, point.y - origin.y) <= Self.allowableMovement
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if !isWithinTolerance(touches) { state = .failed }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = isWithinTolerance(touches) ? .recognized : .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .failed
+    }
+
+    override func location(in target: UIView?) -> CGPoint {
+        guard let origin, let view else { return super.location(in: target) }
+        return view.convert(origin, to: target)
+    }
+
+    override func reset() {
+        super.reset()
+        origin = nil
+    }
+}
+#endif
+
 final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDelegate {
     private weak var videoView: WebRTCManager.VideoRendererView?
     private var videoSize: CGSize?
@@ -145,7 +188,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
 
     private static let dragAllowableMovement: CGFloat = {
         #if os(visionOS)
-        22
+        PinchTapRecognizer.allowableMovement
         #else
         14
         #endif
@@ -179,7 +222,11 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     }
 
     private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover))
+    #if os(visionOS)
+    private lazy var leftTap = PinchTapRecognizer(target: self, action: #selector(handleTap))
+    #else
     private lazy var leftTap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+    #endif
     private lazy var rightTap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
     private lazy var middleTap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
     private lazy var touchMove = UIPanGestureRecognizer(target: self, action: #selector(handleTouchMove))
@@ -218,6 +265,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         middleTap.numberOfTouchesRequired = 3
         rightTap.require(toFail: middleTap)
         #if os(visionOS)
+        touchMove.require(toFail: leftTap)
         rightDrag.numberOfTouchesRequired = 2
         rightDrag.minimumPressDuration = 0.38
         rightDrag.allowableMovement = Self.dragAllowableMovement
@@ -665,7 +713,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         lastHoverPoint = point
     }
 
-    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+    @objc private func handleTap(_ gesture: UIGestureRecognizer) {
         guard canReceiveMouse, pointerButtons.isEmpty else { return }
         if gesture === leftTap {
             if suppressedLeftTaps > 0 {
@@ -898,7 +946,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             pointerModel.syncIndirectPointer(at: point, in: currentVideoRect)
         }
         pointerTouches.formUnion(pointers)
-        if let mask = event?.buttonMask {
+        if let mask = event?.buttonMask, !mask.isEmpty {
             reconcilePointerButtons(mask, at: point)
         } else if isStarting {
             reconcilePointerButtons(.primary, at: point)
@@ -923,7 +971,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         if isOverVideo(point) {
             pointerModel.syncIndirectPointer(at: point, in: currentVideoRect)
         }
-        if let mask = event?.buttonMask { reconcilePointerButtons(mask, at: point) }
+        if let mask = event?.buttonMask, !mask.isEmpty { reconcilePointerButtons(mask, at: point) }
         if !pointerButtons.isEmpty { moveMouse(to: point, from: touch.previousLocation(in: self)) }
     }
 
@@ -960,10 +1008,11 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         if isOverVideo(point) {
             pointerModel.syncIndirectPointer(at: point, in: currentVideoRect)
         }
-        if let mask = event?.buttonMask {
-            reconcilePointerButtons(mask, at: point)
-        } else if pointerTouches.isEmpty {
+        // visionOS can still include the released button in the final event's mask.
+        if pointerTouches.isEmpty {
             reconcilePointerButtons([], at: point)
+        } else if let mask = event?.buttonMask {
+            reconcilePointerButtons(mask, at: point)
         }
         if pointerButtons.isEmpty { lastHoverPoint = nil }
     }

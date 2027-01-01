@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 #if canImport(CoreVideo)
 import CoreVideo
 #endif
@@ -98,7 +99,9 @@ private struct InboundRTPStats {
 @Observable
 @MainActor
 class WebRTCManager: NSObject {
-    var videoView: RTCMTLNSVideoView?
+    typealias VideoRendererView = NSView & RTCVideoRenderer
+
+    var videoView: VideoRendererView?
     var isConnected = false
     var latency: Int = 0
     // OCR reads these on demand without triggering SwiftUI body invalidation.
@@ -135,7 +138,6 @@ class WebRTCManager: NSObject {
     }
     @ObservationIgnored private let audioDefaults: UserDefaults
     @ObservationIgnored private var streamGeneration = UUID()
-    var preferLowLatencyPlayout = true
     var isConnecting = false
     var hasEverConnectedToStream = false
     var isStreamStalled = false
@@ -190,15 +192,25 @@ class WebRTCManager: NSObject {
     @ObservationIgnored private var janusKeepAliveTimer: Timer?
     @ObservationIgnored private var janusWaiters: [String: CheckedContinuation<SendableBox<[String: Any]>, Error>] = [:]
     
+    @ObservationIgnored private let makeVideoView: @MainActor () -> VideoRendererView?
     @ObservationIgnored private let requestMicrophoneAccess: () async -> Bool
 
     override convenience init() {
-        self.init(requestMicrophoneAccess: Self.ensureMicrophoneAccess)
+        self.init(makeVideoView: { nil })
     }
 
-    init(audioDefaults: UserDefaults = .standard, requestMicrophoneAccess: @escaping () async -> Bool) {
+    convenience init(makeVideoView: @escaping @MainActor () -> VideoRendererView?) {
+        self.init(makeVideoView: makeVideoView, requestMicrophoneAccess: Self.ensureMicrophoneAccess)
+    }
+
+    init(
+        audioDefaults: UserDefaults = .standard,
+        makeVideoView: @escaping @MainActor () -> VideoRendererView? = { nil },
+        requestMicrophoneAccess: @escaping () async -> Bool
+    ) {
         self.audioDefaults = audioDefaults
         self.audioSettings = ConnectionAudioSettings(defaults: audioDefaults)
+        self.makeVideoView = makeVideoView
         self.requestMicrophoneAccess = requestMicrophoneAccess
         super.init()
     }
@@ -232,7 +244,7 @@ class WebRTCManager: NSObject {
         }
 
         if videoView == nil {
-            videoView = RTCMTLNSVideoView(frame: .zero)
+            videoView = makeVideoView()
         }
     }
 
@@ -357,7 +369,7 @@ class WebRTCManager: NSObject {
 
         do {
             if videoView == nil {
-                videoView = RTCMTLNSVideoView(frame: .zero)
+                videoView = makeVideoView()
             }
             
             // Create peer connection
@@ -491,21 +503,6 @@ class WebRTCManager: NSObject {
             videoView.needsLayout = true
             videoView.needsDisplay = true
             isVideoViewAttached = true
-        }
-    }
-
-    func setPreferLowLatencyPlayout(_ enabled: Bool) {
-        preferLowLatencyPlayout = enabled
-        applyPlayoutDelayHintIfPossible()
-    }
-
-    private func applyPlayoutDelayHintIfPossible() {
-        guard let peerConnection else { return }
-        guard preferLowLatencyPlayout else { return }
-        for receiver in peerConnection.receivers {
-            guard let kind = receiver.track?.kind else { continue }
-            guard kind == "video" || kind == "audio" else { continue }
-            WebRTCFactoryBuilder.setPlayoutDelayHintIfSupportedFor(receiver, seconds: 0.0)
         }
     }
     
@@ -1457,11 +1454,9 @@ extension WebRTCManager: RTCPeerConnectionDelegate {
                let track = trackBox.value as? RTCAudioTrack {
                 track.isEnabled = self.audioEnabled
                 track.source.volume = self.playbackVolume
-                self.applyPlayoutDelayHintIfPossible()
                 return
             }
             guard let videoPC = self.peerConnection, pcID == ObjectIdentifier(videoPC) else { return }
-            self.applyPlayoutDelayHintIfPossible()
             guard let track = trackBox.value as? RTCVideoTrack else { return }
             self.videoTrack = track
             self.isVideoViewAttached = false

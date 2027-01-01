@@ -37,6 +37,8 @@
 		01000039 /* ConnectionNameEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000039 /* ConnectionNameEditor.swift */; };
 		0100003A /* AppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003A /* AppIntents.swift */; };
 		0100003B /* PowerProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003B /* PowerProfile.swift */; };
+		0100003C /* MetalVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200003C /* MetalVideoView.swift */; };
+		0100003D /* VideoShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 0200003D /* VideoShaders.metal */; };
 		6F8FD783960D41AAAAA484CD /* SessionRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C153617ED81413883D96BC2 /* SessionRecovery.swift */; };
 /* End PBXBuildFile section */
 
@@ -75,6 +77,8 @@
 		02000039 /* ConnectionNameEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionNameEditor.swift; sourceTree = "<group>"; };
 		0200003A /* AppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntents.swift; sourceTree = "<group>"; };
 		0200003B /* PowerProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerProfile.swift; sourceTree = "<group>"; };
+		0200003C /* MetalVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalVideoView.swift; sourceTree = "<group>"; };
+		0200003D /* VideoShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = VideoShaders.metal; sourceTree = "<group>"; };
 		03000001 /* Overlook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Overlook.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7C153617ED81413883D96BC2 /* SessionRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecovery.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -107,6 +111,8 @@
 				02000022 /* WindowSizeMenu.swift */,
 				02000019 /* ContentControlBar.swift */,
 				0200001A /* VideoSurfaceView.swift */,
+				0200003C /* MetalVideoView.swift */,
+				0200003D /* VideoShaders.metal */,
 				02000017 /* OCRViews.swift */,
 				02000018 /* ConnectSheets.swift */,
 				02000016 /* WebUISettingsPanel.swift */,
@@ -230,6 +236,8 @@
 				01000020 /* WindowSizeMenu.swift in Sources */,
 				0100001A /* ContentControlBar.swift in Sources */,
 				0100001B /* VideoSurfaceView.swift in Sources */,
+				0100003C /* MetalVideoView.swift in Sources */,
+				0100003D /* VideoShaders.metal in Sources */,
 				01000017 /* WebUISettingsPanel.swift in Sources */,
 				01000018 /* OCRViews.swift in Sources */,
 				01000019 /* ConnectSheets.swift in Sources */,
@@ -390,7 +398,7 @@
 				CODE_SIGN_ENTITLEMENTS = Overlook/Overlook.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"Overlook/Preview Content\"";
 				DEVELOPMENT_TEAM = ATQ45662TX;
@@ -404,7 +412,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.3.0;
+				MARKETING_VERSION = 1.5.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -Wno-deprecated-declarations";
 				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -422,7 +430,7 @@
 				CODE_SIGN_ENTITLEMENTS = Overlook/Overlook.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"Overlook/Preview Content\"";
 				DEVELOPMENT_TEAM = ATQ45662TX;
@@ -436,7 +444,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.3.0;
+				MARKETING_VERSION = 1.5.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -Wno-deprecated-declarations";
 				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook;
 				PRODUCT_NAME = "$(TARGET_NAME)";

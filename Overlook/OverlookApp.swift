@@ -109,7 +109,11 @@ struct InputModeCommands: Commands {
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
+#if canImport(WebRTC)
+    let webRTCManager = WebRTCManager(makeVideoView: { MetalVideoView(frame: .zero) })
+#else
     let webRTCManager = WebRTCManager()
+#endif
     let inputManager = InputManager()
     let ocrManager = OCRManager()
     let kvmDeviceManager = KVMDeviceManager()

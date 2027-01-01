@@ -15,7 +15,7 @@ done
 
 The same two configurations run in GitHub Actions. [Xcode workflow](../.github/workflows/objective-c-xcode.yml)
 
-## Run the thirteen Swift suites
+## Run the seventeen Swift suites
 
 Paste the following into Bash. Each test executable prints its result and exits with an error on failure. Binaries go into a new temporary directory.
 
@@ -36,23 +36,27 @@ Paste the following into Bash. Each test executable prints its result and exits 
   check CaptureFrameColor Overlook/CaptureFrame.swift
   check DisplayProfile Overlook/DisplayProfile.swift
   check SessionRecovery Overlook/SessionRecovery.swift
+  check PowerProfile Overlook/PowerProfile.swift
   check DeviceSelection "${shared[@]}" Tests/TestCredentials.swift
   check SessionSafety "${shared[@]}" Tests/TestCredentials.swift Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
   check SignIn "${shared[@]}"
   check ATXPower "${shared[@]}"
   check ATXClient "${shared[@]}"
   check SystemConfig "${shared[@]}"
+  check HardwareConfig "${shared[@]}"
+  check KeyboardMapping "${shared[@]}" Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
+  check RemoteLoginPassword "${shared[@]}" Tests/TestCredentials.swift Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
   check VirtualMedia "${shared[@]}" Overlook/VirtualMedia.swift
   check TLSPinning "${shared[@]}"
   check AppIntents "${shared[@]}" Tests/TestCredentials.swift
 )
 ```
 
-The suites cover keyboard capture and clipboard routing, frame color and opacity, display data, reconnect decisions, device selection and preferences, 2FA sign-in and saved passwords, ATX state and requests, device settings saves, virtual-drive transfers, TLS certificate pinning, and App Intents / `overlook://` URL routing. Device tests use isolated preferences and a fake credential store. The session suite holds HID and paste requests in memory to check disconnect and cancellation while the requests are in flight. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
+The suites cover keyboard capture and clipboard routing, frame color and opacity, display data, reconnect decisions, power profiles, device selection and preferences, 2FA sign-in and saved passwords, ATX state and requests, device and hardware settings saves, keyboard/paste mapping, remote login password typing, virtual-drive transfers, TLS certificate pinning, and App Intents / `overlook://` URL routing. Device tests use isolated preferences and a fake credential store. The session suite holds HID and paste requests in memory to check disconnect and cancellation while the requests are in flight. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
 
-## Check the microphone preference with WebRTC
+## Check the WebRTC-linked suites
 
-After the Debug build above, run the session suite again with the pinned WebRTC framework. It exercises the real settings getter and connection path. The fixture checks that the signaling URL is invalid before starting, so no socket opens and the test never needs a microphone or a KVM.
+After the Debug build above, run the session and Metal renderer suites against the pinned WebRTC framework. `SessionSafety` exercises the real settings getter and connection path (with an invalid signaling URL so no socket opens and no microphone or KVM is needed). `MetalVideoView` compiles `Overlook/VideoShaders.metal` and verifies event-driven rendering, zero-copy `CVPixelBuffer` color conversion, cropping, rotation, and `RTCI420Buffer` upload deduplication on GPU.
 
 ```bash
 (
@@ -67,6 +71,10 @@ After the Debug build above, run the session suite again with the pinned WebRTC 
     Overlook/{CoreAudioDevices,WebRTCAudioDevice,WebRTCManager,ExclusiveKeyboard,InputManager}.swift \
     "$out/builder.o" Tests/{TestCredentials,SessionSafetyTests}.swift -o "$out/SessionSafety"
   "$out/SessionSafety"
+
+  xcrun swiftc -swift-version 6 -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
+    Overlook/MetalVideoView.swift Tests/MetalVideoViewTests.swift -o "$out/MetalVideoView"
+  "$out/MetalVideoView"
 )
 ```
 

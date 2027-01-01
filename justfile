@@ -1,7 +1,7 @@
 # Release and verification recipes for Overlook (me.thebo.Overlook).
 
 # Build, thin to arm64, sign with Apple Development (ATQ45662TX), package DMG/ZIP, and upload GitHub Release.
-release-arm64 version="1.3.0" identity="5BDF839BECCCADF1DEC070617558E7CFD076261B":
+release-arm64 version="1.5.0" identity="5BDF839BECCCADF1DEC070617558E7CFD076261B":
     #!/usr/bin/env bash
     set -euo pipefail
     stage=".build/release/stage"

@@ -49,10 +49,30 @@ jobs:
             -configuration "${{ matrix.configuration }}" \
             -sdk macosx \
             -destination "platform=macOS" \
+            -derivedDataPath .build/Development \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
+
+      - name: Run WebRTC-linked Swift tests (Debug)
+        if: matrix.configuration == 'Debug'
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d)"
+          framework="$PWD/.build/Development/Build/Products/Debug"
+          xcrun clang -fobjc-arc -fmodules -Wno-deprecated-declarations -F "$framework" \
+            -c Overlook/WebRTCFactoryBuilder.m -o "$out/builder.o"
+          xcrun swiftc -swift-version 6 -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
+            -Xcc -Wno-deprecated-declarations -import-objc-header Overlook/Overlook-Bridging-Header.h \
+            Overlook/{AppIntents,ATXPower,ConnectSheets,GLKVMClient,KVMDeviceManager,JSONValue,RemoteKeyboardShortcuts}.swift \
+            Overlook/{CoreAudioDevices,WebRTCAudioDevice,WebRTCManager,ExclusiveKeyboard,InputManager}.swift \
+            "$out/builder.o" Tests/{TestCredentials,SessionSafetyTests}.swift -o "$out/SessionSafety"
+          "$out/SessionSafety"
+
+          xcrun swiftc -swift-version 6 -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
+            Overlook/MetalVideoView.swift Tests/MetalVideoViewTests.swift -o "$out/MetalVideoView"
+          "$out/MetalVideoView"
 
   test:
     name: Standalone Swift Tests (macOS)
@@ -79,12 +99,16 @@ jobs:
           check CaptureFrameColor Overlook/CaptureFrame.swift
           check DisplayProfile Overlook/DisplayProfile.swift
           check SessionRecovery Overlook/SessionRecovery.swift
+          check PowerProfile Overlook/PowerProfile.swift
           check DeviceSelection "${shared[@]}" Tests/TestCredentials.swift
           check SessionSafety "${shared[@]}" Tests/TestCredentials.swift Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
           check SignIn "${shared[@]}"
           check ATXPower "${shared[@]}"
           check ATXClient "${shared[@]}"
           check SystemConfig "${shared[@]}"
+          check HardwareConfig "${shared[@]}"
+          check KeyboardMapping "${shared[@]}" Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
+          check RemoteLoginPassword "${shared[@]}" Tests/TestCredentials.swift Overlook/{ExclusiveKeyboard,WebRTCManager,InputManager}.swift
           check VirtualMedia "${shared[@]}" Overlook/VirtualMedia.swift
           check TLSPinning "${shared[@]}"
           check AppIntents "${shared[@]}" Tests/TestCredentials.swift

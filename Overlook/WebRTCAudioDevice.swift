@@ -317,6 +317,8 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
         frames: UInt32
     ) -> OSStatus {
         guard let unit = inputUnit, let delegate, let bufferList = inputBufferList else { return noErr }
+        guard frames <= inputBufferCapacityFrames else { return kAudioUnitErr_TooManyFramesToProcess }
+        bufferList.pointee.mBuffers.mDataByteSize = frames * UInt32(inputChannels * MemoryLayout<Int16>.size)
         var renderFlags = AudioUnitRenderActionFlags(rawValue: 0)
         let status = AudioUnitRender(unit, &renderFlags, timeStamp, 1, frames, bufferList)
         guard status == noErr else { return status }

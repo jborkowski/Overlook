@@ -750,7 +750,7 @@ struct WebUISettingsPanel: View {
         Section {
             Picker("Processing", selection: configBinding(
                 get: { $0.videoProcessing },
-                set: { $0.videoProcessing = $1; webRTCManager.setPreferLowLatencyPlayout($1 == "low_latency_first") },
+                set: { $0.videoProcessing = $1 },
                 defaultValue: "low_latency_first"
             )) {
                 if let mode = config?.videoProcessing, !processingOptions.contains(where: { $0.0 == mode }) {
@@ -1393,7 +1393,6 @@ struct WebUISettingsPanel: View {
             self.deviceConfig = config
             inputManager.setGLKVMAbsoluteMouseMode(config.isAbsoluteMouse)
             inputManager.setDeviceKeymap(config.keymap)
-            webRTCManager.setPreferLowLatencyPlayout(config.videoProcessing == "low_latency_first")
             self.keymaps = km
             self.streamerState = st
             self.currentEdid = edidValue
@@ -1644,7 +1643,6 @@ struct WebUISettingsPanel: View {
             self.config = pageConfig(onTopOf: updated, sent: config)
             inputManager.setGLKVMAbsoluteMouseMode(updated.isAbsoluteMouse)
             inputManager.setDeviceKeymap(updated.keymap)
-            syncPlayoutPreference()
         } catch {
             // The request can have reached the device although its reply did not arrive. Ask
             // the device what it stores now, so the page shows that and the next save is
@@ -1663,15 +1661,7 @@ struct WebUISettingsPanel: View {
                 inputManager.setGLKVMAbsoluteMouseMode(stored.isAbsoluteMouse)
                 inputManager.setDeviceKeymap(stored.keymap)
             }
-            syncPlayoutPreference()
         }
-    }
-
-    /// The video processing picker sets the playout preference when it is used. After a save
-    /// the page can show another value, the device's, so the preference follows the page.
-    @MainActor private func syncPlayoutPreference() {
-        guard let config else { return }
-        webRTCManager.setPreferLowLatencyPlayout(config.videoProcessing == "low_latency_first")
     }
 
     /// What the page shows after a save: the device's settings, with a change made on the page

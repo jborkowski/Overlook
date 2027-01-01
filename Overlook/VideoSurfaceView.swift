@@ -394,7 +394,7 @@ struct VideoSurfaceView: View {
 
 #if canImport(WebRTC)
 struct VideoViewRepresentable: NSViewRepresentable {
-    let videoView: RTCMTLNSVideoView
+    let videoView: WebRTCManager.VideoRendererView
     let isWindowDragEnabled: Bool
     let isMouseMoveEnabled: Bool
     let onMouseMove: (CGPoint, CGSize) -> Void
@@ -436,7 +436,7 @@ final class TrackingContainerView: NSView {
 
     private var trackingAreaRef: NSTrackingArea?
 
-    private weak var embeddedVideoView: RTCMTLNSVideoView?
+    private weak var embeddedVideoView: WebRTCManager.VideoRendererView?
     private var embeddedConstraints: [NSLayoutConstraint] = []
 
     override init(frame frameRect: NSRect) {
@@ -479,7 +479,7 @@ final class TrackingContainerView: NSView {
         trackingAreaRef = area
     }
 
-    func embedVideoViewIfNeeded(_ videoView: RTCMTLNSVideoView) {
+    func embedVideoViewIfNeeded(_ videoView: WebRTCManager.VideoRendererView) {
         guard embeddedVideoView !== videoView else { return }
 
         if !embeddedConstraints.isEmpty {

@@ -1,24 +1,10 @@
 import Foundation
 import Vision
-import AppKit
 import Observation
-import Synchronization
-
-private struct OCRConfig: Sendable {
-    var version: UInt64 = 0
-    var recognitionLevel: VNRequestTextRecognitionLevel = .accurate
-    var recognitionUsesLanguageCorrection = true
-    var observationLevel: VNRequestTextRecognitionLevel = .fast
-    var observationUsesLanguageCorrection = false
-    var languages: [String] = ["en-US", "en-GB"]
-    var minimumTextHeight: Float = 0
-}
 
 private final class OCRRequestCache: @unchecked Sendable {
     var recognition: VNRecognizeTextRequest?
-    var recognitionVersion: UInt64 = .max
     var observation: VNRecognizeTextRequest?
-    var observationVersion: UInt64 = .max
 }
 
 @Observable
@@ -28,7 +14,6 @@ class OCRManager {
     var lastRecognizedText = ""
     var recognizedRegions: [TextRegion] = []
 
-    @ObservationIgnored nonisolated private let ocrConfig = Mutex(OCRConfig())
     @ObservationIgnored nonisolated private let requestCache = OCRRequestCache()
     @ObservationIgnored nonisolated private let ocrQueue = DispatchQueue(label: "com.overlook.ocr", qos: .utility)
 
@@ -36,30 +21,19 @@ class OCRManager {
 
     nonisolated private func configuredRequest(
         for keyPath: ReferenceWritableKeyPath<OCRRequestCache, VNRecognizeTextRequest?>,
-        versionKeyPath: ReferenceWritableKeyPath<OCRRequestCache, UInt64>,
-        level: KeyPath<OCRConfig, VNRequestTextRecognitionLevel>,
-        languageCorrection: KeyPath<OCRConfig, Bool>,
-        autoDetectLanguage: (OCRConfig) -> Bool
+        level: VNRequestTextRecognitionLevel,
+        usesLanguageCorrection: Bool,
+        automaticallyDetectsLanguage: Bool
     ) -> VNRecognizeTextRequest {
-        let config = ocrConfig.withLock { $0 }
-        let request: VNRecognizeTextRequest
-        let needsConfigure: Bool
         if let existing = requestCache[keyPath: keyPath] {
-            request = existing
-            needsConfigure = requestCache[keyPath: versionKeyPath] != config.version
-        } else {
-            request = VNRecognizeTextRequest()
-            requestCache[keyPath: keyPath] = request
-            needsConfigure = true
+            return existing
         }
-        if needsConfigure {
-            request.recognitionLevel = config[keyPath: level]
-            request.usesLanguageCorrection = config[keyPath: languageCorrection]
-            request.recognitionLanguages = config.languages
-            request.automaticallyDetectsLanguage = autoDetectLanguage(config)
-            request.minimumTextHeight = config.minimumTextHeight
-            requestCache[keyPath: versionKeyPath] = config.version
-        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = level
+        request.usesLanguageCorrection = usesLanguageCorrection
+        request.recognitionLanguages = ["en-US", "en-GB"]
+        request.automaticallyDetectsLanguage = automaticallyDetectsLanguage
+        requestCache[keyPath: keyPath] = request
         return request
     }
 
@@ -112,10 +86,9 @@ class OCRManager {
     nonisolated private func performTextRecognition(inNormalizedROI region: CGRect, pixelBuffer: CVPixelBuffer) -> Result<String, Error> {
         let request = configuredRequest(
             for: \.recognition,
-            versionKeyPath: \.recognitionVersion,
-            level: \.recognitionLevel,
-            languageCorrection: \.recognitionUsesLanguageCorrection,
-            autoDetectLanguage: { _ in true }
+            level: .accurate,
+            usesLanguageCorrection: true,
+            automaticallyDetectsLanguage: true
         )
 
         let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -169,10 +142,9 @@ class OCRManager {
     nonisolated private func performTextDetection(in pixelBuffer: CVPixelBuffer) -> Result<[TextRegion], Error> {
         let request = configuredRequest(
             for: \.observation,
-            versionKeyPath: \.observationVersion,
-            level: \.observationLevel,
-            languageCorrection: \.observationUsesLanguageCorrection,
-            autoDetectLanguage: { $0.observationLevel != .fast || $0.languages.isEmpty }
+            level: .fast,
+            usesLanguageCorrection: false,
+            automaticallyDetectsLanguage: false
         )
 
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
@@ -215,36 +187,6 @@ class OCRManager {
 
         return CGRect(x: x, y: y, width: roiW, height: roiH)
     }
-    
-    // MARK: - Advanced OCR Features
-    
-    func copyTextToClipboard(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
-    
-    func getTextAtLocation(_ point: CGPoint, in pixelBuffer: CVPixelBuffer?) async throws -> String {
-        // First detect all text regions
-        let regions = try await detectTextRegions(in: pixelBuffer)
-        
-        // Find the region that contains the click point
-        for region in regions {
-            if region.boundingBox.contains(point) {
-                return region.text
-            }
-        }
-        
-        // If no region contains the point, perform OCR in a small area around the point
-        let smallRegion = CGRect(
-            x: max(0, point.x - 0.05),
-            y: max(0, point.y - 0.05),
-            width: min(0.1, 1.0),
-            height: min(0.1, 1.0)
-        )
-        
-        return try await recognizeTextInRegion(smallRegion, in: pixelBuffer)
-    }
 }
 
 // MARK: - Supporting Types
@@ -276,7 +218,6 @@ private struct PixelBufferBox: @unchecked Sendable {
 
 enum OCRError: Error, LocalizedError {
     case noVideoFrame
-    case requestNotInitialized
     case noTextFound
     case processingFailed
     
@@ -284,59 +225,10 @@ enum OCRError: Error, LocalizedError {
         switch self {
         case .noVideoFrame:
             return "No video frame available for OCR"
-        case .requestNotInitialized:
-            return "OCR request not properly initialized"
         case .noTextFound:
             return "No text found in the specified region"
         case .processingFailed:
             return "OCR processing failed"
-        }
-    }
-}
-
-// MARK: - OCR Configuration
-extension OCRManager {
-    private func updateConfig(_ mutate: (inout OCRConfig) -> Void) {
-        ocrConfig.withLock { config in
-            mutate(&config)
-            config.version &+= 1
-        }
-    }
-
-    func updateRecognitionLanguages(_ languages: [String]) {
-        updateConfig { $0.languages = languages }
-    }
-
-    func setRecognitionLevel(_ level: VNRequestTextRecognitionLevel) {
-        updateConfig { $0.recognitionLevel = level }
-    }
-
-    func enableLanguageCorrection(_ enabled: Bool) {
-        updateConfig { $0.recognitionUsesLanguageCorrection = enabled }
-    }
-
-    func setMinimumTextHeight(_ height: Float) {
-        updateConfig { $0.minimumTextHeight = height }
-    }
-}
-
-// MARK: - Performance Optimization
-extension OCRManager {
-    func optimizeForRealTime() {
-        updateConfig {
-            $0.recognitionLevel = .fast
-            $0.observationLevel = .fast
-            $0.recognitionUsesLanguageCorrection = false
-            $0.observationUsesLanguageCorrection = false
-        }
-    }
-
-    func optimizeForAccuracy() {
-        updateConfig {
-            $0.recognitionLevel = .accurate
-            $0.observationLevel = .accurate
-            $0.recognitionUsesLanguageCorrection = true
-            $0.observationUsesLanguageCorrection = true
         }
     }
 }

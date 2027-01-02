@@ -25,6 +25,13 @@ struct AudioPreferencesTests {
         #expect(decoded.volume == 0.8)
         #expect(decoded.preferredInputUID == nil)
         #expect(decoded.noiseCancellationMode == .off)
+
+        let prunedModeJSON = Data(#"{"playback":true,"microphone":true,"volume":0.6,"noiseCancellationMode":"highQualityVoiceIsolation"}"#.utf8)
+        let decodedPruned = try JSONDecoder().decode(ConnectionAudioPreferences.self, from: prunedModeJSON)
+        #expect(decodedPruned.playback == true)
+        #expect(decodedPruned.microphone == true)
+        #expect(decodedPruned.volume == 0.6)
+        #expect(decodedPruned.noiseCancellationMode == .off)
     }
 
     @Test(arguments: MicrophoneNoiseCancellationMode.allCases)

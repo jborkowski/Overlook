@@ -24,8 +24,9 @@ private final class CaptureProcessingWorker: @unchecked Sendable {
         self.processor = processor
     }
 
-    func start() {
-        guard thread == nil else { return }
+    @discardableResult
+    func start() -> Bool {
+        guard thread == nil else { return true }
         stopRequested.store(false, ordering: .releasing)
         OverlookSetCaptureRingEnabled(context, true, Self.ringCapacityFrames)
 
@@ -42,9 +43,11 @@ private final class CaptureProcessingWorker: @unchecked Sendable {
         pthread_attr_destroy(&attr)
         if status == 0 {
             thread = createdThread
+            return true
         } else {
             Unmanaged<CaptureProcessingWorker>.fromOpaque(retained).release()
             OverlookSetCaptureRingEnabled(context, false, 0)
+            return false
         }
     }
 
@@ -88,25 +91,27 @@ private final class CaptureProcessingWorker: @unchecked Sendable {
                 guard popped == frameCountU32 else { break }
                 processedAny = true
 
-                for i in 0..<frames {
-                    floatBuffer[i] = Float(pcmBuffer[i]) * Self.int16ToFloatScale
+                autoreleasepool {
+                    for i in 0..<frames {
+                        floatBuffer[i] = Float(pcmBuffer[i]) * Self.int16ToFloatScale
+                    }
+
+                    _ = processor.process(inPlace: floatBuffer, count: frames)
+
+                    for i in 0..<frames {
+                        let clamped = min(1.0, max(-1.0, floatBuffer[i]))
+                        pcmBuffer[i] = Int16((clamped * Self.floatToInt16Scale).rounded())
+                    }
+
+                    var flags: AudioUnitRenderActionFlags = []
+                    var timestamp = AudioTimeStamp()
+                    timestamp.mSampleTime = sampleTime
+                    timestamp.mHostTime = mach_absolute_time()
+                    timestamp.mFlags = [.sampleTimeValid, .hostTimeValid]
+                    sampleTime += Float64(frames)
+
+                    _ = OverlookDeliverRecordedData(context, &flags, &timestamp, 1, frameCountU32, abl)
                 }
-
-                _ = processor.process(inPlace: floatBuffer, count: frames)
-
-                for i in 0..<frames {
-                    let clamped = min(1.0, max(-1.0, floatBuffer[i]))
-                    pcmBuffer[i] = Int16((clamped * Self.floatToInt16Scale).rounded())
-                }
-
-                var flags: AudioUnitRenderActionFlags = []
-                var timestamp = AudioTimeStamp()
-                timestamp.mSampleTime = sampleTime
-                timestamp.mHostTime = mach_absolute_time()
-                timestamp.mFlags = [.sampleTimeValid, .hostTimeValid]
-                sampleTime += Float64(frames)
-
-                _ = OverlookDeliverRecordedData(context, &flags, &timestamp, 1, frameCountU32, abl)
             }
 
             if !processedAny && !stopRequested.load(ordering: .acquiring) {
@@ -170,6 +175,7 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
     private var inputBufferCapacityFrames: UInt32 = 0
     private var soundIsolationProcessor: AUSoundIsolationProcessor?
     private var captureWorker: CaptureProcessingWorker?
+    public var onTelemetryChanged: (@Sendable () -> Void)?
 
     public init(
         inputDeviceUID: String?,
@@ -188,10 +194,6 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
     }
 
     deinit {
-        captureWorker?.stop()
-        captureWorker = nil
-        soundIsolationProcessor?.releaseResources()
-        soundIsolationProcessor = nil
         if let unit = outputUnit {
             _ = AudioOutputUnitStop(unit)
             AudioUnitUninitialize(unit)
@@ -204,6 +206,10 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
             AudioComponentInstanceDispose(unit)
             inputUnit = nil
         }
+        captureWorker?.stop()
+        captureWorker = nil
+        soundIsolationProcessor?.releaseResources()
+        soundIsolationProcessor = nil
         if let ctx = callbackContext {
             OverlookDestroyAudioCallbackContext(ctx)
         }
@@ -865,8 +871,9 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         }
         processor.reset()
         let worker = CaptureProcessingWorker(context: context, processor: processor)
-        captureWorker = worker
-        worker.start()
+        if worker.start() {
+            captureWorker = worker
+        }
     }
 
     private func stopCaptureWorkerOnADMThread() {
@@ -882,11 +889,16 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         let snapshot = stateLock.withLock { $0 }
         guard snapshot.isRecordingInitialized else {
             releaseSoundIsolationOnADMThread()
+            onTelemetryChanged?()
             return
         }
         if snapshot.isRecording, let unit = inputUnit {
             // Quiesce the RT callback before resetting ring indices or disposing the previous AU.
-            _ = AudioOutputUnitStop(unit)
+            guard AudioOutputUnitStop(unit) == noErr else {
+                snapshot.delegate?.notifyAudioInputInterrupted()
+                onTelemetryChanged?()
+                return
+            }
             stopCaptureWorkerOnADMThread()
             prepareSoundIsolationOnADMThread(sampleRate: snapshot.inputSampleRate, channels: snapshot.inputChannels)
             if let ctx = callbackContext {
@@ -895,11 +907,13 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
             if AudioOutputUnitStart(unit) != noErr {
                 stopCaptureWorkerOnADMThread()
                 stateLock.withLock { $0.isRecording = false }
+                snapshot.delegate?.notifyAudioInputInterrupted()
             }
         } else {
             stopCaptureWorkerOnADMThread()
             prepareSoundIsolationOnADMThread(sampleRate: snapshot.inputSampleRate, channels: snapshot.inputChannels)
         }
+        onTelemetryChanged?()
     }
 
     private func recreateUnitsInPlace(recreateOutput: Bool, recreateInput: Bool) -> Bool {

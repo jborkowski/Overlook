@@ -70,15 +70,14 @@ final class VisionOSCapturePostProcessor: NSObject, RTCAudioCustomProcessingDele
         os_unfair_lock_lock(&lock)
         lastSampleRate = sampleRateHz
         lastChannels = channels
-        let active = processor
+        processor?.audioProcessingInitialize(sampleRate: sampleRateHz, channels: channels)
         os_unfair_lock_unlock(&lock)
-        active?.audioProcessingInitialize(sampleRate: sampleRateHz, channels: channels)
     }
 
     func audioProcessingProcess(audioBuffer: RTCAudioBuffer) {
         guard os_unfair_lock_trylock(&lock) else { return }
         let active = processor
-        if let active, !active.isBypassed, audioBuffer.channels >= 1, audioBuffer.frames > 0 {
+        if let active, !active.isBypassed, audioBuffer.channels == 1, audioBuffer.frames > 0 {
             _ = active.process(inPlace: audioBuffer.rawBuffer(forChannel: 0), count: Int(audioBuffer.frames))
         }
         os_unfair_lock_unlock(&lock)
@@ -86,9 +85,8 @@ final class VisionOSCapturePostProcessor: NSObject, RTCAudioCustomProcessingDele
 
     func audioProcessingRelease() {
         os_unfair_lock_lock(&lock)
-        let active = processor
+        processor?.audioProcessingRelease()
         os_unfair_lock_unlock(&lock)
-        active?.audioProcessingRelease()
     }
 }
 #endif

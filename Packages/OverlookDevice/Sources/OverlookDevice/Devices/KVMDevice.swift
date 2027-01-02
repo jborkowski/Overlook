@@ -119,7 +119,6 @@ public enum MicrophoneNoiseCancellationMode: String, CaseIterable, Codable, Send
     case off
     case webrtcNS
     case voiceIsolation
-    case highQualityVoiceIsolation
 
     public var displayName: String {
         switch self {
@@ -129,13 +128,11 @@ public enum MicrophoneNoiseCancellationMode: String, CaseIterable, Codable, Send
             return "WebRTC NS"
         case .voiceIsolation:
             return "Voice Isolation"
-        case .highQualityVoiceIsolation:
-            return "HQ Voice Isolation"
         }
     }
 
     public var usesSoundIsolation: Bool {
-        self == .voiceIsolation || self == .highQualityVoiceIsolation
+        self == .voiceIsolation
     }
 }
 
@@ -176,10 +173,10 @@ public struct ConnectionAudioPreferences: Codable, Equatable, Sendable {
         preferredInputUID = Self.normalizedInputUID(
             try container.decodeIfPresent(String.self, forKey: .preferredInputUID)
         )
-        noiseCancellationMode = try container.decodeIfPresent(
+        noiseCancellationMode = (try? container.decodeIfPresent(
             MicrophoneNoiseCancellationMode.self,
             forKey: .noiseCancellationMode
-        ) ?? .off
+        )) ?? .off
     }
 
     public static func normalizedInputUID(_ uid: String?) -> String? {

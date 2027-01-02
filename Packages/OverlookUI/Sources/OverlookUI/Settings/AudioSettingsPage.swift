@@ -51,7 +51,7 @@ extension WebUISettingsPanel {
                 get: { webRTCManager.audioPreferences(for: settingsDevice).noiseCancellationMode },
                 set: { webRTCManager.setNoiseCancellationMode($0, for: settingsDevice) }
             )) {
-                ForEach(MicrophoneNoiseCancellationMode.allCases, id: \.self) { mode in
+                ForEach(availableNoiseCancellationModes, id: \.self) { mode in
                     Text(mode.displayName).tag(mode)
                 }
             }
@@ -109,6 +109,14 @@ extension WebUISettingsPanel {
         .onAppear { refreshAudioDevices() }
         .onChange(of: audioInputDeviceUID) { _, _ in applyMacOSAudioSelection() }
         .onChange(of: audioOutputDeviceUID) { _, _ in applyMacOSAudioSelection() }
+        #endif
+    }
+
+    private var availableNoiseCancellationModes: [MicrophoneNoiseCancellationMode] {
+        #if os(iOS)
+        [.off, .webrtcNS]
+        #else
+        MicrophoneNoiseCancellationMode.allCases
         #endif
     }
 

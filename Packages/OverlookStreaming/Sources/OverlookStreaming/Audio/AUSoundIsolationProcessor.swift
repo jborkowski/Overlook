@@ -44,15 +44,12 @@ public final class AUSoundIsolationProcessor: NSObject, @unchecked Sendable {
     public static let defaultMaxFramesPerSlice: UInt32 = 1024
 
     public enum SoundType: UInt32, Sendable {
-        case highQualityVoice = 0
         case voice = 1
 
         public static func from(mode: MicrophoneNoiseCancellationMode) -> SoundType? {
             switch mode {
             case .voiceIsolation:
                 return .voice
-            case .highQualityVoiceIsolation:
-                return .highQualityVoice
             case .off, .webrtcNS:
                 return nil
             }
@@ -432,7 +429,7 @@ public final class AUSoundIsolationProcessor: NSObject, @unchecked Sendable {
 extension AUSoundIsolationProcessor: RTCAudioCustomProcessingDelegate {
     public func audioProcessingInitialize(sampleRate sampleRateHz: Int, channels: Int) {
         let rate = Double(sampleRateHz)
-        guard abs(rate - Self.supportedSampleRate) <= 1.0, channels >= 1 else {
+        guard abs(rate - Self.supportedSampleRate) <= 1.0, channels == 1 else {
             sampleRate = rate
             isBypassed = true
             reportedLatencySeconds = 0
@@ -453,7 +450,7 @@ extension AUSoundIsolationProcessor: RTCAudioCustomProcessingDelegate {
     }
 
     public func audioProcessingProcess(audioBuffer: RTCAudioBuffer) {
-        guard !isBypassed, audioBuffer.channels >= 1, audioBuffer.frames > 0 else { return }
+        guard !isBypassed, audioBuffer.channels == 1, audioBuffer.frames > 0 else { return }
         _ = process(inPlace: audioBuffer.rawBuffer(forChannel: 0), count: Int(audioBuffer.frames))
     }
 

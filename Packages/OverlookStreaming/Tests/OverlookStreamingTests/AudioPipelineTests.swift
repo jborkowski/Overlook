@@ -1110,7 +1110,6 @@ struct WebRTCAudioRoutingBluetoothHFPTests {
 struct AUSoundIsolationProcessorTests {
     @Test(arguments: [
         AUSoundIsolationProcessor.SoundType.voice,
-        AUSoundIsolationProcessor.SoundType.highQualityVoice,
     ])
     func initializesAndProcesses48kHzFramesWithPositiveLatency(soundType: AUSoundIsolationProcessor.SoundType) throws {
         let processor = try AUSoundIsolationProcessor(soundType: soundType, sampleRate: 48_000)

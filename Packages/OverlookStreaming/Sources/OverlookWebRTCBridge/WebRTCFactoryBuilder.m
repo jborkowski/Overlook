@@ -209,15 +209,13 @@ void OverlookCaptureRingWait(
     if (!context) {
         return;
     }
-    if (__builtin_available(macOS 14.4, *)) {
-        (void)os_sync_wait_on_address_with_timeout(
-            (void *)&context->captureRingSignalSeq,
-            lastSeenSeq,
-            sizeof(uint32_t),
-            OS_SYNC_WAIT_ON_ADDRESS_NONE,
-            OS_CLOCK_MACH_ABSOLUTE_TIME,
-            timeoutNs);
-    }
+    (void)os_sync_wait_on_address_with_timeout(
+        (void *)&context->captureRingSignalSeq,
+        lastSeenSeq,
+        sizeof(uint32_t),
+        OS_SYNC_WAIT_ON_ADDRESS_NONE,
+        OS_CLOCK_MACH_ABSOLUTE_TIME,
+        timeoutNs);
 }
 
 void OverlookCaptureRingWake(OverlookAudioCallbackContext *context) {
@@ -225,12 +223,10 @@ void OverlookCaptureRingWake(OverlookAudioCallbackContext *context) {
         return;
     }
     __c11_atomic_fetch_add(&context->captureRingSignalSeq, 1, __ATOMIC_RELEASE);
-    if (__builtin_available(macOS 14.4, *)) {
-        (void)os_sync_wake_by_address_any(
-            (void *)&context->captureRingSignalSeq,
-            sizeof(uint32_t),
-            OS_SYNC_WAKE_BY_ADDRESS_NONE);
-    }
+    (void)os_sync_wake_by_address_any(
+        (void *)&context->captureRingSignalSeq,
+        sizeof(uint32_t),
+        OS_SYNC_WAKE_BY_ADDRESS_NONE);
 }
 
 OSStatus OverlookDeliverRecordedData(
@@ -306,8 +302,11 @@ OSStatus OverlookRecordingInputCallback(
                 memcpy(ctx->captureRingSamples + pos, src, (size_t)firstChunk * sizeof(int16_t));
                 memcpy(ctx->captureRingSamples, src + firstChunk, (size_t)(inNumberFrames - firstChunk) * sizeof(int16_t));
             }
-            __c11_atomic_store(&ctx->captureRingWriteIndex, writeIdx + inNumberFrames, __ATOMIC_RELEASE);
-            OverlookCaptureRingWake(ctx);
+            uint32_t nextWriteIdx = writeIdx + inNumberFrames;
+            __c11_atomic_store(&ctx->captureRingWriteIndex, nextWriteIdx, __ATOMIC_RELEASE);
+            if ((nextWriteIdx - readIdx) >= 480) {
+                OverlookCaptureRingWake(ctx);
+            }
         }
         return noErr;
     }

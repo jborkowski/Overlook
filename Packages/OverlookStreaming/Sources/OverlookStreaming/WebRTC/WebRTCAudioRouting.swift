@@ -368,6 +368,11 @@ extension WebRTCManager {
                     noiseCancellationMode: preferredAudio.noiseCancellationMode
                 )
                 : nil
+            audioDevice?.onTelemetryChanged = { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.refreshAudioHardwareTelemetry()
+                }
+            }
             customAudioDevice = audioDevice
             factory = WebRTCFactoryBuilder.makeFactory(with: audioDevice)
             configuredAudioDeviceUIDs = (resolved.inputUID, resolved.outputUID)
@@ -581,8 +586,13 @@ extension WebRTCManager {
             apm.config = config
         }
         if let soundType = AUSoundIsolationProcessor.SoundType.from(mode: mode) {
-            let processor = try? AUSoundIsolationProcessor(soundType: soundType)
-            visionOSCapturePostProcessor.swapProcessor(processor)
+            let sampleRate = AVAudioSession.sharedInstance().sampleRate
+            if sampleRate > 0, abs(sampleRate - AUSoundIsolationProcessor.supportedSampleRate) > 1.0 {
+                visionOSCapturePostProcessor.swapProcessor(nil)
+            } else {
+                let processor = try? AUSoundIsolationProcessor(soundType: soundType)
+                visionOSCapturePostProcessor.swapProcessor(processor)
+            }
         } else {
             visionOSCapturePostProcessor.swapProcessor(nil)
         }

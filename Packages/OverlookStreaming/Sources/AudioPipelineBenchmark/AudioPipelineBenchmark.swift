@@ -216,7 +216,7 @@ struct AudioPipelineBenchmark {
           --host <host>              Run authenticated live KVM 5-step audio/mic benchmark
           --custom-adm               Use WebRTCAudioDevice for System Default (Arm B)
           --ab                       Run Arm A (stock AudioDeviceMac) then Arm B (WebRTCAudioDevice)
-          --mic-nc <mode>            Mic noise cancellation: off|webrtcNS|voiceIsolation|highQualityVoiceIsolation
+          --mic-nc <mode>            Mic noise cancellation: off|webrtcNS|voiceIsolation
 
         Live KVM Options:
           --port <port>              KVM HTTPS/WSS port (default: 443 or OVERLOOK_BENCH_PORT)

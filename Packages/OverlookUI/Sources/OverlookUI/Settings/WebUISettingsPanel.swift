@@ -18,6 +18,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case audio = "Audio"
     case appearance = "Appearance"
     case hardware = "KVM Hardware"
+    case systemMetrics = "System Metrics"
 
     var id: Self { self }
 
@@ -31,6 +32,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .audio: "speaker.wave.2.fill"
         case .appearance: "circle.lefthalf.filled"
         case .hardware: "cpu"
+        case .systemMetrics: "gauge.with.dots.needle.67percent"
         }
     }
 
@@ -44,6 +46,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .audio: .pink
         case .appearance: .purple
         case .hardware: .gray
+        case .systemMetrics: .mint
         }
     }
 
@@ -70,12 +73,17 @@ enum SettingsPage: String, CaseIterable, Identifiable {
             isATXAvailable
                 ? "device info platform model temperature fan hid led outputs keyboard control keymap jiggler video mode streamer msd virtual storage atx power gpio fingerbot strength reset restart troubleshooting maintenance errors history"
                 : "device info platform model temperature fan hid led outputs keyboard control keymap jiggler video mode streamer msd virtual storage gpio fingerbot strength reset restart troubleshooting maintenance errors history"
+        case .systemMetrics:
+            "memory ram footprint cpu processor threads energy power watts thermal battery wakeups metrics diagnostics performance"
         }
     }
 
-    static func matching(_ query: String, isATXAvailable: Bool = false) -> [Self] {
+    static func matching(_ query: String, isATXAvailable: Bool = false, includeSystemMetrics: Bool = false) -> [Self] {
         let terms = query.split(whereSeparator: \.isWhitespace)
         return allCases.filter { page in
+            if page == .systemMetrics && !includeSystemMetrics {
+                return false
+            }
             let index = page.rawValue + " " + page.keywords(isATXAvailable: isATXAvailable)
             return terms.allSatisfy { index.localizedCaseInsensitiveContains($0) }
         }
@@ -108,6 +116,7 @@ struct WebUISettingsPanel: View {
     @State var savedDeviceAddress: String?
 
     @AppStorage(AppAppearance.storageKey) var appAppearance: String = AppAppearance.system.rawValue
+    @AppStorage(SystemMetricsFeatureFlag.storageKey) var showSystemMetrics: Bool = false
 
     #if os(macOS)
     @AppStorage("overlook.audio.inputDeviceUID") var audioInputDeviceUID: String = ""
@@ -220,7 +229,11 @@ struct WebUISettingsPanel: View {
     }
 
     var matchingPages: [SettingsPage] {
-        SettingsPage.matching(search, isATXAvailable: effectiveATXAvailable)
+        SettingsPage.matching(
+            search,
+            isATXAvailable: effectiveATXAvailable,
+            includeSystemMetrics: showSystemMetrics
+        )
     }
     var currentPage: SettingsPage? {
         matchingPages.contains(page) ? page : matchingPages.first
@@ -392,6 +405,7 @@ struct WebUISettingsPanel: View {
                 case .audio: audioPage
                 case .appearance: appearancePage
                 case .hardware: hardwarePage
+                case .systemMetrics: SystemMetricsSubscreen()
                 }
             }
             .formStyle(.grouped)

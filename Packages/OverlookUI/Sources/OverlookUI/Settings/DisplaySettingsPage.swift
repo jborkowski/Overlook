@@ -144,6 +144,17 @@ extension WebUISettingsPanel {
             sectionFooter("Applies to Overlook and keeps the connected KVM web interface in sync. System follows this Mac’s current Light or Dark appearance.")
             #endif
         }
+        Section {
+            DisclosureGroup("Experimental") {
+                Toggle("System Metrics sub-screen", isOn: $showSystemMetrics)
+                if showSystemMetrics {
+                    Button("Open System Metrics") {
+                        search = ""
+                        page = .systemMetrics
+                    }
+                }
+            }
+        }
     }
 
     private func applyVideoQualityPreset(_ preset: Int) async {

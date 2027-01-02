@@ -23,6 +23,13 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "OverlookCodeVAD",
+            publicHeadersPath: "include",
+            cSettings: [
+                .headerSearchPath("src"),
+            ]
+        ),
+        .target(
             name: "OverlookWebRTCBridge",
             dependencies: [
                 .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS])),
@@ -34,6 +41,7 @@ let package = Package(
             dependencies: [
                 "OverlookFoundation",
                 "OverlookDevice",
+                "OverlookCodeVAD",
                 .target(name: "OverlookWebRTCBridge", condition: .when(platforms: [.macOS])),
                 .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS, .iOS])),
                 .product(name: "LiveKitWebRTC", package: "webrtc-xcframework", condition: .when(platforms: [.visionOS])),

@@ -1180,4 +1180,386 @@ struct AUSoundIsolationProcessorTests {
         #expect(constraints["googNoiseSuppression"] == expected)
     }
 }
+
+// MARK: - CodeVADSideChainProcessor, CompositeCaptureProcessor & AudioCapturePipelineFactory
+
+private final class StubCaptureProcessor: AudioCaptureProcessor, @unchecked Sendable {
+    let reportedLatencyMs: Double
+    var isBypassed: Bool
+    var latestSpeechActivity: SpeechActivitySnapshot?
+    var resetCount = 0
+    var releaseCount = 0
+    var processCount = 0
+
+    init(
+        latencyMs: Double,
+        isBypassed: Bool = false,
+        speechActivity: SpeechActivitySnapshot? = nil
+    ) {
+        self.reportedLatencyMs = latencyMs
+        self.isBypassed = isBypassed
+        self.latestSpeechActivity = speechActivity
+    }
+
+    func reset() {
+        resetCount += 1
+    }
+
+    func releaseResources() {
+        releaseCount += 1
+        isBypassed = true
+    }
+
+    @discardableResult
+    func process(inPlace samples: UnsafeMutablePointer<Float>, count: Int) -> OSStatus {
+        processCount += 1
+        return noErr
+    }
+}
+
+@Suite
+struct AudioCapturePipelineTests {
+    private static func nextUniform(_ state: inout UInt32) -> Double {
+        state ^= state << 13
+        state ^= state >> 17
+        state ^= state << 5
+        return Double(state) / 2_147_483_648.0 - 1.0
+    }
+
+    private static func makeSpeechLike48kSignal(frameCount: Int, targetRMS: Float = 0.15) -> [Float] {
+        let sampleRate = 48_000.0
+        let totalSamples = frameCount * 480
+        // Synthesize at 16 kHz (syllable-paced formant voice) then repeat 3x to match 48 kHz boxcar decimation.
+        let sr16 = 16_000.0
+        let n16 = totalSamples / 3
+        let vowels: [(Double, Double, Double)] = [
+            (730, 1090, 2440), (390, 1990, 2550), (490, 1350, 1690),
+            (660, 1720, 2410), (640, 1190, 2390), (530, 1840, 2480),
+        ]
+        let radii = (0.984, 0.980, 0.972)
+        let onsets = [3, 0, 1, 2, 0, 1, 0] // GLIDE, STOP, FRICATIVE, NASAL
+
+        func resonate(_ input: Double, _ hz: Double, _ r: Double, _ y0: inout Double, _ y1: inout Double) -> Double {
+            let out = input + 2.0 * r * cos(2.0 * .pi * hz / sr16) * y0 - r * r * y1
+            y1 = y0
+            y0 = out
+            return out
+        }
+
+        var phase = 0.0
+        var f0 = 130.0
+        var tilt = 0.0
+        var wobble = 1.0
+        var f = (730.0, 1090.0, 2440.0)
+        var y0 = (0.0, 0.0, 0.0)
+        var y1 = (0.0, 0.0, 0.0)
+        var h0 = 0.0
+        var h1 = 0.0
+        var voice = 1.0
+        var hiss = 0.0
+        var rng: UInt32 = 7
+        var start = 0
+        var length = Int(sr16 / 5.0)
+        var syllableCount = 0
+        var kind = 3
+        var v = 0
+
+        var sig16 = [Double](repeating: 0, count: n16)
+        var sumSq = 0.0
+        for i in 0..<n16 {
+            if i - start >= length {
+                start = i
+                length = Int(sr16 * (0.225 + 0.035 * nextUniform(&rng)))
+                syllableCount += 1
+                kind = onsets[syllableCount % onsets.count]
+                v = (v + 1 + Int(2.5 + 2.4 * nextUniform(&rng))) % vowels.count
+            }
+            let t = Double(i - start) / sr16
+            var toVoice = 1.0
+            var toHiss = 0.0
+            if syllableCount > 0 && kind == 0 && t < 0.075 {
+                toVoice = 0.03
+                toHiss = t > 0.055 ? 0.9 : 0.0
+            } else if syllableCount > 0 && kind == 1 && t < 0.090 {
+                toVoice = 0.0
+                toHiss = 0.45
+            } else if syllableCount > 0 && kind == 2 && t < 0.060 {
+                toVoice = 0.35
+            }
+            voice += (toVoice - voice) / (0.004 * sr16)
+            hiss += (toHiss - hiss) / (0.003 * sr16)
+            let move = 1.0 / (0.022 * sr16)
+            let g0 = (kind == 2 && syllableCount > 0 && t < 0.060) ? 250.0 : vowels[v].0
+            let g1 = (kind == 2 && syllableCount > 0 && t < 0.060) ? 1250.0 : vowels[v].1
+            let g2 = (kind == 2 && syllableCount > 0 && t < 0.060) ? 2250.0 : vowels[v].2
+            f.0 += (g0 - f.0) * move
+            f.1 += (g1 - f.1) * move
+            f.2 += (g2 - f.2) * move
+
+            var pulse = 0.0
+            phase += f0 / sr16
+            if phase >= 1.0 {
+                let phrase = fmod(Double(i) / sr16, 1.7) / 1.7
+                phase -= 1.0
+                pulse = 1.0 + 0.15 * nextUniform(&rng)
+                wobble = 1.0 + 0.017 * nextUniform(&rng)
+                f0 = (150.0 - 45.0 * phrase + 14.0 * sin(2.0 * .pi * 2.3 * Double(i) / sr16)) * wobble
+            }
+            tilt = 0.6 * tilt + pulse
+            let buzz = voice * (tilt + 0.1 * nextUniform(&rng))
+            var sample = resonate(buzz, f.0, radii.0, &y0.0, &y1.0)
+            sample += resonate(buzz, f.1, radii.1, &y0.1, &y1.1) * 1.4
+            sample += resonate(buzz, f.2, radii.2, &y0.2, &y1.2) * 1.1
+            sample += 3.5 * resonate(hiss * nextUniform(&rng), 4300.0, 0.80, &h0, &h1)
+            let shaped = sample * (0.75 + 0.25 * cos(2.0 * .pi * (t / 0.225 - 0.45)))
+            sig16[i] = shaped
+            sumSq += shaped * shaped
+        }
+
+        let rms = max(1e-9, sqrt(sumSq / Double(n16)))
+        let scale = Double(targetRMS) / rms
+        var out48 = [Float](repeating: 0, count: totalSamples)
+        for i in 0..<n16 {
+            let value = Float(sig16[i] * scale)
+            let base = i * 3
+            out48[base] = value
+            out48[base + 1] = value
+            out48[base + 2] = value
+        }
+        _ = sampleRate
+        return out48
+    }
+
+    @Test func monitorOnlyLeavesSamplesBitExactUntouched() {
+        let processor = CodeVADSideChainProcessor(sampleRate: 48_000, gateEnabled: false)
+        defer { processor.releaseResources() }
+
+        #expect(!processor.isBypassed)
+        #expect(processor.reportedLatencyMs == 0)
+        #expect(processor.latestSpeechActivity == nil)
+
+        let original: [Float] = (0..<(480 * 4)).map { i in
+            Float(0.2 * sin(2.0 * .pi * 220.0 * Double(i) / 48_000.0))
+        }
+        var working = original
+
+        // Process using mixed arbitrary slice sizes summing to 4 frames.
+        let slices = [120, 360, 480, 240, 720]
+        var offset = 0
+        for count in slices {
+            let status = working.withUnsafeMutableBufferPointer { buf in
+                processor.process(inPlace: buf.baseAddress!.advanced(by: offset), count: count)
+            }
+            #expect(status == noErr)
+            offset += count
+        }
+
+        // Verify bit-for-bit identity.
+        for i in 0..<original.count {
+            #expect(working[i].bitPattern == original[i].bitPattern)
+        }
+        #expect(processor.latestSpeechActivity != nil)
+    }
+
+    @Test func zeroFalseTriggersOnSilenceAndLowLevelNoise() {
+        let processor = CodeVADSideChainProcessor(sampleRate: 48_000, gateEnabled: false)
+        defer { processor.releaseResources() }
+
+        let frameSize = 480
+        var silence = [Float](repeating: 0, count: frameSize)
+        var silenceTriggers = 0
+        for _ in 0..<200 {
+            silence.withUnsafeMutableBufferPointer { buf in
+                _ = processor.process(inPlace: buf.baseAddress!, count: frameSize)
+            }
+            if processor.latestSpeechActivity?.isSpeech == true {
+                silenceTriggers += 1
+            }
+        }
+        #expect(silenceTriggers == 0)
+
+        processor.reset()
+        #expect(processor.latestSpeechActivity == nil)
+
+        var rng: UInt32 = 0x1234_5678
+        var b0: Float = 0
+        var b1: Float = 0
+        var b2: Float = 0
+        var noise = [Float](repeating: 0, count: frameSize)
+        var noiseTriggers = 0
+        for _ in 0..<200 {
+            for i in 0..<frameSize {
+                let white = Float(Self.nextUniform(&rng))
+                b0 = 0.997 * b0 + white * 0.029
+                b1 = 0.985 * b1 + white * 0.032
+                b2 = 0.950 * b2 + white * 0.048
+                // Low-level pink-ish broadband noise (~-46 dBFS).
+                noise[i] = (b0 + b1 + b2 + white * 0.05) * 0.008
+            }
+            noise.withUnsafeMutableBufferPointer { buf in
+                _ = processor.process(inPlace: buf.baseAddress!, count: frameSize)
+            }
+            if processor.latestSpeechActivity?.isSpeech == true {
+                noiseTriggers += 1
+            }
+        }
+        #expect(noiseTriggers == 0)
+    }
+
+    @Test func detectsSpeechLikeHarmonicVoiceSignal() {
+        let processor = CodeVADSideChainProcessor(sampleRate: 48_000, gateEnabled: false)
+        defer { processor.releaseResources() }
+
+        let frameSize = 480
+        let totalFrames = 250 // 2.5 s
+        var signal = Self.makeSpeechLike48kSignal(frameCount: totalFrames)
+        var detectedFrames = 0
+        var maxProbability: Float = 0
+
+        for frameIdx in 0..<totalFrames {
+            let start = frameIdx * frameSize
+            signal.withUnsafeMutableBufferPointer { buf in
+                _ = processor.process(inPlace: buf.baseAddress!.advanced(by: start), count: frameSize)
+            }
+            if let snapshot = processor.latestSpeechActivity {
+                if snapshot.isSpeech { detectedFrames += 1 }
+                if snapshot.probability > maxProbability { maxProbability = snapshot.probability }
+            }
+        }
+
+        #expect(detectedFrames > 0)
+        #expect(maxProbability >= 0.5)
+    }
+
+    @Test func softGateAttenuatesQuietFramesAfterHangover() {
+        let processor = CodeVADSideChainProcessor(sampleRate: 48_000, gateEnabled: true)
+        defer { processor.releaseResources() }
+
+        let frameSize = 480
+        // Prime the detector with speech so the gate opens.
+        var speech = Self.makeSpeechLike48kSignal(frameCount: 150)
+        for frameIdx in 0..<150 {
+            let start = frameIdx * frameSize
+            speech.withUnsafeMutableBufferPointer { buf in
+                _ = processor.process(inPlace: buf.baseAddress!.advanced(by: start), count: frameSize)
+            }
+        }
+
+        // Feed quiet broadband noise past the 150 ms hangover + 40 ms release envelope.
+        var rng: UInt32 = 0xCAFE_BABE
+        var inputEnergy: Double = 0
+        var outputEnergy: Double = 0
+        var frame = [Float](repeating: 0, count: frameSize)
+
+        for frameIdx in 0..<80 {
+            for i in 0..<frameSize {
+                frame[i] = Float(Self.nextUniform(&rng)) * 0.004
+            }
+            let frameInEnergy = frame.reduce(0.0) { $0 + Double($1 * $1) }
+            frame.withUnsafeMutableBufferPointer { buf in
+                _ = processor.process(inPlace: buf.baseAddress!, count: frameSize)
+            }
+            if frameIdx >= 60 {
+                inputEnergy += frameInEnergy
+                outputEnergy += frame.reduce(0.0) { $0 + Double($1 * $1) }
+            }
+        }
+
+        let inRMS = sqrt(inputEnergy / Double(20 * frameSize))
+        let outRMS = sqrt(outputEnergy / Double(20 * frameSize))
+        let attenuationDB = 20.0 * log10(max(1e-12, inRMS) / max(1e-12, outRMS))
+        #expect(attenuationDB > 20.0)
+    }
+
+    @Test func codeVADBypassesCleanlyAtNon48kHzSampleRate() {
+        let processor = CodeVADSideChainProcessor(sampleRate: 16_000, gateEnabled: true)
+        defer { processor.releaseResources() }
+
+        #expect(processor.isBypassed)
+        #expect(processor.reportedLatencyMs == 0)
+
+        let original: [Float] = (0..<160).map { Float(sin(Double($0) * 0.1)) * 0.2 }
+        var working = original
+        working.withUnsafeMutableBufferPointer { buf in
+            #expect(processor.process(inPlace: buf.baseAddress!, count: buf.count) == noErr)
+        }
+        #expect(working == original)
+    }
+
+    @Test func compositeCaptureProcessorChainsLatencyAndSpeechActivity() {
+        let first = StubCaptureProcessor(latencyMs: 12.5, isBypassed: false, speechActivity: nil)
+        let bypassed = StubCaptureProcessor(latencyMs: 99.0, isBypassed: true, speechActivity: nil)
+        let second = StubCaptureProcessor(
+            latencyMs: 0.0,
+            isBypassed: false,
+            speechActivity: SpeechActivitySnapshot(probability: 0.88, isSpeech: true)
+        )
+        let third = StubCaptureProcessor(latencyMs: 3.5, isBypassed: false, speechActivity: nil)
+
+        let composite = CompositeCaptureProcessor([first, bypassed, second, third])
+        #expect(!composite.isBypassed)
+        #expect(abs(composite.reportedLatencyMs - 16.0) < 1e-9)
+        #expect(composite.latestSpeechActivity == SpeechActivitySnapshot(probability: 0.88, isSpeech: true))
+
+        var samples = [Float](repeating: 0, count: 480)
+        samples.withUnsafeMutableBufferPointer { buf in
+            #expect(composite.process(inPlace: buf.baseAddress!, count: buf.count) == noErr)
+        }
+        #expect(first.processCount == 1)
+        #expect(second.processCount == 1)
+        #expect(third.processCount == 1)
+
+        composite.reset()
+        #expect(first.resetCount == 1)
+        #expect(second.resetCount == 1)
+        #expect(third.resetCount == 1)
+
+        composite.releaseResources()
+        #expect(composite.isBypassed)
+        #expect(first.releaseCount == 1)
+        #expect(second.releaseCount == 1)
+        #expect(third.releaseCount == 1)
+    }
+
+    @Test
+    @MainActor
+    func pipelineFactoryRespectsFeatureFlagsAndForcesOffWhenNoiseCancellationDisabled() {
+        let defaultFlags = AudioFeatureFlags()
+        #expect(AudioCapturePipelineFactory.make(mode: .off, flags: defaultFlags) == nil)
+        #expect(AudioCapturePipelineFactory.make(mode: .webrtcNS, flags: defaultFlags) == nil)
+        #expect(AudioCapturePipelineFactory.make(mode: .off, flags: AudioFeatureFlags(codeVADActivityMonitor: true), sampleRate: 16_000) == nil)
+
+        let voiceIsoOnly = AudioCapturePipelineFactory.make(mode: .voiceIsolation, flags: defaultFlags)
+        defer { voiceIsoOnly?.releaseResources() }
+        #expect(voiceIsoOnly is AUSoundIsolationProcessor)
+
+        let vadOnly = AudioCapturePipelineFactory.make(
+            mode: .off,
+            flags: AudioFeatureFlags(micNoiseCancellation: true, codeVADActivityMonitor: true, codeVADSilenceGate: false)
+        )
+        defer { vadOnly?.releaseResources() }
+        #expect(vadOnly is CodeVADSideChainProcessor)
+        #expect(vadOnly?.reportedLatencyMs == 0)
+
+        let combined = AudioCapturePipelineFactory.make(
+            mode: .voiceIsolation,
+            flags: AudioFeatureFlags(micNoiseCancellation: true, codeVADActivityMonitor: false, codeVADSilenceGate: true)
+        )
+        defer { combined?.releaseResources() }
+        if let composite = combined as? CompositeCaptureProcessor {
+            #expect(composite.processors.count == 2)
+            #expect(composite.processors[0] is AUSoundIsolationProcessor)
+            #expect(composite.processors[1] is CodeVADSideChainProcessor)
+            #expect((composite.processors[1] as? CodeVADSideChainProcessor)?.gateEnabled == true)
+        } else {
+            Issue.record("Expected CompositeCaptureProcessor when both voiceIsolation and code-vad are enabled")
+        }
+
+        let ncDisabled = AudioFeatureFlags(micNoiseCancellation: false, codeVADActivityMonitor: false, codeVADSilenceGate: false)
+        #expect(AudioCapturePipelineFactory.effectiveNoiseCancellationMode(.voiceIsolation, flags: ncDisabled) == .off)
+        #expect(AudioCapturePipelineFactory.effectiveNoiseCancellationMode(.webrtcNS, flags: ncDisabled) == .off)
+        #expect(AudioCapturePipelineFactory.make(mode: .voiceIsolation, flags: ncDisabled) == nil)
+        #expect(WebRTCManager.microphoneAudioOptionalConstraints(for: .webrtcNS, flags: ncDisabled)["googNoiseSuppression"] == "false")
+    }
+}
 #endif

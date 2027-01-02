@@ -47,13 +47,47 @@ extension WebUISettingsPanel {
             #elseif os(macOS)
             audioPicker("Microphone", $audioInputDeviceUID, audioInputDevices)
             #endif
-            Picker("Noise cancellation", selection: Binding(
-                get: { webRTCManager.audioPreferences(for: settingsDevice).noiseCancellationMode },
-                set: { webRTCManager.setNoiseCancellationMode($0, for: settingsDevice) }
-            )) {
-                ForEach(availableNoiseCancellationModes, id: \.self) { mode in
-                    Text(mode.displayName).tag(mode)
+            if webRTCManager.featureFlags.micNoiseCancellation {
+                Picker("Noise cancellation", selection: Binding(
+                    get: { webRTCManager.audioPreferences(for: settingsDevice).noiseCancellationMode },
+                    set: { webRTCManager.setNoiseCancellationMode($0, for: settingsDevice) }
+                )) {
+                    ForEach(availableNoiseCancellationModes, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
                 }
+            }
+            DisclosureGroup("Experimental audio") {
+                Toggle("Mic noise cancellation", isOn: Binding(
+                    get: { webRTCManager.featureFlags.micNoiseCancellation },
+                    set: { enabled in
+                        var flags = webRTCManager.featureFlags
+                        flags.micNoiseCancellation = enabled
+                        webRTCManager.setFeatureFlags(flags)
+                    }
+                ))
+                Toggle("Speech activity monitor (code-vad)", isOn: Binding(
+                    get: { webRTCManager.featureFlags.codeVADActivityMonitor },
+                    set: { enabled in
+                        var flags = webRTCManager.featureFlags
+                        flags.codeVADActivityMonitor = enabled
+                        if !enabled {
+                            flags.codeVADSilenceGate = false
+                        }
+                        webRTCManager.setFeatureFlags(flags)
+                    }
+                ))
+                Toggle("Side-chain silence gate (code-vad)", isOn: Binding(
+                    get: { webRTCManager.featureFlags.codeVADSilenceGate },
+                    set: { enabled in
+                        var flags = webRTCManager.featureFlags
+                        flags.codeVADSilenceGate = enabled
+                        if enabled {
+                            flags.codeVADActivityMonitor = true
+                        }
+                        webRTCManager.setFeatureFlags(flags)
+                    }
+                ))
             }
         }
         if hasAudioTelemetrySummary {
@@ -77,6 +111,9 @@ extension WebUISettingsPanel {
                 }
                 if let micProcMs = telemetry.micProcessingLatencyMs {
                     LabeledContent("Mic processing latency", value: formattedMilliseconds(micProcMs))
+                }
+                if let speechActivity = formattedSpeechActivity(telemetry) {
+                    LabeledContent("Speech activity", value: speechActivity)
                 }
                 if telemetry.isBluetoothHFPActive {
                     LabeledContent("Bluetooth profile", value: "HFP (8/16 kHz mono)")
@@ -146,6 +183,8 @@ extension WebUISettingsPanel {
             || telemetry.hardwareInputLatencyMs != nil
             || telemetry.hardwareOutputLatencyMs != nil
             || telemetry.micProcessingLatencyMs != nil
+            || telemetry.speechProbability != nil
+            || telemetry.isSpeechDetected != nil
             || telemetry.isBluetoothHFPActive
     }
 
@@ -159,6 +198,21 @@ extension WebUISettingsPanel {
 
     private func formattedMilliseconds(_ ms: Double) -> String {
         String(format: "%.1f ms", ms)
+    }
+
+    private func formattedSpeechActivity(_ telemetry: AudioPipelineTelemetry) -> String? {
+        switch (telemetry.isSpeechDetected, telemetry.speechProbability) {
+        case let (isSpeech?, probability?):
+            let pct = Int((min(1.0, max(0.0, probability)) * 100.0).rounded())
+            return "\(isSpeech ? "Speech" : "Quiet") (\(pct)%)"
+        case let (isSpeech?, nil):
+            return isSpeech ? "Speech" : "Quiet"
+        case let (nil, probability?):
+            let pct = Int((min(1.0, max(0.0, probability)) * 100.0).rounded())
+            return "\(pct)%"
+        case (nil, nil):
+            return nil
+        }
     }
 
     private func formattedHardwareLatency(_ telemetry: AudioPipelineTelemetry) -> String? {

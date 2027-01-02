@@ -24,6 +24,11 @@ struct AudioPipelineBenchmark {
 
             if args.shouldRunLive {
                 let resolved = try await CredentialResolver.resolve(cli: args.credentials)
+                let featureFlags = AudioFeatureFlags(
+                    micNoiseCancellation: true,
+                    codeVADActivityMonitor: args.expVAD || args.expVADGate,
+                    codeVADSilenceGate: args.expVADGate
+                )
                 if args.ab {
                     let armA = try await LiveKVMBenchmarkRunner.run(
                         host: resolved.host,
@@ -34,7 +39,8 @@ struct AudioPipelineBenchmark {
                         trials: args.trials,
                         steadyDurationSec: args.durationSec,
                         useCustomAudioDeviceForSystemDefault: false,
-                        micNoiseCancellationMode: args.micNoiseCancellationMode
+                        micNoiseCancellationMode: args.micNoiseCancellationMode,
+                        featureFlags: featureFlags
                     )
                     liveReportA = armA
                     printLiveReport(armA)
@@ -50,7 +56,8 @@ struct AudioPipelineBenchmark {
                         trials: args.trials,
                         steadyDurationSec: args.durationSec,
                         useCustomAudioDeviceForSystemDefault: true,
-                        micNoiseCancellationMode: args.micNoiseCancellationMode
+                        micNoiseCancellationMode: args.micNoiseCancellationMode,
+                        featureFlags: featureFlags
                     )
                     liveReportB = armB
                     printLiveReport(armB)
@@ -66,7 +73,8 @@ struct AudioPipelineBenchmark {
                         trials: args.trials,
                         steadyDurationSec: args.durationSec,
                         useCustomAudioDeviceForSystemDefault: args.customADM,
-                        micNoiseCancellationMode: args.micNoiseCancellationMode
+                        micNoiseCancellationMode: args.micNoiseCancellationMode,
+                        featureFlags: featureFlags
                     )
                     if args.customADM {
                         liveReportB = report
@@ -107,6 +115,8 @@ struct AudioPipelineBenchmark {
         var customADM = false
         var ab = false
         var micNoiseCancellationMode: MicrophoneNoiseCancellationMode = .off
+        var expVAD = false
+        var expVADGate = false
         var trials = 5
         var durationSec = 10.0
         var loopbackDurationSec = 2.5
@@ -128,6 +138,10 @@ struct AudioPipelineBenchmark {
                 args.customADM = true
             case "--ab":
                 args.ab = true
+            case "--exp-vad":
+                args.expVAD = true
+            case "--exp-vad-gate":
+                args.expVADGate = true
             case "--mic-nc":
                 i += 1
                 guard i < raw.count,
@@ -217,6 +231,8 @@ struct AudioPipelineBenchmark {
           --custom-adm               Use WebRTCAudioDevice for System Default (Arm B)
           --ab                       Run Arm A (stock AudioDeviceMac) then Arm B (WebRTCAudioDevice)
           --mic-nc <mode>            Mic noise cancellation: off|webrtcNS|voiceIsolation
+          --exp-vad                  Enable experimental code-vad speech activity monitor
+          --exp-vad-gate             Enable experimental code-vad zero-delay soft silence gate (implies --exp-vad)
 
         Live KVM Options:
           --port <port>              KVM HTTPS/WSS port (default: 443 or OVERLOOK_BENCH_PORT)
@@ -345,7 +361,7 @@ struct AudioPipelineBenchmark {
 
     private static func printLiveReport(_ r: LiveKVMBenchmarkReport) {
         print("\n=== AudioPipelineBenchmark (Live KVM: \(r.host):\(r.port)) ===")
-        print("Timestamp: \(r.timestampISO8601) | video_mode=\(r.videoMode) | ADM=\(r.admLabel) | micNC=\(r.micNoiseCancellationMode) | trials=\(r.trialsRequested) | duration=\(r.steadyStateDurationSec)s")
+        print("Timestamp: \(r.timestampISO8601) | video_mode=\(r.videoMode) | ADM=\(r.admLabel) | micNC=\(r.micNoiseCancellationMode) | expVAD=\(r.codeVADActivityMonitor) | expVADGate=\(r.codeVADSilenceGate) | trials=\(r.trialsRequested) | duration=\(r.steadyStateDurationSec)s")
 
         if let sdp = r.opusSdpCheck {
             print("\n[Live Janus Opus SDP Negotiation Verification]")
@@ -414,7 +430,10 @@ struct AudioPipelineBenchmark {
                 "iceRTT=\(fmtOpt(t.duplexSteady.audioIceRttMsAvg, "%.1f")) ms, " +
                 "concealed=\(fmtInt(t.duplexSteady.concealedSamplesDelta)), " +
                 "inHAL=\(fmtOpt(t.duplexSteady.inLatencyMs, "%.2f")) ms, " +
-                "outHAL=\(fmtOpt(t.duplexSteady.outLatencyMs, "%.2f")) ms"
+                "outHAL=\(fmtOpt(t.duplexSteady.outLatencyMs, "%.2f")) ms" +
+                (t.duplexSteady.telemetry?.speechProbability.map {
+                    String(format: ", vadProb=%.2f, vadSpeech=%@", $0, (t.duplexSteady.telemetry?.isSpeechDetected == true ? "true" : "false"))
+                } ?? "")
             )
             print(String(
                 format: "    RapidToggle(10x): success=%.0f%% (%d/%d), p50=%@ ms, p95=%@ ms, max=%@ ms, hung=%d",

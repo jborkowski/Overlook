@@ -151,4 +151,52 @@ struct AudioPreferencesTests {
         let clearedB = ConnectionAudioPreferences.load(for: deviceB, from: defaults)
         #expect(clearedB == ConnectionAudioPreferences(playback: true, microphone: true, volume: 0.7, preferredInputUID: nil))
     }
+
+    @Test func audioFeatureFlagsDefaultsRoundTripAndLegacyDecode() throws {
+        #expect(AudioFeatureFlags.defaultsKey == "overlook.audio.featureFlags.v1")
+
+        let defaultsValue = AudioFeatureFlags()
+        #expect(defaultsValue.micNoiseCancellation == true)
+        #expect(defaultsValue.codeVADActivityMonitor == false)
+        #expect(defaultsValue.codeVADSilenceGate == false)
+
+        let suite = "Overlook.AudioFeatureFlags.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Missing key loads defaults.
+        #expect(AudioFeatureFlags.load(from: defaults) == defaultsValue)
+
+        // Enabling silence gate implies activity monitor on init and save.
+        let gateEnabled = AudioFeatureFlags(
+            micNoiseCancellation: false,
+            codeVADActivityMonitor: false,
+            codeVADSilenceGate: true
+        )
+        #expect(gateEnabled.codeVADActivityMonitor == true)
+        gateEnabled.save(in: defaults)
+        let loaded = AudioFeatureFlags.load(from: defaults)
+        #expect(loaded == AudioFeatureFlags(
+            micNoiseCancellation: false,
+            codeVADActivityMonitor: true,
+            codeVADSilenceGate: true
+        ))
+
+        // Legacy empty JSON decodes to defaults.
+        let legacyDecoded = try JSONDecoder().decode(AudioFeatureFlags.self, from: Data("{}".utf8))
+        #expect(legacyDecoded == defaultsValue)
+
+        // Partial JSON with gate enabled implies monitor enabled.
+        let partialGateJSON = Data(#"{"codeVADSilenceGate":true}"#.utf8)
+        let decodedPartial = try JSONDecoder().decode(AudioFeatureFlags.self, from: partialGateJSON)
+        #expect(decodedPartial == AudioFeatureFlags(
+            micNoiseCancellation: true,
+            codeVADActivityMonitor: true,
+            codeVADSilenceGate: true
+        ))
+
+        // Corrupt persisted payload falls back safely to defaults.
+        defaults.set(Data("not-json".utf8), forKey: AudioFeatureFlags.defaultsKey)
+        #expect(AudioFeatureFlags.load(from: defaults) == defaultsValue)
+    }
 }

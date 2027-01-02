@@ -136,6 +136,56 @@ public enum MicrophoneNoiseCancellationMode: String, CaseIterable, Codable, Send
     }
 }
 
+public struct AudioFeatureFlags: Codable, Equatable, Sendable {
+    public static let defaultsKey = "overlook.audio.featureFlags.v1"
+
+    public var micNoiseCancellation: Bool
+    public var codeVADActivityMonitor: Bool
+    public var codeVADSilenceGate: Bool
+
+    public init(
+        micNoiseCancellation: Bool = true,
+        codeVADActivityMonitor: Bool = false,
+        codeVADSilenceGate: Bool = false
+    ) {
+        self.micNoiseCancellation = micNoiseCancellation
+        self.codeVADActivityMonitor = codeVADActivityMonitor || codeVADSilenceGate
+        self.codeVADSilenceGate = codeVADSilenceGate
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case micNoiseCancellation
+        case codeVADActivityMonitor
+        case codeVADSilenceGate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        micNoiseCancellation = (try? container.decodeIfPresent(Bool.self, forKey: .micNoiseCancellation)) ?? true
+        let gate = (try? container.decodeIfPresent(Bool.self, forKey: .codeVADSilenceGate)) ?? false
+        let monitor = (try? container.decodeIfPresent(Bool.self, forKey: .codeVADActivityMonitor)) ?? false
+        codeVADSilenceGate = gate
+        codeVADActivityMonitor = monitor || gate
+    }
+
+    public static func load(from defaults: UserDefaults) -> Self {
+        guard let data = defaults.data(forKey: defaultsKey),
+              let flags = try? JSONDecoder().decode(Self.self, from: data) else {
+            return Self()
+        }
+        return flags
+    }
+
+    public func save(in defaults: UserDefaults) {
+        var normalized = self
+        if normalized.codeVADSilenceGate {
+            normalized.codeVADActivityMonitor = true
+        }
+        guard let data = try? JSONEncoder().encode(normalized) else { return }
+        defaults.set(data, forKey: Self.defaultsKey)
+    }
+}
+
 public struct ConnectionAudioPreferences: Codable, Equatable, Sendable {
     public var playback = false
     public var microphone = false

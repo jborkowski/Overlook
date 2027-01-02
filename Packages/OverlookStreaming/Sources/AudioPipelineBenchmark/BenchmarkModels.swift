@@ -111,6 +111,8 @@ struct AudioTelemetrySummary: Codable, Sendable {
     let hardwareOutputLatencyMs: Double?
     let micProcessingLatencyMs: Double?
     let micNoiseCancellationMode: String?
+    let speechProbability: Float?
+    let isSpeechDetected: Bool?
     let ioBufferDurationMs: Double?
     let sampleRateHz: Double?
     let activeRouteSummary: String?
@@ -203,6 +205,8 @@ struct LiveKVMBenchmarkReport: Codable, Sendable {
     let videoMode: String
     let useCustomAudioDeviceForSystemDefault: Bool
     let micNoiseCancellationMode: String
+    let codeVADActivityMonitor: Bool
+    let codeVADSilenceGate: Bool
     let admLabel: String
     let trialsRequested: Int
     let steadyStateDurationSec: Double

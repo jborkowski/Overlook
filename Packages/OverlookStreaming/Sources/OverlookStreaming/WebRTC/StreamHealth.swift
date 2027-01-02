@@ -65,6 +65,8 @@ public struct AudioPipelineTelemetry: Equatable, Sendable {
     public var hardwareOutputLatencyMs: Double?
     public var micProcessingLatencyMs: Double?
     public var micNoiseCancellationMode: String?
+    public var speechProbability: Float?
+    public var isSpeechDetected: Bool?
     public var ioBufferDurationMs: Double?
     public var sampleRateHz: Double?
     public var activeRouteSummary: String?
@@ -90,6 +92,8 @@ public struct AudioPipelineTelemetry: Equatable, Sendable {
         hardwareOutputLatencyMs: Double? = nil,
         micProcessingLatencyMs: Double? = nil,
         micNoiseCancellationMode: String? = nil,
+        speechProbability: Float? = nil,
+        isSpeechDetected: Bool? = nil,
         ioBufferDurationMs: Double? = nil,
         sampleRateHz: Double? = nil,
         activeRouteSummary: String? = nil,
@@ -114,6 +118,8 @@ public struct AudioPipelineTelemetry: Equatable, Sendable {
         self.hardwareOutputLatencyMs = hardwareOutputLatencyMs
         self.micProcessingLatencyMs = micProcessingLatencyMs
         self.micNoiseCancellationMode = micNoiseCancellationMode
+        self.speechProbability = speechProbability
+        self.isSpeechDetected = isSpeechDetected
         self.ioBufferDurationMs = ioBufferDurationMs
         self.sampleRateHz = sampleRateHz
         self.activeRouteSummary = activeRouteSummary

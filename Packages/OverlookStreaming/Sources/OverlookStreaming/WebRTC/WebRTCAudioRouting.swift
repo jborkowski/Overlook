@@ -358,14 +358,22 @@ extension WebRTCManager {
                 _ = priorDevice.terminateDevice()
                 customAudioDevice = nil
             }
+            let effectiveMode = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(
+                preferredAudio.noiseCancellationMode,
+                flags: featureFlags
+            )
+            let needsCaptureProcessor = effectiveMode.usesSoundIsolation
+                || featureFlags.codeVADActivityMonitor
+                || featureFlags.codeVADSilenceGate
             let useCustomAudioDevice = useCustomAudioDeviceForSystemDefault
                 || !(resolved.inputUID.isEmpty && resolved.outputUID.isEmpty)
-                || preferredAudio.noiseCancellationMode.usesSoundIsolation
+                || needsCaptureProcessor
             let audioDevice: WebRTCAudioDevice? = useCustomAudioDevice
                 ? WebRTCAudioDevice(
                     inputDeviceUID: resolved.inputUID,
                     outputDeviceUID: resolved.outputUID,
-                    noiseCancellationMode: preferredAudio.noiseCancellationMode
+                    noiseCancellationMode: preferredAudio.noiseCancellationMode,
+                    featureFlags: featureFlags
                 )
                 : nil
             audioDevice?.onTelemetryChanged = { [weak self] in
@@ -526,8 +534,20 @@ extension WebRTCManager {
         if (micEnabled || preferredAudio.microphone), let inName { routeParts.append("In: \(inName)") }
         updated.activeRouteSummary = routeParts.isEmpty ? nil : routeParts.joined(separator: " | ")
         updated.isBluetoothHFPActive = resolved.isBluetoothHFPActive && (micEnabled || preferredAudio.microphone)
-        updated.micNoiseCancellationMode = preferredAudio.noiseCancellationMode.rawValue
+        let effectiveMode = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(
+            preferredAudio.noiseCancellationMode,
+            flags: featureFlags
+        )
+        updated.micNoiseCancellationMode = effectiveMode.rawValue
         updated.micProcessingLatencyMs = customAudioDevice?.activeMicProcessingLatencyMs
+        if (featureFlags.codeVADActivityMonitor || featureFlags.codeVADSilenceGate),
+           let activity = customAudioDevice?.activeSpeechActivity {
+            updated.speechProbability = activity.probability
+            updated.isSpeechDetected = activity.isSpeech
+        } else {
+            updated.speechProbability = nil
+            updated.isSpeechDetected = nil
+        }
 #elseif os(iOS) || os(visionOS)
         let rtcSession = RTCAudioSession.sharedInstance()
         let session = AVAudioSession.sharedInstance()
@@ -553,11 +573,25 @@ extension WebRTCManager {
             route.outputs.contains(where: { $0.portType == .bluetoothHFP })
         )
         updated.isBluetoothHFPActive = hfpActive
-        updated.micNoiseCancellationMode = preferredAudio.noiseCancellationMode.rawValue
+        let effectiveMode = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(
+            preferredAudio.noiseCancellationMode,
+            flags: featureFlags
+        )
+        updated.micNoiseCancellationMode = effectiveMode.rawValue
 #if os(visionOS)
         updated.micProcessingLatencyMs = visionOSCapturePostProcessor.activeLatencyMs
+        if (featureFlags.codeVADActivityMonitor || featureFlags.codeVADSilenceGate),
+           let activity = visionOSCapturePostProcessor.latestSpeechActivity {
+            updated.speechProbability = activity.probability
+            updated.isSpeechDetected = activity.isSpeech
+        } else {
+            updated.speechProbability = nil
+            updated.isSpeechDetected = nil
+        }
 #else
         updated.micProcessingLatencyMs = nil
+        updated.speechProbability = nil
+        updated.isSpeechDetected = nil
 #endif
 #endif
         if updated != audioTelemetry {
@@ -580,24 +614,101 @@ extension WebRTCManager {
 
 #if os(visionOS)
     func applyVisionOSNoiseCancellationMode(_ mode: MicrophoneNoiseCancellationMode) {
+        let effectiveMode = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(mode, flags: featureFlags)
         if let apm = visionOSAudioProcessingModule {
             let config = apm.config
-            config.isNoiseSuppressionEnabled = (mode == .webrtcNS)
+            config.isNoiseSuppressionEnabled = (effectiveMode == .webrtcNS)
             apm.config = config
         }
-        if let soundType = AUSoundIsolationProcessor.SoundType.from(mode: mode) {
-            let sampleRate = AVAudioSession.sharedInstance().sampleRate
-            if sampleRate > 0, abs(sampleRate - AUSoundIsolationProcessor.supportedSampleRate) > 1.0 {
-                visionOSCapturePostProcessor.swapProcessor(nil)
-            } else {
-                let processor = try? AUSoundIsolationProcessor(soundType: soundType)
-                visionOSCapturePostProcessor.swapProcessor(processor)
-            }
-        } else {
-            visionOSCapturePostProcessor.swapProcessor(nil)
-        }
+        let sessionRate = AVAudioSession.sharedInstance().sampleRate
+        let sampleRate = sessionRate > 0 ? sessionRate : visionOSCapturePostProcessor.currentSampleRate
+        let processor = AudioCapturePipelineFactory.make(
+            mode: mode,
+            flags: featureFlags,
+            sampleRate: sampleRate
+        )
+        visionOSCapturePostProcessor.swapProcessor(processor)
     }
 #endif
+
+    public func setFeatureFlags(_ flags: AudioFeatureFlags) {
+        var normalized = flags
+        if normalized.codeVADSilenceGate {
+            normalized.codeVADActivityMonitor = true
+        }
+        let previous = featureFlags
+        guard previous != normalized else { return }
+        featureFlags = normalized
+        normalized.save(in: audioDefaults)
+
+        let prevEffectiveMode = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(
+            preferredAudio.noiseCancellationMode,
+            flags: previous
+        )
+        let nextEffectiveMode = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(
+            preferredAudio.noiseCancellationMode,
+            flags: normalized
+        )
+        let modeChanged = prevEffectiveMode != nextEffectiveMode
+        let vadChanged = (previous.codeVADActivityMonitor != normalized.codeVADActivityMonitor)
+            || (previous.codeVADSilenceGate != normalized.codeVADSilenceGate)
+
+#if os(visionOS)
+        if modeChanged || vadChanged {
+            applyVisionOSNoiseCancellationMode(preferredAudio.noiseCancellationMode)
+        }
+        refreshAudioHardwareTelemetry()
+#elseif os(macOS)
+        let needsCustomForPipeline = (
+            nextEffectiveMode.usesSoundIsolation
+            || normalized.codeVADActivityMonitor
+            || normalized.codeVADSilenceGate
+        ) && customAudioDevice == nil
+        if let customAudioDevice {
+            customAudioDevice.setFeatureFlags(normalized)
+        }
+        refreshAudioHardwareTelemetry()
+        let webrtcNSToggled = (prevEffectiveMode == .webrtcNS) != (nextEffectiveMode == .webrtcNS)
+        if (webrtcNSToggled || needsCustomForPipeline),
+           micEnabled,
+           audioPeerConnection != nil,
+           let device = lastConnectedDevice {
+            if needsCustomForPipeline {
+                rebuildMacOSAudioFactoryIfNeeded(force: true, isMicRequested: true)
+            }
+            scheduleAudioHotSwapFallback(for: device)
+        }
+#elseif os(iOS)
+        let webrtcNSToggled = (prevEffectiveMode == .webrtcNS) != (nextEffectiveMode == .webrtcNS)
+        refreshAudioHardwareTelemetry()
+        if webrtcNSToggled,
+           micEnabled,
+           audioPeerConnection != nil,
+           let device = lastConnectedDevice,
+           !updatingAudio,
+           !isStreamPausedForBackground {
+            let generation = streamGeneration
+            updatingAudio = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    if self.streamGeneration == generation {
+                        self.updatingAudio = false
+                    }
+                }
+                do {
+                    try await self.configureAudio(for: device)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if self.streamGeneration == generation {
+                        self.audioFailed(error)
+                    }
+                }
+            }
+        }
+#endif
+    }
 
     public func setNoiseCancellationMode(_ mode: MicrophoneNoiseCancellationMode, for target: KVMDevice?) {
         let previousMode = audioPreferences(for: target).noiseCancellationMode
@@ -605,12 +716,15 @@ extension WebRTCManager {
         let isCurrentOrUnbound = target == nil || target.map(isAudioTarget) == true
         guard isCurrentOrUnbound else { return }
 
+        let prevEffectiveMode = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(previousMode, flags: featureFlags)
+        let nextEffectiveMode = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(mode, flags: featureFlags)
+
 #if os(visionOS)
         applyVisionOSNoiseCancellationMode(mode)
         refreshAudioHardwareTelemetry()
 #elseif os(macOS)
-        let webrtcNSToggled = (previousMode == .webrtcNS) != (mode == .webrtcNS)
-        let needsCustomForIsolation = mode.usesSoundIsolation && customAudioDevice == nil
+        let webrtcNSToggled = (prevEffectiveMode == .webrtcNS) != (nextEffectiveMode == .webrtcNS)
+        let needsCustomForIsolation = nextEffectiveMode.usesSoundIsolation && customAudioDevice == nil
         if let customAudioDevice {
             customAudioDevice.setNoiseCancellationMode(mode)
         }
@@ -625,7 +739,7 @@ extension WebRTCManager {
             scheduleAudioHotSwapFallback(for: device)
         }
 #elseif os(iOS)
-        let webrtcNSToggled = (previousMode == .webrtcNS) != (mode == .webrtcNS)
+        let webrtcNSToggled = (prevEffectiveMode == .webrtcNS) != (nextEffectiveMode == .webrtcNS)
         refreshAudioHardwareTelemetry()
         if webrtcNSToggled,
            micEnabled,
@@ -1298,16 +1412,23 @@ extension WebRTCManager {
 #endif
     }
 
-    static func microphoneAudioOptionalConstraints(for mode: MicrophoneNoiseCancellationMode) -> [String: String] {
-        [
-            "googNoiseSuppression": mode == .webrtcNS ? "true" : "false",
+    static func microphoneAudioOptionalConstraints(
+        for mode: MicrophoneNoiseCancellationMode,
+        flags: AudioFeatureFlags = AudioFeatureFlags()
+    ) -> [String: String] {
+        let effectiveMode = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(mode, flags: flags)
+        return [
+            "googNoiseSuppression": effectiveMode == .webrtcNS ? "true" : "false",
         ]
     }
 
-    static func microphoneAudioConstraints(for mode: MicrophoneNoiseCancellationMode) -> RTCMediaConstraints {
+    static func microphoneAudioConstraints(
+        for mode: MicrophoneNoiseCancellationMode,
+        flags: AudioFeatureFlags = AudioFeatureFlags()
+    ) -> RTCMediaConstraints {
         RTCMediaConstraints(
             mandatoryConstraints: nil,
-            optionalConstraints: microphoneAudioOptionalConstraints(for: mode)
+            optionalConstraints: microphoneAudioOptionalConstraints(for: mode, flags: flags)
         )
     }
 
@@ -1315,7 +1436,7 @@ extension WebRTCManager {
         guard localAudioTrack == nil else { return }
         guard let peerConnection else { return }
 
-        let constraints = Self.microphoneAudioConstraints(for: preferredAudio.noiseCancellationMode)
+        let constraints = Self.microphoneAudioConstraints(for: preferredAudio.noiseCancellationMode, flags: featureFlags)
         let audioSource = factory.audioSource(with: constraints)
         let audioTrack = factory.audioTrack(with: audioSource, trackId: "audio0")
         localAudioTrack = audioTrack

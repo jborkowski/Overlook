@@ -136,7 +136,8 @@ enum LiveKVMBenchmarkRunner {
         trials: Int,
         steadyDurationSec: Double,
         useCustomAudioDeviceForSystemDefault: Bool,
-        micNoiseCancellationMode: MicrophoneNoiseCancellationMode = .off
+        micNoiseCancellationMode: MicrophoneNoiseCancellationMode = .off,
+        featureFlags: AudioFeatureFlags = AudioFeatureFlags()
     ) async throws -> LiveKVMBenchmarkReport {
         RTCInitializeSSL()
 
@@ -222,6 +223,7 @@ enum LiveKVMBenchmarkRunner {
                 steadyDurationSec: steadyDurationSec,
                 useCustomAudioDeviceForSystemDefault: useCustomAudioDeviceForSystemDefault,
                 micNoiseCancellationMode: micNoiseCancellationMode,
+                featureFlags: featureFlags,
                 defaultInLatencyMs: defaultInLatencyMs,
                 defaultOutLatencyMs: defaultOutLatencyMs
             )
@@ -243,6 +245,8 @@ enum LiveKVMBenchmarkRunner {
             videoMode: videoMode,
             useCustomAudioDeviceForSystemDefault: useCustomAudioDeviceForSystemDefault,
             micNoiseCancellationMode: micNoiseCancellationMode.rawValue,
+            codeVADActivityMonitor: featureFlags.codeVADActivityMonitor || featureFlags.codeVADSilenceGate,
+            codeVADSilenceGate: featureFlags.codeVADSilenceGate,
             admLabel: admLabel,
             trialsRequested: max(1, trials),
             steadyStateDurationSec: steadyDurationSec,
@@ -268,6 +272,7 @@ enum LiveKVMBenchmarkRunner {
         steadyDurationSec: Double,
         useCustomAudioDeviceForSystemDefault: Bool,
         micNoiseCancellationMode: MicrophoneNoiseCancellationMode,
+        featureFlags: AudioFeatureFlags,
         defaultInLatencyMs: Double?,
         defaultOutLatencyMs: Double?
     ) async throws -> (LiveKVMTrialReport, [CoreAudioDeviceLatencyReport]) {
@@ -283,6 +288,7 @@ enum LiveKVMBenchmarkRunner {
             useCustomAudioDeviceForSystemDefault: useCustomAudioDeviceForSystemDefault,
             requestMicrophoneAccess: { true }
         )
+        rtc.setFeatureFlags(featureFlags)
         rtc.setPlaybackVolume(0.0, for: device)
         rtc.setNoiseCancellationMode(micNoiseCancellationMode, for: device)
         await rtc.setAudio(microphone: false, enabled: true, for: device)
@@ -446,6 +452,8 @@ enum LiveKVMBenchmarkRunner {
             hardwareOutputLatencyMs: samples.compactMap(\.hardwareOutputLatencyMs).last,
             micProcessingLatencyMs: samples.compactMap(\.micProcessingLatencyMs).last,
             micNoiseCancellationMode: samples.compactMap(\.micNoiseCancellationMode).last,
+            speechProbability: samples.compactMap(\.speechProbability).last,
+            isSpeechDetected: samples.compactMap(\.isSpeechDetected).last,
             ioBufferDurationMs: samples.compactMap(\.ioBufferDurationMs).last,
             sampleRateHz: samples.compactMap(\.sampleRateHz).last,
             activeRouteSummary: samples.compactMap(\.activeRouteSummary).last,

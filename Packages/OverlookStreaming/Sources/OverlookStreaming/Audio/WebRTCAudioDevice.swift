@@ -15,11 +15,11 @@ private final class CaptureProcessingWorker: @unchecked Sendable {
     private static let floatToInt16Scale: Float = 32767.0
 
     private let context: OpaquePointer
-    private let processor: AUSoundIsolationProcessor
+    private let processor: any AudioCaptureProcessor
     private let stopRequested = Atomic<Bool>(false)
     private var thread: pthread_t?
 
-    init(context: OpaquePointer, processor: AUSoundIsolationProcessor) {
+    init(context: OpaquePointer, processor: any AudioCaptureProcessor) {
         self.context = context
         self.processor = processor
     }
@@ -135,6 +135,7 @@ private struct AudioDeviceState: @unchecked Sendable {
     var inputDeviceUID: String?
     var outputDeviceUID: String?
     var noiseCancellationMode: MicrophoneNoiseCancellationMode = .off
+    var featureFlags: AudioFeatureFlags = AudioFeatureFlags()
     var activeMicProcessingLatencyMs: Double?
 
     var isInitialized: Bool = false
@@ -173,23 +174,30 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
     private var inputBufferList: UnsafeMutablePointer<AudioBufferList>?
     private var inputBufferData: UnsafeMutableRawPointer?
     private var inputBufferCapacityFrames: UInt32 = 0
-    private var soundIsolationProcessor: AUSoundIsolationProcessor?
+    private var captureProcessor: (any AudioCaptureProcessor)?
+    private let activeProcessorRef = Mutex<(any AudioCaptureProcessor)?>(nil)
     private var captureWorker: CaptureProcessingWorker?
     public var onTelemetryChanged: (@Sendable () -> Void)?
 
     public init(
         inputDeviceUID: String?,
         outputDeviceUID: String?,
-        noiseCancellationMode: MicrophoneNoiseCancellationMode = .off
+        noiseCancellationMode: MicrophoneNoiseCancellationMode = .off,
+        featureFlags: AudioFeatureFlags = AudioFeatureFlags()
     ) {
         self.callbackContext = OverlookCreateAudioCallbackContext()
         super.init()
         let normalizedInput = inputDeviceUID?.isEmpty == true ? nil : inputDeviceUID
         let normalizedOutput = outputDeviceUID?.isEmpty == true ? nil : outputDeviceUID
+        var normalizedFlags = featureFlags
+        if normalizedFlags.codeVADSilenceGate {
+            normalizedFlags.codeVADActivityMonitor = true
+        }
         stateLock.withLock { state in
             state.inputDeviceUID = normalizedInput
             state.outputDeviceUID = normalizedOutput
             state.noiseCancellationMode = noiseCancellationMode
+            state.featureFlags = normalizedFlags
         }
     }
 
@@ -208,8 +216,9 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         }
         captureWorker?.stop()
         captureWorker = nil
-        soundIsolationProcessor?.releaseResources()
-        soundIsolationProcessor = nil
+        activeProcessorRef.withLock { $0 = nil }
+        captureProcessor?.releaseResources()
+        captureProcessor = nil
         if let ctx = callbackContext {
             OverlookDestroyAudioCallbackContext(ctx)
         }
@@ -273,8 +282,16 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         stateLock.withLock { $0.activeMicProcessingLatencyMs }
     }
 
+    public var activeSpeechActivity: SpeechActivitySnapshot? {
+        activeProcessorRef.withLock { $0?.latestSpeechActivity }
+    }
+
     public var noiseCancellationMode: MicrophoneNoiseCancellationMode {
         stateLock.withLock { $0.noiseCancellationMode }
+    }
+
+    public var featureFlags: AudioFeatureFlags {
+        stateLock.withLock { $0.featureFlags }
     }
 
     // MARK: - RTCAudioDevice Properties
@@ -423,7 +440,24 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
                 return old
             }
             guard previous != mode else { return }
-            self.reconfigureSoundIsolationOnADMThread()
+            self.reconfigureCaptureProcessorOnADMThread()
+        }
+    }
+
+    public func setFeatureFlags(_ flags: AudioFeatureFlags) {
+        let normalized = AudioFeatureFlags(
+            micNoiseCancellation: flags.micNoiseCancellation,
+            codeVADActivityMonitor: flags.codeVADActivityMonitor,
+            codeVADSilenceGate: flags.codeVADSilenceGate
+        )
+        performOnADMThreadAsync {
+            let previous = self.stateLock.withLock { state -> AudioFeatureFlags in
+                let old = state.featureFlags
+                state.featureFlags = normalized
+                return old
+            }
+            guard previous != normalized else { return }
+            self.reconfigureCaptureProcessorOnADMThread()
         }
     }
 
@@ -770,7 +804,7 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
             state.isRecordingInitialized = true
             state.wantsRecordingInitialized = true
         }
-        prepareSoundIsolationOnADMThread(sampleRate: sampleRate, channels: chosenChannels)
+        prepareCaptureProcessorOnADMThread(sampleRate: sampleRate, channels: chosenChannels)
 
         if notifyParametersChange, let delegate = snapshot.delegate {
             let isOnADM = self.stateLock.withLock { state -> Bool in
@@ -840,32 +874,31 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         return true
     }
 
-    private func prepareSoundIsolationOnADMThread(sampleRate: Double, channels: Int) {
-        let mode = stateLock.withLock { $0.noiseCancellationMode }
-        releaseSoundIsolationOnADMThread()
+    private func prepareCaptureProcessorOnADMThread(sampleRate: Double, channels: Int) {
+        let (mode, flags) = stateLock.withLock { ($0.noiseCancellationMode, $0.featureFlags) }
+        releaseCaptureProcessorOnADMThread()
 
         guard channels == 1,
-              abs(sampleRate - AUSoundIsolationProcessor.supportedSampleRate) <= 1.0,
-              let soundType = AUSoundIsolationProcessor.SoundType.from(mode: mode) else {
+              let processor = AudioCapturePipelineFactory.make(mode: mode, flags: flags, sampleRate: sampleRate) else {
             return
         }
 
-        if let processor = try? AUSoundIsolationProcessor(soundType: soundType, sampleRate: sampleRate) {
-            soundIsolationProcessor = processor
-            stateLock.withLock { $0.activeMicProcessingLatencyMs = processor.isBypassed ? nil : processor.reportedLatencyMs }
-        }
+        captureProcessor = processor
+        activeProcessorRef.withLock { $0 = processor }
+        stateLock.withLock { $0.activeMicProcessingLatencyMs = processor.isBypassed ? nil : processor.reportedLatencyMs }
     }
 
-    private func releaseSoundIsolationOnADMThread() {
+    private func releaseCaptureProcessorOnADMThread() {
         stopCaptureWorkerOnADMThread()
-        soundIsolationProcessor?.releaseResources()
-        soundIsolationProcessor = nil
+        activeProcessorRef.withLock { $0 = nil }
+        captureProcessor?.releaseResources()
+        captureProcessor = nil
         stateLock.withLock { $0.activeMicProcessingLatencyMs = nil }
     }
 
     private func startCaptureWorkerIfNeededOnADMThread(context: OpaquePointer) {
         guard captureWorker == nil,
-              let processor = soundIsolationProcessor,
+              let processor = captureProcessor,
               !processor.isBypassed else {
             return
         }
@@ -885,10 +918,10 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         }
     }
 
-    private func reconfigureSoundIsolationOnADMThread() {
+    private func reconfigureCaptureProcessorOnADMThread() {
         let snapshot = stateLock.withLock { $0 }
         guard snapshot.isRecordingInitialized else {
-            releaseSoundIsolationOnADMThread()
+            releaseCaptureProcessorOnADMThread()
             onTelemetryChanged?()
             return
         }
@@ -900,7 +933,7 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
                 return
             }
             stopCaptureWorkerOnADMThread()
-            prepareSoundIsolationOnADMThread(sampleRate: snapshot.inputSampleRate, channels: snapshot.inputChannels)
+            prepareCaptureProcessorOnADMThread(sampleRate: snapshot.inputSampleRate, channels: snapshot.inputChannels)
             if let ctx = callbackContext {
                 startCaptureWorkerIfNeededOnADMThread(context: ctx)
             }
@@ -911,7 +944,7 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
             }
         } else {
             stopCaptureWorkerOnADMThread()
-            prepareSoundIsolationOnADMThread(sampleRate: snapshot.inputSampleRate, channels: snapshot.inputChannels)
+            prepareCaptureProcessorOnADMThread(sampleRate: snapshot.inputSampleRate, channels: snapshot.inputChannels)
         }
         onTelemetryChanged?()
     }
@@ -983,7 +1016,7 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
     }
 
     private func disposeInputUnit() {
-        releaseSoundIsolationOnADMThread()
+        releaseCaptureProcessorOnADMThread()
         if let unit = inputUnit {
             AudioUnitUninitialize(unit)
             AudioComponentInstanceDispose(unit)

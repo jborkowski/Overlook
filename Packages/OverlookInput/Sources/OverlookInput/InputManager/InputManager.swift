@@ -4,6 +4,7 @@ import Observation
 import OverlookDevice
 import OverlookFoundation
 import QuartzCore
+import Synchronization
 #if os(macOS)
 import AppKit
 #elseif os(iOS) || os(visionOS)
@@ -23,6 +24,13 @@ public final class InputManager {
     @ObservationIgnored var glkvmClient: GLKVMClient?
     @ObservationIgnored var glkvmWebSocketClient: GLKVMClient.WebSocketClient?
     @ObservationIgnored private var glkvmWebSocketWatchTask: Task<Void, Never>?
+    @ObservationIgnored var pendingDisconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingDisconnectID: UUID?
+    @ObservationIgnored var disconnectWaitTimeoutNs: UInt64 = 150_000_000
+    public private(set) var connectionEpoch: UInt64 = 0
+    public static let defaultTapPulseDurationNs: UInt64 = 25_000_000
+    public var tapPulseDurationNs: UInt64 = InputManager.defaultTapPulseDurationNs
+    public var activeHIDTransportMetrics: HIDTransportMetrics? { glkvmWebSocketClient?.metrics }
 
     private static let naturalScrollingPreferenceKey = "overlook.naturalScrolling"
     @ObservationIgnored private let scrollingDefaults: UserDefaults
@@ -106,9 +114,24 @@ public final class InputManager {
         var deltaY: Int
     }
 
+    struct SentAbsolutePoint: Equatable {
+        let epoch: UInt64
+        let x: Int
+        let y: Int
+    }
+
+    struct PendingMouseTapRelease {
+        let epoch: UInt64
+        let button: MouseButton
+        let position: CGPoint
+        let task: Task<Void, Never>
+    }
+
     @ObservationIgnored var pendingAbsoluteMouseMove: PendingAbsoluteMouseMove?
     @ObservationIgnored var pendingRelativeMouseMove: PendingRelativeMouseMove?
+    @ObservationIgnored var lastSentAbsolutePoint: SentAbsolutePoint?
     @ObservationIgnored var mouseMoveSenderTask: Task<Void, Never>?
+    @ObservationIgnored var pendingMouseTapReleases: [MouseButton: PendingMouseTapRelease] = [:]
     public static let highMouseMoveSendIntervalNs: UInt64 = 8_333_333
     public static let lowPowerMouseMoveSendIntervalNs: UInt64 = 33_333_333
     public internal(set) var mouseMoveSendIntervalNs: UInt64 = InputManager.highMouseMoveSendIntervalNs
@@ -120,8 +143,15 @@ public final class InputManager {
     // release has not. Used to release them when input can no longer reach us.
     @ObservationIgnored var heldKeyCodes: [UInt16] = []
     @ObservationIgnored var heldRemoteHIDKeys: [UInt16: String] = [:]
+    @ObservationIgnored var physicalHeldKeyCodes: Set<UInt16> = []
+    @ObservationIgnored var syntheticModifiersByKeyCode: [UInt16: [UInt16]] = [:]
     @ObservationIgnored var lastHIDTransition: Task<Void, Never>?
+    @ObservationIgnored var lastHIDTransitionID: UUID?
     @ObservationIgnored var heldMouseButtons: [MouseButton: CGPoint] = [:]
+    @ObservationIgnored private var heldInputWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored var wasReadyForHeldInput = false
+    @ObservationIgnored var heldInputWatchdogIntervalNs: UInt64 = 50_000_000
+    @ObservationIgnored var isSceneOrWindowActive: @MainActor () -> Bool = InputManager.defaultIsSceneOrWindowActive
     @ObservationIgnored private var notificationObservers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     @ObservationIgnored private var transportWatchToken: UUID?
     @ObservationIgnored private var transportWasStreamReady = false
@@ -286,6 +316,8 @@ public final class InputManager {
         if isNewClient {
             // The socket belongs to the previous client and its session.
             disconnectGLKVMWebSocket()
+        } else if glkvmWebSocketClient == nil {
+            connectionEpoch &+= 1
         }
         Task { [weak self] in
             await self?.reconnectGLKVMWebSocketIfNeeded()
@@ -329,6 +361,9 @@ public final class InputManager {
 
     public func setTransportMode(_ mode: TransportMode) {
         if mode != transportMode {
+            connectionEpoch &+= 1
+            cancelPendingMouseTapReleases(flush: false)
+            lastSentAbsolutePoint = nil
             releaseHeldInput()
         }
         transportMode = mode
@@ -344,17 +379,33 @@ public final class InputManager {
     }
 
     public func disconnectGLKVMWebSocket() {
+        connectionEpoch &+= 1
+        cancelPendingMouseTapReleases(flush: false)
+        lastSentAbsolutePoint = nil
         stopMouseMoveSender()
         let release = releaseHeldInput(preservingPaste: true)
         lastHIDTransition = nil
+        lastHIDTransitionID = nil
         let ws = glkvmWebSocketClient
         glkvmWebSocketClient = nil
         glkvmWebSocketWatchTask?.cancel()
         glkvmWebSocketWatchTask = nil
         isGLKVMWebSocketLost = false
-        Task {
-            await release?.value
-            await ws?.disconnect()
+
+        let previousDisconnect = pendingDisconnectTask
+        if ws != nil || release != nil || previousDisconnect != nil {
+            let id = UUID()
+            pendingDisconnectID = id
+            let task = Task { @MainActor [weak self] in
+                await previousDisconnect?.value
+                await release?.value
+                await ws?.disconnect()
+                if let self, self.pendingDisconnectID == id {
+                    self.pendingDisconnectTask = nil
+                    self.pendingDisconnectID = nil
+                }
+            }
+            pendingDisconnectTask = task
         }
     }
 
@@ -368,7 +419,9 @@ public final class InputManager {
         return releaseTrackedInput()
     }
 
+    @discardableResult
     func releaseTrackedInput() -> Task<Void, Never>? {
+        cancelPendingMouseTapReleases(flush: false)
         clipboardCapture = ClipboardShortcutCapture()
         #if os(macOS)
         if let keyboard = exclusiveKeyboard {
@@ -389,6 +442,8 @@ public final class InputManager {
         hardwareKeys.removeAll()
         hardwareModifierFlags = []
         #endif
+        physicalHeldKeyCodes.removeAll()
+        syntheticModifiersByKeyCode.removeAll()
         let keyCodes = Array(heldKeyCodes.reversed())
         let releasedHIDKeys = heldRemoteHIDKeys
         let buttons = heldMouseButtons
@@ -396,6 +451,7 @@ public final class InputManager {
         heldRemoteHIDKeys.removeAll()
         heldMouseButtons.removeAll()
         suppressedKeyUps.removeAll()
+        updateHeldInputWatchdog()
 
         guard !keyCodes.isEmpty || !buttons.isEmpty else { return lastHIDTransition }
 
@@ -450,17 +506,83 @@ public final class InputManager {
         )
     }
 
+    private static let defaultIsSceneOrWindowActive: @MainActor () -> Bool = {
+        #if os(macOS)
+        return NSApp?.isActive ?? true
+        #elseif os(iOS) || os(visionOS)
+        return UIApplication.shared.applicationState == .active
+        #endif
+    }
+
+    var isReadyForHeldInput: Bool {
+        canControlVideo && isSceneOrWindowActive()
+    }
+
+    func updateHeldInputWatchdog() {
+        let hasHeld = !heldKeyCodes.isEmpty || !heldMouseButtons.isEmpty
+        guard hasHeld else {
+            heldInputWatchdogTask?.cancel()
+            heldInputWatchdogTask = nil
+            wasReadyForHeldInput = false
+            return
+        }
+        guard heldInputWatchdogTask == nil else { return }
+        wasReadyForHeldInput = isReadyForHeldInput
+        heldInputWatchdogTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let stillHasHeld = !self.heldKeyCodes.isEmpty || !self.heldMouseButtons.isEmpty
+                guard stillHasHeld else {
+                    self.heldInputWatchdogTask = nil
+                    self.wasReadyForHeldInput = false
+                    return
+                }
+                let readyNow = self.isReadyForHeldInput
+                if self.wasReadyForHeldInput && !readyNow {
+                    self.heldInputWatchdogTask = nil
+                    self.wasReadyForHeldInput = false
+                    self.releaseHeldInput(preservingPaste: true)
+                    return
+                }
+                self.wasReadyForHeldInput = readyNow
+                try? await Task.sleep(for: .nanoseconds(self.heldInputWatchdogIntervalNs), tolerance: .milliseconds(2), clock: .continuous)
+            }
+        }
+    }
+
     /// An async send can suspend. Keep key presses, clicks and their final releases
     /// in order, even when focus is lost between a press and its completion.
     @discardableResult
     func enqueueHIDTransition(_ send: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let previous = lastHIDTransition
-        let next = Task {
+        let id = UUID()
+        lastHIDTransitionID = id
+        let next = Task { @MainActor [weak self] in
             await previous?.value
             await send()
+            if let self, self.lastHIDTransitionID == id {
+                self.lastHIDTransition = nil
+                self.lastHIDTransitionID = nil
+            }
         }
         lastHIDTransition = next
         return next
+    }
+
+    func dispatchHID(
+        for ws: GLKVMClient.WebSocketClient,
+        expectedEpoch: UInt64,
+        _ enqueueSync: @escaping @MainActor () -> Void
+    ) {
+        guard connectionEpoch == expectedEpoch, glkvmWebSocketClient === ws else { return }
+        if lastHIDTransition == nil {
+            enqueueSync()
+            return
+        }
+        enqueueHIDTransition { [weak self] in
+            guard let self, self.connectionEpoch == expectedEpoch, self.glkvmWebSocketClient === ws else { return }
+            enqueueSync()
+        }
     }
 
     func sendWebRTCInput(type: String, data: [String: JSONValue]) {
@@ -481,7 +603,39 @@ public final class InputManager {
         await reconnectGLKVMWebSocketIfNeeded()
     }
 
+    private func awaitPendingDisconnect(timeoutNs: UInt64) async {
+        guard let task = pendingDisconnectTask else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let settled = Mutex(false)
+            @Sendable func finish() {
+                let shouldResume = settled.withLock { done -> Bool in
+                    guard !done else { return false }
+                    done = true
+                    return true
+                }
+                if shouldResume {
+                    continuation.resume()
+                }
+            }
+            let waiter = Task {
+                await task.value
+                finish()
+            }
+            Task {
+                try? await Task.sleep(for: .nanoseconds(timeoutNs), tolerance: .milliseconds(1), clock: .continuous)
+                waiter.cancel()
+                finish()
+            }
+        }
+    }
+
     private func reconnectGLKVMWebSocketIfNeeded() async {
+        #if os(iOS) || os(visionOS)
+        guard UIApplication.shared.applicationState != .background else { return }
+        #endif
+        let expectedEpoch = connectionEpoch
+        await awaitPendingDisconnect(timeoutNs: disconnectWaitTimeoutNs)
+        guard connectionEpoch == expectedEpoch else { return }
         #if os(iOS) || os(visionOS)
         guard UIApplication.shared.applicationState != .background else { return }
         #endif
@@ -497,10 +651,18 @@ public final class InputManager {
             guard let ws = try? client.makeWebSocketClient(stream: isStreamRequested, decodeEvents: false) else { return }
             glkvmWebSocketClient = ws
             isGLKVMWebSocketLost = false
+            lastSentAbsolutePoint = nil
             watchGLKVMWebSocket(ws)
             await ws.connect()
+            guard connectionEpoch == expectedEpoch, glkvmWebSocketClient === ws else {
+                if glkvmWebSocketClient === ws {
+                    glkvmWebSocketClient = nil
+                }
+                await ws.disconnect()
+                return
+            }
             #if os(iOS) || os(visionOS)
-            if glkvmWebSocketClient === ws, UIApplication.shared.applicationState == .background {
+            if UIApplication.shared.applicationState == .background {
                 disconnectGLKVMWebSocket()
             }
             #endif
@@ -513,13 +675,17 @@ public final class InputManager {
         glkvmWebSocketWatchTask = Task { [weak self] in
             for await _ in ws.events {}
             guard !Task.isCancelled, let self, self.glkvmWebSocketClient === ws else { return }
+            self.connectionEpoch &+= 1
+            self.cancelPendingMouseTapReleases(flush: false)
+            self.lastSentAbsolutePoint = nil
             self.glkvmWebSocketWatchTask = nil
             self.stopMouseMoveSender()
             self.glkvmWebSocketClient = nil
             // Nothing can be released through a closed socket; this only clears the tracking.
-            // Preserve HTTP clipboard paste across transient WebSocket drops.
-            self.releaseHeldInput(preservingPaste: true)
+            // Preserve HTTP clipboard paste and HTTP/custom-dispatch typing across transient WebSocket drops.
+            self.releaseTrackedInput()
             self.lastHIDTransition = nil
+            self.lastHIDTransitionID = nil
             self.isGLKVMWebSocketLost = true
         }
     }
@@ -545,6 +711,14 @@ public final class InputManager {
 
         mouseModeRefreshTask?.cancel()
         mouseModeRefreshTask = nil
+
+        heldInputWatchdogTask?.cancel()
+        heldInputWatchdogTask = nil
+
+        for pending in pendingMouseTapReleases.values {
+            pending.task.cancel()
+        }
+        pendingMouseTapReleases.removeAll()
 
         glkvmWebSocketWatchTask?.cancel()
         glkvmWebSocketWatchTask = nil

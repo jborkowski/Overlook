@@ -1,0 +1,233 @@
+--- a/kvmd/plugins/hid/otg/keyboard.py
++++ b/kvmd/plugins/hid/otg/keyboard.py
+@@ -98,28 +98,28 @@
+         return self.__make_report()
+ 
+     def __process_modifier_event(self, event: ModifierEvent) -> Generator[bytes, None, None]:
+-        if event.modifier in self.__pressed_modifiers:
+-            # Ранее нажатый модификатор отжимаем
+-            self.__pressed_modifiers.remove(event.modifier)
+-            yield self.__make_report()
++        is_pressed = event.modifier in self.__pressed_modifiers
++        if event.state == is_pressed:
++            return
+         if event.state:
+-            # Нажимаем если нужно
+             self.__pressed_modifiers.add(event.modifier)
+-            yield self.__make_report()
++        else:
++            self.__pressed_modifiers.remove(event.modifier)
++        yield self.__make_report()
+ 
+     def __process_key_event(self, event: KeyEvent) -> Generator[bytes, None, None]:
+-        if event.key in self.__pressed_keys:
+-            # Ранее нажатую клавишу отжимаем
+-            self.__pressed_keys[self.__pressed_keys.index(event.key)] = None
+-            yield self.__make_report()
+-        elif event.state and None not in self.__pressed_keys:
+-            # Если нужно нажать что-то новое, но свободных слотов нет - отжимаем всё
+-            self.__clear_keys()
+-            yield self.__make_report()
++        is_pressed = event.key in self.__pressed_keys
++        if event.state == is_pressed:
++            return
+         if event.state:
+-            # Нажимаем если нужно
++            if None not in self.__pressed_keys:
++                # If all 6 rollover slots are occupied, release all before pressing the new key.
++                self.__clear_keys()
++                yield self.__make_report()
+             self.__pressed_keys[self.__pressed_keys.index(None)] = event.key
+-            yield self.__make_report()
++        else:
++            self.__pressed_keys[self.__pressed_keys.index(event.key)] = None
++        yield self.__make_report()
+ 
+     # =====
+ 
+--- a/kvmd/plugins/hid/otg/mouse.py
++++ b/kvmd/plugins/hid/otg/mouse.py
+@@ -120,14 +120,14 @@
+         return self.__make_report()
+ 
+     def __process_button_event(self, event: MouseButtonEvent) -> Generator[bytes, None, None]:
+-        if event.code & self.__pressed_buttons:
+-            # Ранее нажатую кнопку отжимаем
+-            self.__pressed_buttons &= ~event.code
+-            yield self.__make_report()
++        is_pressed = bool(event.code & self.__pressed_buttons)
++        if event.state == is_pressed:
++            return
+         if event.state:
+-            # Нажимаем если нужно
+             self.__pressed_buttons |= event.code
+-            yield self.__make_report()
++        else:
++            self.__pressed_buttons &= ~event.code
++        yield self.__make_report()
+ 
+     def __process_move_event(self, event: MouseMoveEvent) -> bytes:
+         self.__x = event.to_fixed_x
+--- a/kvmd/plugins/hid/otg/device.py
++++ b/kvmd/plugins/hid/otg/device.py
+@@ -38,6 +38,8 @@
+ from .... import usb
+ 
+ from .events import BaseEvent
++from .events import MouseMoveEvent
++from .events import MouseRelativeEvent
+ 
+ 
+ # =====
+@@ -107,12 +109,16 @@
+                         if not self.__is_udc_configured():
+                             self.__state_flags.update(online=False)
+                     else:
+-                        # Посылка свежих репортов важнее старого
+-                        for report in self._process_event(event):
+-                            retries = self.__write_retries
+-                            if self.__ensure_device():
+-                                if self.__write_report(report):
+-                                    retries = 0
++                        # Coalesce stale pointer motion and process any stopping event in-loop.
++                        pending_event: (BaseEvent | None) = event
++                        while pending_event is not None and not self.__stop_event.is_set():
++                            (current_event, next_event) = self.__coalesce_event(pending_event)
++                            for report in self._process_event(current_event):
++                                retries = self.__write_retries
++                                if self.__ensure_device():
++                                    if self.__write_report(report):
++                                        retries = 0
++                            pending_event = next_event
+                         continue
+ 
+                     # Повторение последнего репорта до победного или пока не кончатся попытки
+@@ -157,7 +163,41 @@
+ 
+     def _queue_event(self, event: BaseEvent) -> None:
+         self.__events_queue.put_nowait(event)
++
++    def __coalesce_event(self, event: BaseEvent) -> tuple[BaseEvent, (BaseEvent | None)]:
++        if isinstance(event, MouseMoveEvent):
++            latest = event
++            while True:
++                try:
++                    candidate = self.__events_queue.get_nowait()
++                except queue.Empty:
++                    return (latest, None)
++                if isinstance(candidate, MouseMoveEvent):
++                    latest = candidate
++                else:
++                    return (latest, candidate)
+ 
++        if isinstance(event, MouseRelativeEvent):
++            sum_x = event.delta_x
++            sum_y = event.delta_y
++            coalesced = False
++            while True:
++                try:
++                    candidate = self.__events_queue.get_nowait()
++                except queue.Empty:
++                    return ((MouseRelativeEvent(sum_x, sum_y) if coalesced else event), None)
++                if isinstance(candidate, MouseRelativeEvent):
++                    next_x = sum_x + candidate.delta_x
++                    next_y = sum_y + candidate.delta_y
++                    if abs(next_x) <= 127 and abs(next_y) <= 127:
++                        sum_x = next_x
++                        sum_y = next_y
++                        coalesced = True
++                        continue
++                return ((MouseRelativeEvent(sum_x, sum_y) if coalesced else event), candidate)
++
++        return (event, None)
++
+     def _clear_queue(self) -> None:
+         tools.clear_queue(self.__events_queue)
+ 
+@@ -222,6 +262,8 @@
+             else:
+                 logger.exception("Can't write report to HID-%s", self.__name)
+ 
++        if not os.path.exists(self.__device_path):
++            self.__close_device()
+         self.__state_flags.update(online=False)
+         return False
+ 
+@@ -261,52 +303,50 @@
+         logger = self.__get_logger()
+ 
+         if self.__is_hid_suspended():
+-            self.__close_device()
+-            self.__state_flags.update(online=False)
+-            return False
+-
+-        if not os.path.exists(self.__device_path):
+-            # Во-первых, не пытаемся открыть устройство, если его нет.
+-            # Во-вторых, если у нас из под ног вытаскивают UDC, то надо закрыть устройство,
+-            # чтобы избежать гонки при пересоздании оного.
+             self.__close_device()
+             self.__state_flags.update(online=False)
+-            if not self.__no_device_reported:
+-                logger.error("Missing HID-%s device: %s", self.__name, self.__device_path)
+-                self.__no_device_reported = True
+             return False
+-        self.__no_device_reported = False
+ 
+         if self.__fd < 0:
+-            if os.path.exists(self.__device_path):
+-                try:
+-                    flags = os.O_NONBLOCK
+-                    flags |= (os.O_RDWR if self.__read_size else os.O_WRONLY)
+-                    self.__fd = os.open(self.__device_path, flags)
+-                except Exception as ex:
+-                    logger.error("Can't open HID-%s device %s: %s",
+-                                 self.__name, self.__device_path, tools.efmt(ex))
++            if not os.path.exists(self.__device_path):
++                self.__state_flags.update(online=False)
++                if not self.__no_device_reported:
++                    logger.error("Missing HID-%s device: %s", self.__name, self.__device_path)
++                    self.__no_device_reported = True
++                return False
++            self.__no_device_reported = False
++            try:
++                flags = os.O_NONBLOCK
++                flags |= (os.O_RDWR if self.__read_size else os.O_WRONLY)
++                self.__fd = os.open(self.__device_path, flags)
++            except Exception as ex:
++                logger.error("Can't open HID-%s device %s: %s",
++                             self.__name, self.__device_path, tools.efmt(ex))
+ 
+         if self.__fd >= 0:
+             try:
+                 if select.select([], [self.__fd], [], self.__select_timeout)[1]:
+-                    # 如果之前有写入选择失败，现在恢复了，打印恢复日志
+                     if self.__write_select_fail_count > 0:
+-                        logger.info("HID-%s write select recovered after %d failures", 
++                        logger.info("HID-%s write select recovered after %d failures",
+                                    self.__name, self.__write_select_fail_count)
+                         self.__write_select_fail_count = 0
+-                    # Закомментировано, потому что иногда запись доступна, но устройство отключено
+-                    # self.__state_flags.update(online=True)
+                     return True
+                 else:
+-                    # Если запись недоступна，то скорее всего устройство отключено
++                    if not os.path.exists(self.__device_path):
++                        self.__close_device()
++                        self.__state_flags.update(online=False)
++                        if not self.__no_device_reported:
++                            logger.error("Missing HID-%s device: %s", self.__name, self.__device_path)
++                            self.__no_device_reported = True
++                        return False
+                     self.__write_select_fail_count += 1
+-                    # only print log when the count is 2^n
+                     if self.__is_power_of_two(self.__write_select_fail_count):
+-                        logger.debug("HID-%s is busy/unplugged (write select) [%d times]", 
++                        logger.debug("HID-%s is busy/unplugged (write select) [%d times]",
+                                    self.__name, self.__write_select_fail_count)
+             except Exception as ex:
+                 logger.error("Can't select() for write HID-%s: %s", self.__name, tools.efmt(ex))
++                if not os.path.exists(self.__device_path):
++                    self.__close_device()
+ 
+         self.__state_flags.update(online=False)
+         return False

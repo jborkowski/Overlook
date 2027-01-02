@@ -201,3 +201,166 @@ profile-energy:
     echo ""
     echo "For detailed Apple Silicon power measurements, run:"
     echo '  sudo powermetrics --samplers tasks,gpu_power,cpu_power --show-process-energy -i 5000 -n 6 | grep -A 5 -B 1 -E "Overlook|GPU Power|Package Power"'
+
+# Clone gl-inet/glkvm, apply & compile the 3 HID .pyc files for Python 3.12, back up originals on /userdata, deploy via tar-over-ssh, restart S98kvmd, and verify health.
+comet-deploy host="root@glkvm.local":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    host="{{host}}"
+    remote_site="/usr/lib/python3.12/site-packages"
+    backup_dir="/userdata/kvmd-hid-backup"
+    patch_file="{{justfile_directory()}}/contrib/glkvm-hid/glkvm-low-latency-hid.patch"
+    hid_pyc_files=(
+        "kvmd/plugins/hid/otg/keyboard.pyc"
+        "kvmd/plugins/hid/otg/mouse.pyc"
+        "kvmd/plugins/hid/otg/device.pyc"
+    )
+
+    workdir="$(mktemp -d)"
+    trap 'rm -rf "$workdir"' EXIT
+
+    echo "Cloning gl-inet/glkvm (shallow) into temp workspace..."
+    git clone --quiet --depth 1 https://github.com/gl-inet/glkvm.git "$workdir/glkvm"
+
+    echo "Compiling unpatched server.py and applying HID patch..."
+    PYTHONDONTWRITEBYTECODE=1 uv run --python 3.12 python -B - "$workdir" <<'PY'
+    import hashlib, pathlib, py_compile, sys
+    w = pathlib.Path(sys.argv[1])
+    srv = w / "glkvm/kvmd/apps/kvmd/server.py"
+    srv_pyc = w / "server.unpatched.pyc"
+    py_compile.compile(str(srv), cfile=str(srv_pyc), dfile="kvmd/apps/kvmd/server.py", optimize=0, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    print(hashlib.sha256(srv_pyc.read_bytes()[16:]).hexdigest())
+    PY
+    server_unpatched_hash="$(PYTHONDONTWRITEBYTECODE=1 uv run --python 3.12 python -B -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('$workdir/server.unpatched.pyc').read_bytes()[16:]).hexdigest())")"
+
+    git -C "$workdir/glkvm" apply "$patch_file"
+
+    hashes="$(PYTHONDONTWRITEBYTECODE=1 uv run --python 3.12 python -B - "$workdir" "${hid_pyc_files[@]}" <<'PY'
+    import hashlib, pathlib, py_compile, sys
+    w = pathlib.Path(sys.argv[1])
+    out = w / "out"
+    digests = []
+    for rel_pyc in sys.argv[2:]:
+        rel_py = rel_pyc[:-1]
+        src = w / "glkvm" / rel_py
+        dst = out / rel_pyc
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        py_compile.compile(str(src), cfile=str(dst), dfile=rel_py, optimize=0, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        digests.append(hashlib.sha256(dst.read_bytes()[16:]).hexdigest())
+    print(" ".join(digests))
+    PY
+    )"
+
+    echo "Checking device bytecode state and refreshing /userdata backup if unpatched on $host..."
+    ssh "$host" "python3 -B - '$remote_site' '$backup_dir' '$server_unpatched_hash' '$hashes' '${hid_pyc_files[*]}'" <<'REMOTE_PY'
+    import hashlib, pathlib, shutil, sys
+
+    remote_site = pathlib.Path(sys.argv[1])
+    backup_dir = pathlib.Path(sys.argv[2])
+    expected_server_hash = sys.argv[3]
+    patched_hashes = sys.argv[4].split()
+    hid_files = sys.argv[5].split()
+
+    def code_sha256(path: pathlib.Path) -> str:
+        return hashlib.sha256(path.read_bytes()[16:]).hexdigest()
+
+    server_pyc = remote_site / "kvmd/apps/kvmd/server.pyc"
+    if server_pyc.is_file() and code_sha256(server_pyc) == expected_server_hash:
+        print("Note: device server.pyc matches gl-inet/glkvm main, but default comet-deploy deploys only the 3 HID .pyc files.")
+    else:
+        print("Skipping server.pyc (device bytecode diverges from gl-inet/glkvm main; Overlook does not require server.py changes).")
+
+    needs_backup = False
+    for rel, patched_digest in zip(hid_files, patched_hashes):
+        cur = remote_site / rel
+        if not cur.is_file():
+            raise SystemExit(f"Missing expected device file: {cur}")
+        if code_sha256(cur) != patched_digest:
+            needs_backup = True
+
+    if needs_backup:
+        tmp_backup = backup_dir.with_name(backup_dir.name + ".tmp")
+        if tmp_backup.exists():
+            shutil.rmtree(tmp_backup)
+        for rel in hid_files:
+            dst = tmp_backup / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(remote_site / rel, dst)
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir)
+        tmp_backup.rename(backup_dir)
+        print(f"Backed up original HID .pyc files to {backup_dir}")
+    else:
+        print(f"Device HID .pyc files already match patched bytecode; keeping existing backup at {backup_dir}")
+    REMOTE_PY
+
+    echo "Deploying 3 patched HID .pyc files to $host via tar over SSH..."
+    COPYFILE_DISABLE=1 tar --no-xattrs --format ustar -C "$workdir/out" -cf - "${hid_pyc_files[@]}" | ssh "$host" "tar -xf - -C '$remote_site'"
+
+    just _comet-restart-and-check "$host"
+
+# Restore original HID .pyc files from /userdata/kvmd-hid-backup, restart S98kvmd, and verify health on a Comet device.
+comet-rollback host="root@glkvm.local":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    host="{{host}}"
+    remote_site="/usr/lib/python3.12/site-packages"
+    backup_dir="/userdata/kvmd-hid-backup"
+    hid_pyc_files=(
+        "kvmd/plugins/hid/otg/keyboard.pyc"
+        "kvmd/plugins/hid/otg/mouse.pyc"
+        "kvmd/plugins/hid/otg/device.pyc"
+    )
+
+    echo "Restoring original HID .pyc files on $host from $backup_dir..."
+    ssh "$host" "python3 -B - '$remote_site' '$backup_dir' '${hid_pyc_files[*]}'" <<'REMOTE_PY'
+    import pathlib, shutil, sys
+
+    remote_site = pathlib.Path(sys.argv[1])
+    backup_dir = pathlib.Path(sys.argv[2])
+    hid_files = sys.argv[3].split()
+
+    pairs = []
+    for rel in hid_files:
+        nested = backup_dir / rel
+        flat = backup_dir / pathlib.Path(rel).name
+        src = nested if nested.is_file() else flat
+        if not src.is_file():
+            raise SystemExit(f"Missing backup file: {nested} (or {flat})")
+        pairs.append((src, remote_site / rel))
+    for src, dst in pairs:
+        shutil.copy2(src, dst)
+    print("Restored original HID .pyc files")
+    REMOTE_PY
+
+    just _comet-restart-and-check "$host"
+
+_comet-restart-and-check host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    host="{{host}}"
+    echo "Restarting kvmd (/etc/init.d/S98kvmd) on $host..."
+    ssh "$host" "/etc/init.d/S98kvmd restart"
+
+    echo "Running kvmd health check on $host..."
+    ssh "$host" '
+        set -eu
+        i=0
+        code=""
+        while [ "$i" -lt 15 ]; do
+            if pgrep -f "[/]kvmd" >/dev/null 2>&1; then
+                code="$(curl -ksS -o /dev/null -w "%{http_code}" https://127.0.0.1/api/info || curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1/api/info || true)"
+                if [ "$code" = "200" ] || [ "$code" = "401" ]; then
+                    echo "kvmd healthy (HTTP $code)"
+                    exit 0
+                fi
+            fi
+            i=$((i + 1))
+            sleep 1
+        done
+        echo "kvmd health check failed (last HTTP code: ${code:-none})" >&2
+        exit 1
+    '

@@ -234,7 +234,11 @@ public enum KeyboardRelease: String, CaseIterable, Identifiable, Sendable {
             case kVK_CapsLock: return .send(flags.contains(.capsLock))
             default: return .ignore
             }
-            return .send(flags.contains(flag) && !wasHeld)
+            let isDown = flags.contains(flag)
+            if !isDown && !wasHeld {
+                return .ignore
+            }
+            return .send(isDown && !wasHeld)
         default:
             return .ignore
         }

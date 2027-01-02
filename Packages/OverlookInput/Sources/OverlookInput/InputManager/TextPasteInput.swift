@@ -241,12 +241,13 @@ extension InputManager {
                     }
                 }
 
+                let dwellNs = self.tapPulseDurationNs
                 var pressed: [String] = []
                 do {
                     for stroke in strokes {
                         try Task.checkCancellation()
                         guard !self.isViewOnly, stillActive() else { return }
-                        try await Self.sendHIDStroke(stroke, pressed: &pressed, checkPress: {
+                        try await Self.sendHIDStroke(stroke, pressed: &pressed, dwellNs: dwellNs, checkPress: {
                             try Task.checkCancellation()
                             guard !self.isViewOnly, stillActive() else { throw CancellationError() }
                         }, via: sendKey)
@@ -266,7 +267,17 @@ extension InputManager {
             }
         }
         // New HID transitions must wait for this task's key-up cleanup, including after cancellation.
-        if let task { lastHIDTransition = task }
+        if let task {
+            let barrierID = UUID()
+            lastHIDTransitionID = barrierID
+            lastHIDTransition = Task { @MainActor [weak self] in
+                await task.value
+                if let self, self.lastHIDTransitionID == barrierID {
+                    self.lastHIDTransition = nil
+                    self.lastHIDTransitionID = nil
+                }
+            }
+        }
         return task
     }
 

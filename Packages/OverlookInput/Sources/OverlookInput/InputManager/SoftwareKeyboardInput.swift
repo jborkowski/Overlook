@@ -74,22 +74,71 @@ extension InputManager {
             } + keys
         }
         if transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient {
+            guard !strokes.isEmpty else { return }
+            let epoch = connectionEpoch
+            let dwellNs = tapPulseDurationNs
+
+            @MainActor
+            func pressChord(
+                _ stroke: HIDKeyStroke,
+                on inputManager: InputManager,
+                ws: GLKVMClient.WebSocketClient
+            ) -> [String] {
+                var pressed: [String] = []
+                for key in chord(for: stroke) {
+                    guard stillActive(), inputManager.glkvmWebSocketClient === ws, inputManager.connectionEpoch == epoch else { break }
+                    guard ws.enqueueHidKey(key: key, state: true) else { break }
+                    pressed.append(key)
+                }
+                return pressed
+            }
+
+            @MainActor
+            func releaseChord(_ pressed: [String], on ws: GLKVMClient.WebSocketClient) {
+                for key in pressed.reversed() {
+                    _ = ws.enqueueHidKey(key: key, state: false)
+                }
+            }
+
+            if lastHIDTransition == nil {
+                let firstPressed = pressChord(strokes[0], on: self, ws: ws)
+                if dwellNs == 0, strokes.count == 1 {
+                    releaseChord(firstPressed, on: ws)
+                    return
+                }
+                let remainingStrokes = Array(strokes.dropFirst())
+                let transition = enqueueHIDTransition { [weak self] in
+                    if !firstPressed.isEmpty, dwellNs > 0, stillActive(),
+                       self?.glkvmWebSocketClient === ws, self?.connectionEpoch == epoch {
+                        try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
+                    }
+                    releaseChord(firstPressed, on: ws)
+                    guard stillActive(), self?.glkvmWebSocketClient === ws, self?.connectionEpoch == epoch else { return }
+                    for stroke in remainingStrokes {
+                        guard let self else { return }
+                        let pressed = pressChord(stroke, on: self, ws: ws)
+                        if !pressed.isEmpty, dwellNs > 0, stillActive(),
+                           self.glkvmWebSocketClient === ws, self.connectionEpoch == epoch {
+                            try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
+                        }
+                        releaseChord(pressed, on: ws)
+                        guard stillActive(), self.glkvmWebSocketClient === ws, self.connectionEpoch == epoch else { return }
+                    }
+                }
+                await transition.value
+                return
+            }
+
             let transition = enqueueHIDTransition { [weak self] in
                 for stroke in strokes {
-                    var pressed: [String] = []
-                    for key in chord(for: stroke) {
-                        guard stillActive(), self?.glkvmWebSocketClient === ws else { break }
-                        pressed.append(key)
-                        do {
-                            try await ws.sendHidKey(key: key, state: true)
-                        } catch {
-                            break
-                        }
+                    guard let self else { return }
+                    let pressed = pressChord(stroke, on: self, ws: ws)
+                    if !pressed.isEmpty, dwellNs > 0, stillActive(),
+                       self.glkvmWebSocketClient === ws, self.connectionEpoch == epoch {
+                        try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
                     }
-                    for key in pressed.reversed() {
-                        try? await ws.sendHidKey(key: key, state: false)
-                    }
-                    guard stillActive() else { return }
+                    releaseChord(pressed, on: ws)
+                    guard stillActive(), self.glkvmWebSocketClient === ws, self.connectionEpoch == epoch else { return }
                 }
             }
             await transition.value

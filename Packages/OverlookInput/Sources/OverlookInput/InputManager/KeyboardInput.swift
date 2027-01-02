@@ -14,9 +14,7 @@ struct KeyEvent {
     let isKeyDown: Bool
     let modifiers: KeyboardModifierFlags
     let timestamp: CFTimeInterval
-    #if os(iOS) || os(visionOS)
     var unmodifiedCharacters: String? = nil
-    #endif
 }
 
 extension InputManager {
@@ -54,6 +52,7 @@ extension InputManager {
             if !heldKeyCodes.contains(keyCode) {
                 heldKeyCodes.append(keyCode)
             }
+            updateHeldInputWatchdog()
             return existing
         }
         if !heldKeyCodes.contains(keyCode) {
@@ -62,6 +61,7 @@ extension InputManager {
         if let hidKey {
             heldRemoteHIDKeys[keyCode] = hidKey
         }
+        updateHeldInputWatchdog()
         return hidKey
     }
 
@@ -71,6 +71,7 @@ extension InputManager {
         guard let index = heldKeyCodes.firstIndex(of: keyCode) else { return (false, nil) }
         heldKeyCodes.remove(at: index)
         let hidKey = heldRemoteHIDKeys.removeValue(forKey: keyCode) ?? KeyboardHID.hidName(forKeyCode: keyCode)
+        updateHeldInputWatchdog()
         return (true, hidKey)
     }
 
@@ -97,14 +98,15 @@ extension InputManager {
     }
 
     /// Handle the viewer's clipboard and release shortcuts before forwarding guest input.
-    private func handleExclusiveKey(_ event: NSEvent) {
+    func handleExclusiveKey(_ event: NSEvent) {
         guard hasExclusiveControl else { return }
         guard canControlVideo else {
             releaseExclusiveControl()
             return
         }
         let code = event.keyCode
-        if handleClipboardShortcut(event, in: NSApp.keyWindow) { return }
+        if handleClipboardShortcut(event, in: NSApp?.keyWindow) { return }
+        if event.type == .keyDown, event.isARepeat { return }
         switch releaseKey.action(type: event.type, keyCode: code, flags: event.modifierFlags,
                                  wasHeld: heldKeyCodes.contains(code)) {
         case .release:
@@ -202,9 +204,9 @@ extension InputManager {
     }
 
     #if os(macOS)
-    private func handleKeyEvent(_ event: NSEvent) {
+    func handleKeyEvent(_ event: NSEvent) {
         guard isKeyboardCaptureEnabled else { return }
-        if handleClipboardShortcut(event, in: event.window ?? NSApp.keyWindow) { return }
+        if handleClipboardShortcut(event, in: event.window ?? NSApp?.keyWindow) { return }
 
         switch event.type {
         case .keyDown, .keyUp:
@@ -227,6 +229,10 @@ extension InputManager {
                     return
                 }
                 suppressedKeyUps.remove(keyCode)
+            }
+
+            if isKeyDown, event.isARepeat {
+                return
             }
 
             // ⌘⇧M during capture always enters view-only mode, so the gate closes here
@@ -265,16 +271,20 @@ extension InputManager {
                    transportMode == .glkvmWebSocket,
                    let ws = glkvmWebSocketClient,
                    let metaKey = KeyboardHID.hidName(forKeyCode: pending),
-                   let keyName = KeyboardHID.hidName(forKeyCode: keyCode) {
+                   let keyName = KeyboardHID.hidName(forKeyCode: keyCode),
+                   !heldKeyCodes.contains(pending),
+                   !heldKeyCodes.contains(keyCode),
+                   !heldRemoteHIDKeys.values.contains(metaKey),
+                   !heldRemoteHIDKeys.values.contains(keyName) {
                     activeCommandKeyCode = pending
                     pendingCommandKeyCode = nil
                     commandKeySentToRemote = true
                     trackKeyDown(pending, hidKey: metaKey)
                     trackKeyDown(keyCode, hidKey: keyName)
 
-                    enqueueHIDTransition {
-                        try? await ws.sendHidKey(key: metaKey, state: true)
-                        try? await ws.sendHidKey(key: keyName, state: true)
+                    dispatchHID(for: ws, expectedEpoch: connectionEpoch) {
+                        _ = ws.enqueueHidKey(key: metaKey, state: true)
+                        _ = ws.enqueueHidKey(key: keyName, state: true)
                     }
                     return
                 }
@@ -365,77 +375,190 @@ extension InputManager {
     }
 
     #elseif os(iOS) || os(visionOS)
-    public func handleHardwareKey(_ key: UIKey, isDown: Bool, modifiers: UIKeyModifierFlags? = nil) {
-        guard isKeyboardCaptureEnabled, canControlVideo,
-              let code = KeyboardHID.keyCode(for: key.keyCode) else { return }
-        let flags = modifiers ?? key.modifierFlags
-        if isTypingPassword, key.keyCode != .keyboardEscape {
+    public func handleHardwareKey(
+        _ key: UIKey,
+        isDown: Bool,
+        modifiers: UIKeyModifierFlags? = nil,
+        extraModifiers: UIKeyModifierFlags = []
+    ) {
+        guard let code = KeyboardHID.keyCode(for: key.keyCode) else { return }
+        handleHardwareKeyCode(
+            code,
+            isDown: isDown,
+            flags: modifiers ?? key.modifierFlags,
+            extraModifiers: extraModifiers,
+            unmodifiedCharacters: key.charactersIgnoringModifiers
+        )
+    }
+    #endif
+
+    private static let syntheticModifierOrder: [(flag: KeyboardModifierFlags, keyCode: UInt16)] = [
+        (.control, 59),
+        (.option, 58),
+        (.command, 55),
+        (.shift, 56),
+    ]
+
+    private static func syntheticModifierKeyCodes(for flags: KeyboardModifierFlags) -> [UInt16] {
+        syntheticModifierOrder.compactMap { entry in
+            flags.contains(entry.flag) ? entry.keyCode : nil
+        }
+    }
+
+    private func isModifierAlreadyHeld(_ modifierCode: UInt16) -> Bool {
+        if heldKeyCodes.contains(modifierCode) || physicalHeldKeyCodes.contains(modifierCode) {
+            return true
+        }
+        guard let targetModifier = KeyboardHID.modifier(forKeyCode: modifierCode) else {
+            return false
+        }
+        return heldKeyCodes.contains(where: { KeyboardHID.modifier(forKeyCode: $0) == targetModifier }) ||
+            physicalHeldKeyCodes.contains(where: { KeyboardHID.modifier(forKeyCode: $0) == targetModifier })
+    }
+
+    func handleHardwareKeyCode(
+        _ code: UInt16,
+        isDown: Bool,
+        flags: KeyboardModifierFlags,
+        extraModifiers: KeyboardModifierFlags = [],
+        unmodifiedCharacters: String? = nil
+    ) {
+        if isTypingPassword, KeyboardHID.hidName(forKeyCode: code) != "Escape" {
             if !isDown {
+                physicalHeldKeyCodes.remove(code)
+                #if os(iOS) || os(visionOS)
+                hardwareKeys.remove(code)
+                #endif
                 sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: false, modifiers: flags,
                                       timestamp: CACurrentMediaTime()))
+                releaseSyntheticModifiers(for: code, flags: flags, timestamp: CACurrentMediaTime())
             }
             return
         }
+
+        #if os(iOS) || os(visionOS)
         hardwareModifierFlags = flags
-        let isRepeat: Bool
+        #endif
+
         if isDown {
-            isRepeat = !hardwareKeys.insert(code).inserted
+            guard isKeyboardCaptureEnabled, canControlVideo else { return }
+            let inserted = physicalHeldKeyCodes.insert(code).inserted
+            #if os(iOS) || os(visionOS)
+            hardwareKeys.insert(code)
+            #endif
+            guard inserted else { return }
         } else {
-            hardwareKeys.remove(code)
-            isRepeat = false
+            let wasPhysical = physicalHeldKeyCodes.remove(code) != nil
+            #if os(iOS) || os(visionOS)
+            let wasHardware = hardwareKeys.remove(code) != nil
+            #else
+            let wasHardware = false
+            #endif
+            guard wasPhysical || wasHardware || heldKeyCodes.contains(code) ||
+                    syntheticModifiersByKeyCode[code] != nil || suppressedKeyUps.contains(code) else {
+                return
+            }
         }
+
         let timestamp = CACurrentMediaTime()
 
         if RemoteKeyboardShortcut.isModifierKey(code) {
             // UIKit supplies sided down/up events. Do not infer a side from the aggregate flags.
             if !isDown, clipboardCapture.action(event: .flagsChanged, keyCode: code, flags: flags,
                                                 isRepeat: false, held: heldKeyCodes,
-                                                shortcuts: remoteKeyboardShortcuts) == .consume { return }
-            guard !isRepeat else { return }
-            sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: isDown, modifiers: flags, timestamp: timestamp))
-            return
-        }
-
-        if suppressedKeyUps.contains(code) {
-            if !isDown { suppressedKeyUps.remove(code) }
-            return
-        }
-        switch clipboardCapture.action(event: isDown ? .keyDown : .keyUp, keyCode: code, flags: flags,
-                                       isRepeat: isRepeat, held: heldKeyCodes, shortcuts: remoteKeyboardShortcuts,
-                                       isPasting: isPasteInProgress) {
-        case .cancelPaste:
-            cancelPaste()
-            return
-        case .paste(let releases):
-            for code in releases {
-                sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: false, modifiers: [], timestamp: timestamp))
+                                                shortcuts: remoteKeyboardShortcuts) == .consume {
+                return
             }
-            pasteClipboardToRemote(requiresCapture: true)
+            sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: isDown, modifiers: flags,
+                                  timestamp: timestamp, unmodifiedCharacters: unmodifiedCharacters))
             return
-        case .selectText:
-            performRemoteKeyboardAction(.copyScreenText)
-            // Focus may remain on the presses responder until the selection UI appears.
-            suppressedKeyUps.insert(code)
-            return
-        case .consume:
-            return
-        case .forward:
-            break
         }
 
-        if isDown, !isRepeat,
-           let action = remoteKeyboardShortcuts.action(forKeyCode: code, modifiers: flags),
-           !action.isClipboardAction, isRemoteKeyboardActionAvailable(action) {
-            suppressedKeyUps.insert(code)
-            performRemoteKeyboardAction(action)
-            return
+        if !isDown, suppressedKeyUps.remove(code) != nil {
+            releaseSyntheticModifiers(for: code, flags: flags, timestamp: timestamp)
+            if !heldKeyCodes.contains(code) {
+                return
+            }
         }
-        if isDown { resumePasteModifiers(flags: flags, timestamp: timestamp) }
-        var event = KeyEvent(keyCode: code, isKeyDown: isDown, modifiers: flags, timestamp: timestamp)
-        event.unmodifiedCharacters = key.charactersIgnoringModifiers
-        sendKeyEvent(event)
+
+        let combinedFlags = flags.union(extraModifiers)
+
+        if isDown {
+            if extraModifiers.isEmpty {
+                switch clipboardCapture.action(event: .keyDown, keyCode: code, flags: flags,
+                                               isRepeat: false, held: heldKeyCodes, shortcuts: remoteKeyboardShortcuts,
+                                               isPasting: isPasteInProgress) {
+                case .cancelPaste:
+                    cancelPaste()
+                    return
+                case .paste(let releases):
+                    for releaseCode in releases {
+                        sendKeyEvent(KeyEvent(keyCode: releaseCode, isKeyDown: false, modifiers: [], timestamp: timestamp))
+                    }
+                    #if os(iOS) || os(visionOS)
+                    pasteClipboardToRemote(requiresCapture: true)
+                    #endif
+                    return
+                case .selectText:
+                    performRemoteKeyboardAction(.copyScreenText)
+                    // Focus may remain on the presses responder until the selection UI appears.
+                    suppressedKeyUps.insert(code)
+                    return
+                case .consume:
+                    return
+                case .forward:
+                    break
+                }
+
+                if let action = remoteKeyboardShortcuts.action(forKeyCode: code, modifiers: flags),
+                   !action.isClipboardAction, isRemoteKeyboardActionAvailable(action) {
+                    suppressedKeyUps.insert(code)
+                    performRemoteKeyboardAction(action)
+                    return
+                }
+            }
+
+            resumePasteModifiers(flags: flags, timestamp: timestamp)
+
+            if !extraModifiers.isEmpty {
+                var pressedSynthetic: [UInt16] = []
+                for modCode in Self.syntheticModifierKeyCodes(for: extraModifiers) where modCode != code {
+                    guard !isModifierAlreadyHeld(modCode) else { continue }
+                    pressedSynthetic.append(modCode)
+                    sendKeyEvent(KeyEvent(keyCode: modCode, isKeyDown: true, modifiers: combinedFlags, timestamp: timestamp))
+                }
+                if !pressedSynthetic.isEmpty {
+                    syntheticModifiersByKeyCode[code] = pressedSynthetic
+                }
+            }
+
+            sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: true, modifiers: combinedFlags,
+                                  timestamp: timestamp, unmodifiedCharacters: unmodifiedCharacters))
+        } else {
+            if isKeyboardCaptureEnabled,
+               clipboardCapture.action(event: .keyUp, keyCode: code, flags: flags,
+                                       isRepeat: false, held: heldKeyCodes, shortcuts: remoteKeyboardShortcuts,
+                                       isPasting: isPasteInProgress) == .consume,
+               !heldKeyCodes.contains(code) {
+                releaseSyntheticModifiers(for: code, flags: flags, timestamp: timestamp)
+                return
+            }
+
+            sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: false, modifiers: flags,
+                                  timestamp: timestamp, unmodifiedCharacters: unmodifiedCharacters))
+            releaseSyntheticModifiers(for: code, flags: flags, timestamp: timestamp)
+        }
     }
-    #endif
+
+    private func releaseSyntheticModifiers(for keyCode: UInt16, flags: KeyboardModifierFlags, timestamp: CFTimeInterval) {
+        guard let syntheticModifiers = syntheticModifiersByKeyCode.removeValue(forKey: keyCode) else { return }
+        for modCode in syntheticModifiers.reversed() {
+            let stillPhysicallyHeld = physicalHeldKeyCodes.contains(modCode)
+            let stillNeededByAnotherKey = syntheticModifiersByKeyCode.values.contains { $0.contains(modCode) }
+            guard !stillPhysicallyHeld, !stillNeededByAnotherKey else { continue }
+            sendKeyEvent(KeyEvent(keyCode: modCode, isKeyDown: false, modifiers: flags, timestamp: timestamp))
+        }
+    }
 
     public func shortcuts(for connection: String?) -> RemoteKeyboardShortcuts {
         if shortcutConnection == connection?.lowercased() { return remoteKeyboardShortcuts }
@@ -505,25 +628,35 @@ extension InputManager {
     }
 
     private func sendHIDChord(_ keys: [String], releasing releases: [String] = [], through ws: GLKVMClient.WebSocketClient) {
+        let epoch = connectionEpoch
+        let dwellNs = tapPulseDurationNs
         #if os(iOS) || os(visionOS)
-        let canSend = { [weak self] in self?.canControlVideo == true && self?.isTypingPassword == false && self?.glkvmWebSocketClient === ws }
+        let canSend = { [weak self] in
+            self?.canControlVideo == true && self?.isTypingPassword == false &&
+                self?.glkvmWebSocketClient === ws && self?.connectionEpoch == epoch
+        }
         #else
-        let canSend = { true }
+        let canSend = { [weak self] in
+            self?.glkvmWebSocketClient === ws && self?.connectionEpoch == epoch
+        }
         #endif
         enqueueHIDTransition {
             for key in releases {
-                try? await ws.sendHidKey(key: key, state: false)
+                _ = ws.enqueueHidKey(key: key, state: false)
             }
             guard canSend() else { return }
             // Press the keys as one combination and release all of them, even if a press failed.
             var pressed: [String] = []
             for key in keys {
                 guard canSend() else { break }
+                guard ws.enqueueHidKey(key: key, state: true) else { break }
                 pressed.append(key)
-                try? await ws.sendHidKey(key: key, state: true)
+            }
+            if !pressed.isEmpty, dwellNs > 0, canSend() {
+                try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
             }
             for key in pressed.reversed() {
-                try? await ws.sendHidKey(key: key, state: false)
+                _ = ws.enqueueHidKey(key: key, state: false)
             }
         }
     }
@@ -554,6 +687,7 @@ extension InputManager {
     static func sendHIDStroke(
         _ stroke: HIDKeyStroke,
         pressed: inout [String],
+        dwellNs: UInt64 = 0,
         checkPress: @MainActor () throws -> Void = {},
         via sendKey: @MainActor (String, Bool) async throws -> Void
     ) async throws {
@@ -561,6 +695,11 @@ extension InputManager {
             try checkPress()
             pressed.append(key)
             try await sendKey(key, true)
+        }
+        if dwellNs > 0, !pressed.isEmpty {
+            try checkPress()
+            try await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
+            try checkPress()
         }
         while let key = pressed.last {
             try await sendKey(key, false)
@@ -573,7 +712,13 @@ extension InputManager {
         let resolvedKey: String?
         if tracked {
             if event.isKeyDown {
+                if heldKeyCodes.contains(event.keyCode) {
+                    return
+                }
                 let hidKey = resolvedHIDKeyOnDown(for: event)
+                if let hidKey, heldRemoteHIDKeys.values.contains(hidKey) {
+                    return
+                }
                 resolvedKey = trackKeyDown(event.keyCode, hidKey: hidKey)
             } else {
                 let release = releaseTrackedKey(event.keyCode)
@@ -587,8 +732,8 @@ extension InputManager {
         if transportMode == .glkvmWebSocket,
            let key = resolvedKey,
            let ws = glkvmWebSocketClient {
-            enqueueHIDTransition {
-                try? await ws.sendHidKey(key: key, state: event.isKeyDown)
+            dispatchHID(for: ws, expectedEpoch: connectionEpoch) {
+                _ = ws.enqueueHidKey(key: key, state: event.isKeyDown)
             }
             return
         }
@@ -649,18 +794,65 @@ extension InputManager {
 
     private func sendTextStrokes(_ strokes: [HIDKeyStroke]) {
         if transportMode == .glkvmWebSocket, let ws = glkvmWebSocketClient {
-            enqueueHIDTransition { [weak self] in
+            guard !strokes.isEmpty else { return }
+            let epoch = connectionEpoch
+            let dwellNs = tapPulseDurationNs
+
+            func enqueueStroke(_ stroke: HIDKeyStroke, on ws: GLKVMClient.WebSocketClient) -> [String] {
                 var pressed: [String] = []
-                for stroke in strokes {
-                    guard let self, !self.isViewOnly, !self.isTypingPassword, self.glkvmWebSocketClient === ws else { return }
-                    do {
-                        try await Self.sendHIDStroke(stroke, pressed: &pressed) { key, state in
-                            try await ws.sendHidKey(key: key, state: state)
-                        }
-                    } catch {
-                    for key in pressed.reversed() { try? await ws.sendHidKey(key: key, state: false) }
-                        return
+                for key in stroke.keys {
+                    guard ws.enqueueHidKey(key: key, state: true) else { break }
+                    pressed.append(key)
+                }
+                return pressed
+            }
+
+            func releasePressed(_ pressed: [String], on ws: GLKVMClient.WebSocketClient) {
+                for key in pressed.reversed() {
+                    _ = ws.enqueueHidKey(key: key, state: false)
+                }
+            }
+
+            if lastHIDTransition == nil {
+                let firstPressed = enqueueStroke(strokes[0], on: ws)
+                if dwellNs == 0, strokes.count == 1 {
+                    releasePressed(firstPressed, on: ws)
+                    return
+                }
+                let remainingStrokes = Array(strokes.dropFirst())
+                enqueueHIDTransition { [weak self] in
+                    if !firstPressed.isEmpty, dwellNs > 0,
+                       let self, !self.isViewOnly, !self.isTypingPassword,
+                       self.glkvmWebSocketClient === ws, self.connectionEpoch == epoch {
+                        try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
                     }
+                    releasePressed(firstPressed, on: ws)
+                    for stroke in remainingStrokes {
+                        guard let self, !self.isViewOnly, !self.isTypingPassword,
+                              self.glkvmWebSocketClient === ws, self.connectionEpoch == epoch else { return }
+                        let pressed = enqueueStroke(stroke, on: ws)
+                        if !pressed.isEmpty, dwellNs > 0,
+                           !self.isViewOnly, !self.isTypingPassword,
+                           self.glkvmWebSocketClient === ws, self.connectionEpoch == epoch {
+                            try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
+                        }
+                        releasePressed(pressed, on: ws)
+                    }
+                }
+                return
+            }
+
+            enqueueHIDTransition { [weak self] in
+                for stroke in strokes {
+                    guard let self, !self.isViewOnly, !self.isTypingPassword,
+                          self.glkvmWebSocketClient === ws, self.connectionEpoch == epoch else { return }
+                    let pressed = enqueueStroke(stroke, on: ws)
+                    if !pressed.isEmpty, dwellNs > 0,
+                       !self.isViewOnly, !self.isTypingPassword,
+                       self.glkvmWebSocketClient === ws, self.connectionEpoch == epoch {
+                        try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
+                    }
+                    releasePressed(pressed, on: ws)
                 }
             }
             return

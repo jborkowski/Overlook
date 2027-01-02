@@ -41,6 +41,7 @@ extension InputManager {
         isGLKVMAbsoluteMouseMode = isAbsolute
         pendingAbsoluteMouseMove = nil
         pendingRelativeMouseMove = nil
+        lastSentAbsolutePoint = nil
     }
 
     public func setMouseMoveRate(lowPower: Bool) {
@@ -109,8 +110,10 @@ extension InputManager {
         guard mouseMoveSenderTask == nil else { return }
 
         // Dequeue and go idle in one main-actor turn. A new move can then always
-        // see whether it needs to start a sender. The socket runs on its own actor.
+        // see whether it needs to start a sender. The socket runs on its own queue.
         mouseMoveSenderTask = Task(priority: .userInitiated) { @MainActor [weak self] in
+            let clock = ContinuousClock()
+            var nextSendDeadline = clock.now
             while !Task.isCancelled {
                 guard let self else { return }
 
@@ -124,19 +127,29 @@ extension InputManager {
                     return
                 }
 
-                if self.transportMode == .glkvmWebSocket, let ws = self.glkvmWebSocketClient {
-                    await self.enqueueHIDTransition { [weak self] in
-                        guard let self, self.glkvmWebSocketClient === ws, self.isMouseCaptureEnabled,
-                              !self.isTypingPassword, self.isGLKVMAbsoluteMouseMode == isAbsolute else { return }
-                        if isAbsolute, let move = absoluteMove {
-                            try? await ws.sendHidMouseMove(toX: move.toX, toY: move.toY)
-                        } else if let move = relativeMove {
-                            await Self.sendRelativeMouseMove(move, through: ws)
+                let epoch = self.connectionEpoch
+                if self.transportMode == .glkvmWebSocket,
+                   let ws = self.glkvmWebSocketClient,
+                   self.isMouseCaptureEnabled,
+                   !self.isTypingPassword {
+                    if isAbsolute, let move = absoluteMove {
+                        let target = SentAbsolutePoint(epoch: epoch, x: move.toX, y: move.toY)
+                        if self.lastSentAbsolutePoint != target {
+                            self.lastSentAbsolutePoint = target
+                            self.dispatchHID(for: ws, expectedEpoch: epoch) {
+                                _ = ws.enqueueHidMouseMove(toX: move.toX, toY: move.toY)
+                            }
                         }
-                    }.value
+                    } else if let move = relativeMove {
+                        self.dispatchHID(for: ws, expectedEpoch: epoch) {
+                            Self.enqueueRelativeMouseMove(move, through: ws)
+                        }
+                    }
                 }
 
-                try? await Task.sleep(nanoseconds: self.mouseMoveSendIntervalNs)
+                let interval = Duration.nanoseconds(Int64(self.mouseMoveSendIntervalNs))
+                nextSendDeadline = max(clock.now, nextSendDeadline + interval)
+                try? await clock.sleep(until: nextSendDeadline, tolerance: .microseconds(500))
             }
         }
     }
@@ -153,6 +166,144 @@ extension InputManager {
         let normalized = normalizePointInViewToVideo(pointInView: pointInView, viewSize: viewSize, videoSize: videoSize)
         let buttonEvent = MouseButtonEvent(button: button, isDown: isDown, position: normalized, timestamp: CACurrentMediaTime())
         sendMouseButtonEvent(buttonEvent)
+    }
+
+    public func sendVideoMouseTap(
+        button: MouseButton,
+        pointInView: CGPoint,
+        viewSize: CGSize,
+        videoSize: CGSize?,
+        dwellNs: UInt64 = InputManager.defaultTapPulseDurationNs
+    ) {
+        guard isMouseCaptureEnabled, !isTypingPassword else { return }
+        let timestamp = CACurrentMediaTime()
+        if isKeyboardCaptureEnabled {
+            #if os(macOS)
+            let flags = NSEvent.modifierFlags
+            resumePasteModifiers(flags: flags, timestamp: timestamp)
+            if flags.contains(.command) { flushPendingCommandKeyIfNeeded(timestamp: timestamp, modifiers: flags) }
+            #elseif os(iOS) || os(visionOS)
+            resumePasteModifiers(flags: hardwareModifierFlags, timestamp: timestamp)
+            #endif
+        }
+
+        flushPendingMouseTapReleases()
+        guard heldMouseButtons[button] == nil else { return }
+
+        let normalized = normalizePointInViewToVideo(pointInView: pointInView, viewSize: viewSize, videoSize: videoSize)
+        heldMouseButtons[button] = normalized
+        updateHeldInputWatchdog()
+
+        let epoch = connectionEpoch
+        if transportMode == .glkvmWebSocket,
+           let buttonName = glkvmMouseButtonName(button),
+           let ws = glkvmWebSocketClient {
+            let shouldMove = isGLKVMAbsoluteMouseMode && isNormalized(normalized)
+            let absoluteTarget: SentAbsolutePoint?
+            if shouldMove {
+                pendingAbsoluteMouseMove = nil
+                let (toX, toY) = glkvmAbsolutePoint(fromNormalized: normalized)
+                let candidate = SentAbsolutePoint(epoch: epoch, x: toX, y: toY)
+                if lastSentAbsolutePoint != candidate {
+                    lastSentAbsolutePoint = candidate
+                    absoluteTarget = candidate
+                } else {
+                    absoluteTarget = nil
+                }
+            } else {
+                absoluteTarget = nil
+            }
+            let relativeMove = shouldMove ? nil : pendingRelativeMouseMove
+            if !shouldMove { pendingRelativeMouseMove = nil }
+
+            dispatchHID(for: ws, expectedEpoch: epoch) {
+                if let absoluteTarget {
+                    _ = ws.enqueueHidMouseMove(toX: absoluteTarget.x, toY: absoluteTarget.y)
+                } else if let relativeMove {
+                    Self.enqueueRelativeMouseMove(relativeMove, through: ws)
+                }
+                _ = ws.enqueueHidMouseButton(button: buttonName, state: true)
+            }
+        } else if transportMode == .webRTC {
+            sendWebRTCInput(type: "mouse-button", data: [
+                "button": .int(button.rawValue),
+                "isDown": .bool(true),
+                "x": .double(normalized.x),
+                "y": .double(normalized.y),
+                "timestamp": .double(timestamp),
+            ])
+        }
+
+        if dwellNs == 0 {
+            let noop = Task<Void, Never> {}
+            pendingMouseTapReleases[button] = PendingMouseTapRelease(epoch: epoch, button: button, position: normalized, task: noop)
+            completePendingMouseTapRelease(for: button, expectedEpoch: epoch)
+            return
+        }
+
+        let releaseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
+            guard let self, !Task.isCancelled else { return }
+            self.completePendingMouseTapRelease(for: button, expectedEpoch: epoch)
+        }
+        pendingMouseTapReleases[button] = PendingMouseTapRelease(
+            epoch: epoch,
+            button: button,
+            position: normalized,
+            task: releaseTask
+        )
+    }
+
+    func cancelPendingMouseTapReleases(flush: Bool) {
+        guard !pendingMouseTapReleases.isEmpty else { return }
+        if flush {
+            flushPendingMouseTapReleases()
+            return
+        }
+        for pending in pendingMouseTapReleases.values {
+            pending.task.cancel()
+        }
+        pendingMouseTapReleases.removeAll()
+    }
+
+    func flushPendingMouseTapReleases() {
+        guard !pendingMouseTapReleases.isEmpty else { return }
+        let pendingList = Array(pendingMouseTapReleases.values)
+        pendingMouseTapReleases.removeAll()
+        for pending in pendingList {
+            pending.task.cancel()
+            emitTapRelease(pending)
+        }
+    }
+
+    private func completePendingMouseTapRelease(for button: MouseButton, expectedEpoch: UInt64) {
+        guard let pending = pendingMouseTapReleases[button],
+              pending.epoch == expectedEpoch else { return }
+        pendingMouseTapReleases.removeValue(forKey: button)
+        emitTapRelease(pending)
+    }
+
+    private func emitTapRelease(_ pending: PendingMouseTapRelease) {
+        guard pending.epoch == connectionEpoch else { return }
+        guard heldMouseButtons.removeValue(forKey: pending.button) != nil else { return }
+        updateHeldInputWatchdog()
+
+        if transportMode == .glkvmWebSocket,
+           let buttonName = glkvmMouseButtonName(pending.button),
+           let ws = glkvmWebSocketClient {
+            let epoch = pending.epoch
+            dispatchHID(for: ws, expectedEpoch: epoch) {
+                _ = ws.enqueueHidMouseButton(button: buttonName, state: false)
+            }
+        } else if transportMode == .webRTC {
+            sendWebRTCInput(type: "mouse-button", data: [
+                "button": .int(pending.button.rawValue),
+                "isDown": .bool(false),
+                "x": .double(pending.position.x),
+                "y": .double(pending.position.y),
+                "timestamp": .double(CACurrentMediaTime()),
+            ])
+        }
     }
 
     public func handleVideoMouseScroll(deltaX: CGFloat, deltaY: CGFloat, at pointInView: CGPoint? = nil,
@@ -256,29 +407,49 @@ extension InputManager {
         }
         if tracked {
             if event.isDown {
+                flushPendingMouseTapReleases()
+                if heldMouseButtons[event.button] != nil {
+                    return
+                }
                 heldMouseButtons[event.button] = event.position
-            } else if heldMouseButtons.removeValue(forKey: event.button) == nil {
-                return
+                updateHeldInputWatchdog()
+            } else {
+                if let pending = pendingMouseTapReleases[event.button] {
+                    pendingMouseTapReleases.removeValue(forKey: event.button)
+                    pending.task.cancel()
+                    emitTapRelease(pending)
+                    return
+                }
+                guard heldMouseButtons.removeValue(forKey: event.button) != nil else {
+                    return
+                }
+                updateHeldInputWatchdog()
             }
         }
 
         if transportMode == .glkvmWebSocket,
            let button = glkvmMouseButtonName(event.button),
            let ws = glkvmWebSocketClient {
+            let epoch = connectionEpoch
             let shouldMove = !isTypingPassword && isGLKVMAbsoluteMouseMode && isNormalized(event.position)
             let absolutePoint = shouldMove ? glkvmAbsolutePoint(fromNormalized: event.position) : nil
             // A button's position supersedes queued hover motion. Relative deltas
             // must instead be sent on the same side of the press/release as received.
-            if shouldMove { pendingAbsoluteMouseMove = nil }
+            if shouldMove {
+                pendingAbsoluteMouseMove = nil
+                if let absolutePoint {
+                    lastSentAbsolutePoint = SentAbsolutePoint(epoch: epoch, x: absolutePoint.0, y: absolutePoint.1)
+                }
+            }
             let relativeMove = pendingRelativeMouseMove
             pendingRelativeMouseMove = nil
-            enqueueHIDTransition {
+            dispatchHID(for: ws, expectedEpoch: epoch) {
                 if let absolutePoint {
-                    try? await ws.sendHidMouseMove(toX: absolutePoint.0, toY: absolutePoint.1)
+                    _ = ws.enqueueHidMouseMove(toX: absolutePoint.0, toY: absolutePoint.1)
                 } else if let relativeMove {
-                    await Self.sendRelativeMouseMove(relativeMove, through: ws)
+                    Self.enqueueRelativeMouseMove(relativeMove, through: ws)
                 }
-                try? await ws.sendHidMouseButton(button: button, state: event.isDown)
+                _ = ws.enqueueHidMouseButton(button: button, state: event.isDown)
             }
             return
         }
@@ -294,11 +465,14 @@ extension InputManager {
 
     private func sendMouseMoveEvent(_ event: MouseMoveEvent) {
         guard !isTypingPassword else { return }
+        let epoch = connectionEpoch
         if transportMode == .glkvmWebSocket, isGLKVMAbsoluteMouseMode, isNormalized(event.position), let ws = glkvmWebSocketClient {
             let (toX, toY) = glkvmAbsolutePoint(fromNormalized: event.position)
-            Task { [weak self] in
-                guard self?.isTypingPassword == false else { return }
-                try? await ws.sendHidMouseMove(toX: toX, toY: toY)
+            let target = SentAbsolutePoint(epoch: epoch, x: toX, y: toY)
+            guard lastSentAbsolutePoint != target else { return }
+            lastSentAbsolutePoint = target
+            dispatchHID(for: ws, expectedEpoch: epoch) {
+                _ = ws.enqueueHidMouseMove(toX: toX, toY: toY)
             }
             return
         }
@@ -309,9 +483,8 @@ extension InputManager {
                 deltaY: Int(event.delta.height.rounded())
             )
             guard move.deltaX != 0 || move.deltaY != 0 else { return }
-            Task { [weak self] in
-                guard self?.isTypingPassword == false else { return }
-                await Self.sendRelativeMouseMove(move, through: ws)
+            dispatchHID(for: ws, expectedEpoch: epoch) {
+                Self.enqueueRelativeMouseMove(move, through: ws)
             }
             return
         }
@@ -329,14 +502,18 @@ extension InputManager {
             let dx = Self.clampInt(Int(event.deltaX.rounded()), min: -127, max: 127)
             let dy = Self.clampInt(Int(event.deltaY.rounded()), min: -127, max: 127)
             guard dx != 0 || dy != 0 else { return }
+            let epoch = connectionEpoch
             let point = position.flatMap { isGLKVMAbsoluteMouseMode && isNormalized($0) ? glkvmAbsolutePoint(fromNormalized: $0) : nil }
-            enqueueHIDTransition { [weak self] in
+            dispatchHID(for: ws, expectedEpoch: epoch) { [weak self] in
                 guard let self, !self.isTypingPassword, self.glkvmWebSocketClient === ws else { return }
                 if let point {
-                    guard (try? await ws.sendHidMouseMove(toX: point.0, toY: point.1)) != nil else { return }
+                    let target = SentAbsolutePoint(epoch: epoch, x: point.0, y: point.1)
+                    if self.lastSentAbsolutePoint != target {
+                        self.lastSentAbsolutePoint = target
+                        guard ws.enqueueHidMouseMove(toX: point.0, toY: point.1) else { return }
+                    }
                 }
-                guard !self.isTypingPassword, self.glkvmWebSocketClient === ws else { return }
-                try? await ws.sendHidMouseWheel(deltaX: dx, deltaY: dy)
+                _ = ws.enqueueHidMouseWheel(deltaX: dx, deltaY: dy)
             }
             return
         }
@@ -417,14 +594,14 @@ extension InputManager {
         }
     }
 
-    private static func sendRelativeMouseMove(_ move: PendingRelativeMouseMove, through ws: GLKVMClient.WebSocketClient) async {
+    private static func enqueueRelativeMouseMove(_ move: PendingRelativeMouseMove, through ws: GLKVMClient.WebSocketClient) {
         var remainingX = move.deltaX
         var remainingY = move.deltaY
 
-        while !Task.isCancelled, remainingX != 0 || remainingY != 0 {
+        while remainingX != 0 || remainingY != 0 {
             let dx = clampInt(remainingX, min: -127, max: 127)
             let dy = clampInt(remainingY, min: -127, max: 127)
-            try? await ws.sendHidMouseRelative(deltaX: dx, deltaY: dy)
+            _ = ws.enqueueHidMouseRelative(deltaX: dx, deltaY: dy)
             remainingX -= dx
             remainingY -= dy
         }

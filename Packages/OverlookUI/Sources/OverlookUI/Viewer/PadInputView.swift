@@ -1479,7 +1479,7 @@ extension PadInputContainerView: @MainActor UIEditMenuInteractionDelegate {
             guard let self, canReceiveMouse else { return }
             self.inputManager?.performRemoteKeyboardAction(.copyScreenText)
         }
-        let paste = UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard"),
+        let paste = UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard"), identifier: .paste,
                              attributes: inputManager.canTypeMacClipboard ? [] : .disabled) { [weak self] _ in
             guard let self, canReceiveMouse else { return }
             self.inputManager?.performRemoteKeyboardAction(.paste)

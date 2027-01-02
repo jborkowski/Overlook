@@ -100,6 +100,7 @@ struct ContentControlBar: View {
     #if os(visionOS)
     @Environment(VisionKeyboardStatus.self) private var keyboardStatus
     private var nextPinchRightClick = false
+    private var onPaste: ((String) -> Void)?
     #endif
     let connectionsPopoverContent: () -> AnyView
     let audioPopoverContent: () -> AnyView
@@ -150,9 +151,10 @@ struct ContentControlBar: View {
     }
 
     #if os(visionOS)
-    func visionControls(nextPinchRightClick: Bool) -> Self {
+    func visionControls(nextPinchRightClick: Bool, onPaste: @escaping (String) -> Void) -> Self {
         var copy = self
         copy.nextPinchRightClick = nextPinchRightClick
+        copy.onPaste = onPaste
         return copy
     }
     #endif
@@ -598,7 +600,14 @@ struct ContentControlBar: View {
     #endif
 
     @ViewBuilder private var clipboardCommands: some View {
+        #if os(visionOS)
+        PasteButton(payloadType: String.self) { strings in
+            if let text = strings.first { onPaste?(text) }
+        }
+        .disabled(!canTypeClipboard)
+        #else
         clipboardCommand(.typeClipboard, shortcut: shortcuts[.paste])
+        #endif
         clipboardCommand(.typeRemotePassword, shortcut: nil)
         clipboardCommand(.copyText, shortcut: shortcuts[.copyScreenText])
     }

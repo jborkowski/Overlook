@@ -33,17 +33,14 @@ extension InputManager {
     }
 
     #elseif os(iOS) || os(visionOS)
-    public func typeClipboard(to client: GLKVMClient) {
-        guard glkvmClient === client, canTypeMacClipboard else { return }
-        releaseHeldInput()
-        pasteClipboardToRemote(requiresCapture: false)
-    }
-
-    func pasteClipboardToRemote(requiresCapture: Bool) {
-        guard canTypeMacClipboard, let client = glkvmClient else { return }
-        startPaste(client: client, keymap: remoteTypingKeymap, releases: lastHIDTransition, readText: {
-            UIPasteboard.general.string
-        }, stillActive: { [weak self] in
+    public func typeClipboard(to client: GLKVMClient, requiresCapture: Bool = false,
+                              readText: () -> String? = { UIPasteboard.general.string }) {
+        // UIKit associates paste intent with the menu or key event, not the later typing task.
+        guard glkvmClient === client, canTypeMacClipboard, !requiresCapture || isKeyboardCaptureEnabled,
+              let text = readText() else { return }
+        if !requiresCapture { releaseHeldInput() }
+        startPaste(client: client, keymap: remoteTypingKeymap, releases: lastHIDTransition, readText: { text },
+                   stillActive: { [weak self] in
             guard let self else { return false }
             return self.glkvmClient === client && self.canControlVideo && (!requiresCapture || self.isKeyboardCaptureEnabled)
         })

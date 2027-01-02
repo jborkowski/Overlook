@@ -496,7 +496,7 @@ extension InputManager {
                         sendKeyEvent(KeyEvent(keyCode: releaseCode, isKeyDown: false, modifiers: [], timestamp: timestamp))
                     }
                     #if os(iOS) || os(visionOS)
-                    pasteClipboardToRemote(requiresCapture: true)
+                    if let client = glkvmClient { typeClipboard(to: client, requiresCapture: true) }
                     #endif
                     return
                 case .selectText:

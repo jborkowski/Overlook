@@ -974,7 +974,10 @@ public struct ContentView: View {
             }
         }
         #if os(visionOS)
-        return bar.visionControls(nextPinchRightClick: nextPinchRightClick)
+        return bar.visionControls(nextPinchRightClick: nextPinchRightClick) { text in
+            guard let client, canSelectScreenText, !isOCRModeEnabled else { return }
+            inputManager.typeClipboard(to: client) { text }
+        }
         #else
         return bar
         #endif

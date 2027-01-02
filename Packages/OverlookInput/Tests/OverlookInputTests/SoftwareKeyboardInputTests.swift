@@ -89,6 +89,33 @@ struct SoftwareKeyboardInputTests {
     }
 
     @MainActor
+    @Test func pasteUsesTextFromTheUserActionAndHonorsViewOnly() async throws {
+        DelayedKeyboardPrint.resetRequests()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DelayedKeyboardPrint.self]
+        let client = try GLKVMClient(host: "paste.invalid", allowInsecureTLS: false, configuration: config)
+        let video = RecordingInputTransport()
+        let input = InputManager()
+        input.setTransportMode(.webRTC)
+        input.setup(with: video)
+        input.setGLKVMClient(client)
+        input.setDeviceKeymap("de")
+
+        var text = "  first\r\nline  "
+        input.typeClipboard(to: client) { text }
+        text = "changed"
+        let request = try await Self.printRequest(0, text: "first\nline")
+        request.reply()
+        try await Self.eventually { !input.isPasteInProgress }
+
+        input.setViewOnly(true)
+        input.typeClipboard(to: client) {
+            Issue.record("View Only should not read the clipboard")
+            return nil
+        }
+    }
+
+    @MainActor
     @Test(.timeLimit(.minutes(1)))
     func softwareKeyboardQueueCancellationAndPasswordGuard() async throws {
         DelayedKeyboardPrint.resetRequests()

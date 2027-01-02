@@ -149,6 +149,17 @@ struct PadInputViewGestureTests {
     }
 
     #if os(visionOS)
+    @Test func pinchAndHoldMenuIdentifiesPasteToVisionOS() throws {
+        let session = PadInputTestSession()
+        let menu = try #require(session.container.editMenuInteraction(
+            UIEditMenuInteraction(delegate: session.container),
+            menuFor: UIEditMenuConfiguration(identifier: nil, sourcePoint: .zero),
+            suggestedActions: []
+        ))
+        let paste = try #require(menu.children.compactMap { $0 as? UIAction }.first { $0.identifier == .paste })
+        #expect(paste.attributes.contains(.disabled))
+    }
+
     @Test func visionOSExtraModifiersPressAndReleaseWithoutStuckState() {
         let session = PadInputTestSession()
         let physicalShift = SyntheticKey(keyCode: .keyboardLeftShift, modifierFlags: .shift)

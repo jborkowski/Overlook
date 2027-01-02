@@ -364,8 +364,13 @@ struct ContentControlBar: View {
         #if os(visionOS)
         let isArmedRightClick = action == .nextPinchRightClick && nextPinchRightClick
         let activeBackground = Color.accentColor.opacity(isArmedRightClick ? 0.30 : 0.24)
-        let foreground: Color = isArmedRightClick || (action == .keyboard && isSelected) ? .accentColor : .primary
-        let accessibilityValue = action == .keyboard ? (isSelected ? "Focused" : "Not focused") : (isArmedRightClick ? "Armed" : "")
+        let highlight = isArmedRightClick || (action == .keyboard && isSelected)
+        let foreground: Color = highlight ? .accentColor : .primary
+        let accessibilityValue = switch action {
+        case .keyboard: isSelected ? "Focused" : "Not focused"
+        case .nextPinchRightClick: isSelected ? "Armed" : ""
+        default: ""
+        }
         #else
         let activeBackground = Color.accentColor.opacity(0.24)
         let foreground: Color = .primary

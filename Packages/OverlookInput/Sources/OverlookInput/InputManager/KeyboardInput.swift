@@ -365,10 +365,10 @@ extension InputManager {
     }
 
     #elseif os(iOS) || os(visionOS)
-    public func handleHardwareKey(_ key: UIKey, isDown: Bool) {
+    public func handleHardwareKey(_ key: UIKey, isDown: Bool, modifiers: UIKeyModifierFlags? = nil) {
         guard isKeyboardCaptureEnabled, canControlVideo,
               let code = KeyboardHID.keyCode(for: key.keyCode) else { return }
-        let flags = key.modifierFlags
+        let flags = modifiers ?? key.modifierFlags
         if isTypingPassword, key.keyCode != .keyboardEscape {
             if !isDown {
                 sendKeyEvent(KeyEvent(keyCode: code, isKeyDown: false, modifiers: flags,

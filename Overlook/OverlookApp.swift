@@ -45,6 +45,7 @@ struct OverlookApp: App {
             WindowSizeCommands()
             CleanViewCommands()
             InputModeCommands()
+            ShortcutBarCommands()
         }
         #elseif os(visionOS)
         .defaultSize(width: 1280, height: 760)

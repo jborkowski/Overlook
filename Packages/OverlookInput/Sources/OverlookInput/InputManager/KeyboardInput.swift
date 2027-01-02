@@ -579,6 +579,63 @@ extension InputManager {
         action.remoteKeys.isEmpty || transportMode == .glkvmWebSocket
     }
 
+    public func canSendKeyChord(_ keys: [String]) -> Bool {
+        guard !keys.isEmpty,
+              keys.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+              !isViewOnly, !isTypingPassword, canControlVideo else {
+            return false
+        }
+        switch transportMode {
+        case .glkvmWebSocket:
+            return true
+        case .webRTC:
+            return keys.allSatisfy { KeyboardHID.macKeyCode(forHIDName: $0) != nil }
+        }
+    }
+
+    public func sendRemoteKeyChord(_ keys: [String]) {
+        guard canSendKeyChord(keys) else { return }
+        #if os(macOS)
+        var heldModifiers: [UInt16] = []
+        if commandKeySentToRemote, let code = activeCommandKeyCode {
+            heldModifiers.append(code)
+        }
+        for code in heldKeyCodes.reversed() where KeyboardHID.modifier(forKeyCode: code) != nil {
+            if !heldModifiers.contains(code) {
+                heldModifiers.append(code)
+            }
+        }
+        clearPendingCommandKey()
+
+        switch transportMode {
+        case .glkvmWebSocket:
+            guard let ws = glkvmWebSocketClient else { return }
+            let releases = heldModifiers.compactMap { releaseTrackedKey($0).hidKey }
+            sendHIDChord(keys, releasing: releases, through: ws)
+        case .webRTC:
+            let timestamp = CACurrentMediaTime()
+            for keyCode in heldModifiers {
+                sendKeyEvent(KeyEvent(keyCode: keyCode, isKeyDown: false, modifiers: [], timestamp: timestamp))
+            }
+            sendWebRTCChord(keys)
+        }
+        #elseif os(iOS) || os(visionOS)
+        let modifiers = clipboardCapture.suspendModifiers(held: heldKeyCodes)
+        switch transportMode {
+        case .glkvmWebSocket:
+            guard let ws = glkvmWebSocketClient else { return }
+            let releases = modifiers.compactMap { releaseTrackedKey($0).hidKey }
+            sendHIDChord(keys, releasing: releases, through: ws)
+        case .webRTC:
+            let timestamp = CACurrentMediaTime()
+            for keyCode in modifiers {
+                sendKeyEvent(KeyEvent(keyCode: keyCode, isKeyDown: false, modifiers: [], timestamp: timestamp))
+            }
+            sendWebRTCChord(keys)
+        }
+        #endif
+    }
+
     #if os(macOS)
     private static let shiftControlOptionKeyCodes: Set<UInt16> = [56, 60, 59, 62, 58, 61]
     #endif

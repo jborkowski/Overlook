@@ -62,6 +62,7 @@ public struct ContentView: View {
     @State private var fullscreenHoverTask: Task<Void, Never>?
 
     @State private var windowSizeController = WindowSizeController()
+    @AppStorage(ShortcutBarCommands.preferenceKey) private var showsShortcutBar = true
     #endif
 
     @Environment(\.colorScheme) private var colorScheme
@@ -210,8 +211,14 @@ public struct ContentView: View {
                         SpatialVirtualKeyBar(
                             pendingModifiers: $pendingVirtualModifiers,
                             maxWidth: min(920, max(320, visionWindowWidth - 48)),
+                            deviceShortcuts: ViewerShortcutBarLayout.deviceShortcutPresets(from: inputManager.deviceShortcuts),
+                            canSendChord: { inputManager.canSendKeyChord($0) },
                             onSendKey: { key, modifiers in
                                 inputManager.sendSpecialKey(key, modifiers: modifiers)
+                            },
+                            onSendChord: { keys in
+                                keyboardStatus.activity &+= 1
+                                inputManager.sendRemoteKeyChord(keys)
                             },
                             onHide: {
                                 pendingVirtualModifiers = []
@@ -330,7 +337,10 @@ public struct ContentView: View {
                 isViewOnly: isViewOnly,
                 onReconnect: { session.reconnectToConnectedDevice(context: sessionContext) },
                 onWakeDisplay: { session.wakeDisplay(context: sessionContext) },
-                showsKeyboard: $showsKeyboard
+                showsKeyboard: $showsKeyboard,
+                isConnected: session.isConnected,
+                isCleanView: isCleanView,
+                showsShortcutBar: $showsShortcutBar
             )
             // Covers the hidden title bar in clean view. Without clean view the content
             // starts below the toolbar, so there is no safe area to ignore.
@@ -365,10 +375,37 @@ public struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            PasteProgressIndicator(isCleanView: isCleanView)
+            PasteProgressIndicator(isCleanView: isCleanView, bottomClearance: pasteBottomClearance)
         }
         #if os(visionOS)
         .background(showsDisconnectedPlaceholder ? Color.clear : Color.black)
+        #endif
+    }
+
+    private var pasteBottomClearance: CGFloat {
+        #if os(macOS)
+        let recovery = ViewerShortcutBarVisibility.showsRecoveryOverlay(
+            isNoVideoSignal: session.isNoVideoSignal,
+            isStreamPausedForBackground: webRTCManager.isStreamPausedForBackground,
+            isGLKVMWebSocketLost: inputManager.isGLKVMWebSocketLost,
+            signalingLost: webRTCManager.signalingLost,
+            webRTCConnected: webRTCManager.isConnected,
+            hasEverConnectedToStream: webRTCManager.hasEverConnectedToStream,
+            isStreamStalled: webRTCManager.isStreamStalled,
+            isConnecting: webRTCManager.isConnecting || session.isReconnecting || sessionRecovery.phase == .attempting,
+            recoveryMessage: sessionRecovery.phase.message
+        )
+        let showsBar = ViewerShortcutBarVisibility.showsBar(
+            isConnected: session.isConnected && webRTCManager.isConnected,
+            isCleanView: isCleanView,
+            isOCRModeEnabled: isOCRModeEnabled,
+            showsRecoveryOverlay: recovery,
+            isStreamPausedForBackground: webRTCManager.isStreamPausedForBackground,
+            showsShortcutBar: showsShortcutBar
+        )
+        return (showsBar && !isOCRModeEnabled) ? 56 : 12
+        #else
+        return 12
         #endif
     }
 
@@ -434,6 +471,14 @@ public struct ContentView: View {
         }
         .onChange(of: powerControls?.active) { _, active in
             if active == false { powerControls = nil }
+        }
+        .onChange(of: session.isATXAvailable) { _, available in
+            if !available { powerControls = nil }
+        }
+        .onChange(of: powerControls?.state) { _, state in
+            if state?.enabled == false {
+                session.updateATXAvailability(from: state, for: kvmDeviceManager.glkvmClient)
+            }
         }
         #if os(macOS)
         .onChange(of: hasViewerOverlay) { _, _ in updateInputCaptureForUIOverlays() }
@@ -723,7 +768,11 @@ public struct ContentView: View {
                 onConnect: switchToDevice,
                 onDisconnect: { endSession(showConnectionsOverlay: false) },
                 onReconnect: { session.reconnectToConnectedDevice(context: sessionContext) },
-                onForgetDevice: forgetSelectedDevice
+                onForgetDevice: forgetSelectedDevice,
+                isATXAvailable: session.isATXAvailable,
+                onATXStateUpdate: { state, client in
+                    session.updateATXAvailability(from: state, for: client)
+                }
             )
         }
         .sheet(item: $mediaLibrary) { library in
@@ -882,6 +931,7 @@ public struct ContentView: View {
             microphoneOn: webRTCManager.micEnabled,
             canOpenDeviceTools: kvmDeviceManager.connectedDevice != nil && kvmDeviceManager.glkvmClient != nil
                 && !session.isReconnecting && !isViewOnly && !showingSettings && !session.showingConnections,
+            showsPowerControls: session.isATXAvailable,
             connectionsPopoverContent: { ConnectionSelector(onSelect: switchToDevice) },
             audioPopoverContent: { audioPopoverContent }
         ) { action in
@@ -1018,7 +1068,7 @@ public struct ContentView: View {
     private func openPowerControls() {
         let manager = kvmDeviceManager
         let input = inputManager
-        guard !input.isViewOnly, !session.isReconnecting, let device = manager.connectedDevice,
+        guard session.isATXAvailable, !input.isViewOnly, !session.isReconnecting, let device = manager.connectedDevice,
               let client = manager.glkvmClient else { return }
         let deviceID = device.id
         #if os(macOS)
@@ -1355,10 +1405,13 @@ public struct ContentView: View {
 }
 
 #if os(visionOS)
-private struct SpatialVirtualKeyBar: View {
+struct SpatialVirtualKeyBar: View {
     @Binding var pendingModifiers: UIKeyModifierFlags
     let maxWidth: CGFloat
+    let deviceShortcuts: [RemoteShortcutPreset]
+    let canSendChord: ([String]) -> Bool
     let onSendKey: (UIKeyboardHIDUsage, UIKeyModifierFlags) -> Void
+    let onSendChord: ([String]) -> Void
     let onHide: () -> Void
 
     private static let modifiers: [(String, String, UIKeyModifierFlags)] = [
@@ -1368,25 +1421,41 @@ private struct SpatialVirtualKeyBar: View {
         ("Shift", "Shift", .shift),
     ]
 
-    private static let specialKeys: [(String, String?, UIKeyboardHIDUsage)] = [
+    private static let coreKeys: [(String, String?, UIKeyboardHIDUsage)] = [
         ("Esc", "Escape", .keyboardEscape),
         ("Tab", nil, .keyboardTab),
         ("←", "Left Arrow", .keyboardLeftArrow),
         ("↑", "Up Arrow", .keyboardUpArrow),
         ("↓", "Down Arrow", .keyboardDownArrow),
         ("→", "Right Arrow", .keyboardRightArrow),
-        ("Del", "Forward Delete", .keyboardDeleteForward),
-        ("Home", nil, .keyboardHome),
-        ("End", nil, .keyboardEnd),
-        ("PgUp", "Page Up", .keyboardPageUp),
-        ("PgDn", "Page Down", .keyboardPageDown),
-        ("Insert", nil, .keyboardInsert),
     ]
 
-    private static let functionKeys: [UIKeyboardHIDUsage] = [
-        .keyboardF1, .keyboardF2, .keyboardF3, .keyboardF4,
-        .keyboardF5, .keyboardF6, .keyboardF7, .keyboardF8,
-        .keyboardF9, .keyboardF10, .keyboardF11, .keyboardF12,
+    private static let extraKeys: [(title: String, usage: UIKeyboardHIDUsage, hidKeys: [String])] = [
+        ("Forward Delete", .keyboardDeleteForward, ["Delete"]),
+        ("Insert", .keyboardInsert, ["Insert"]),
+        ("Print Screen", .keyboardPrintScreen, ["PrintScreen"]),
+        ("Home", .keyboardHome, ["Home"]),
+        ("End", .keyboardEnd, ["End"]),
+        ("Page Up", .keyboardPageUp, ["PageUp"]),
+        ("Page Down", .keyboardPageDown, ["PageDown"]),
+        ("Scroll Lock", .keyboardScrollLock, ["ScrollLock"]),
+        ("Pause / Break", .keyboardPause, ["Pause"]),
+        ("Context Menu", .keyboardApplication, ["ContextMenu"]),
+    ]
+
+    private static let functionKeys: [(title: String, usage: UIKeyboardHIDUsage, hidKeys: [String])] = [
+        ("F1", .keyboardF1, ["F1"]),
+        ("F2", .keyboardF2, ["F2"]),
+        ("F3", .keyboardF3, ["F3"]),
+        ("F4", .keyboardF4, ["F4"]),
+        ("F5", .keyboardF5, ["F5"]),
+        ("F6", .keyboardF6, ["F6"]),
+        ("F7", .keyboardF7, ["F7"]),
+        ("F8", .keyboardF8, ["F8"]),
+        ("F9", .keyboardF9, ["F9"]),
+        ("F10", .keyboardF10, ["F10"]),
+        ("F11", .keyboardF11, ["F11"]),
+        ("F12", .keyboardF12, ["F12"]),
     ]
 
     var body: some View {
@@ -1407,7 +1476,7 @@ private struct SpatialVirtualKeyBar: View {
 
                 Divider().frame(height: 22).padding(.horizontal, 2)
 
-                ForEach(Array(Self.specialKeys.enumerated()), id: \.offset) { _, item in
+                ForEach(Array(Self.coreKeys.enumerated()), id: \.offset) { _, item in
                     Button(item.0) { send(item.2) }
                         .buttonStyle(.bordered)
                         .accessibilityLabel(item.1 ?? item.0)
@@ -1422,10 +1491,39 @@ private struct SpatialVirtualKeyBar: View {
 
                 Divider().frame(height: 22).padding(.horizontal, 2)
 
-                ForEach(Array(Self.functionKeys.enumerated()), id: \.offset) { index, key in
-                    Button("F\(index + 1)") { send(key) }
-                        .buttonStyle(.bordered)
+                Menu("Keys") {
+                    ForEach(Self.extraKeys, id: \.title) { item in
+                        Button(item.title) { send(item.usage) }
+                            .disabled(!canSendChord(item.hidKeys))
+                    }
                 }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Keys")
+
+                Menu("F1–F12") {
+                    ForEach(Self.functionKeys, id: \.title) { item in
+                        Button(item.title) { send(item.usage) }
+                            .disabled(!canSendChord(item.hidKeys))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Function Keys")
+
+                Menu("Shortcuts") {
+                    ForEach(ViewerShortcutBarLayout.mobileShortcutsMenuPresets) { preset in
+                        Button(preset.title) { sendChord(preset.keys) }
+                            .disabled(!canSendChord(preset.keys))
+                    }
+                    if !deviceShortcuts.isEmpty {
+                        Divider()
+                        ForEach(deviceShortcuts) { preset in
+                            Button(preset.title) { sendChord(preset.keys) }
+                                .disabled(!canSendChord(preset.keys))
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Shortcuts")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -1457,6 +1555,11 @@ private struct SpatialVirtualKeyBar: View {
         let modifiers = pendingModifiers
         pendingModifiers = []
         onSendKey(key, modifiers)
+    }
+
+    private func sendChord(_ keys: [String]) {
+        pendingModifiers = []
+        onSendChord(keys)
     }
 }
 #endif

@@ -11,6 +11,12 @@ public struct ATXState: Decodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case enabled, busy, power, leds }
     private struct LEDs: Decodable { let power: Bool? }
 
+    public init(enabled: Bool, busy: Bool, poweredOn: Bool? = nil) {
+        self.enabled = enabled
+        self.busy = busy
+        self.poweredOn = enabled ? poweredOn : nil
+    }
+
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try values.decode(Bool.self, forKey: .enabled)
@@ -46,6 +52,10 @@ public struct ATXState: Decodable, Equatable, Sendable {
     /// A board can report off while the PC is running. Button availability follows
     /// the board's readiness.
     public var readyForCommands: Bool { enabled && !busy }
+}
+
+public extension ATXState {
+    var isBoardAvailable: Bool { enabled }
 }
 
 public enum ATXButton: String, CaseIterable, Identifiable, Sendable {

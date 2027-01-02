@@ -14,6 +14,7 @@ struct PasteProgressIndicator: View {
     @Environment(InputManager.self) var inputManager
     @Environment(PowerProfile.self) var powerProfile
     let isCleanView: Bool
+    var bottomClearance: CGFloat = 12
 
     @State private var isShown = false
 
@@ -44,7 +45,7 @@ struct PasteProgressIndicator: View {
                     .padding(.vertical, 8)
                     .background(powerProfile.overlaySurface(.ultraThinMaterial))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .padding(.bottom, 12)
+                    .padding(.bottom, bottomClearance)
                     .transition(.opacity)
                 } else {
                     // Keep Escape available for a menu paste without keyboard capture.

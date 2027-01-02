@@ -74,4 +74,17 @@ public struct InputModeCommands: Commands {
         }
     }
 }
+
+public struct ShortcutBarCommands: Commands {
+    public static let preferenceKey = "overlook.showsShortcutBar"
+    @AppStorage(ShortcutBarCommands.preferenceKey) private var showsShortcutBar = true
+
+    public init() {}
+
+    public var body: some Commands {
+        CommandGroup(after: .toolbar) {
+            Toggle("Shortcut Bar", isOn: $showsShortcutBar)
+        }
+    }
+}
 #endif

@@ -23,9 +23,13 @@ final class ViewerSessionCoordinator {
 
     var deviceChoice: KVMDevice?
     var isConnected = false
+    var isATXAvailable = false
     var isReconnecting = false
     var isNoVideoSignal = false
     var isWakingDisplay = false
+    @ObservationIgnored private var atxProbeTask: Task<Void, Never>?
+    @ObservationIgnored private var atxProbeTaskID: UUID?
+    @ObservationIgnored private weak var currentATXClient: GLKVMClient?
     @ObservationIgnored var noSignalMonitorTask: Task<Void, Never>?
     @ObservationIgnored var noSignalMonitorTaskID: UUID?
     @ObservationIgnored var wakeDisplayTask: Task<Void, Never>?
@@ -69,6 +73,7 @@ final class ViewerSessionCoordinator {
     ) {
         guard let attempt = context.kvmDeviceManager.beginConnectionAttempt() else { return }
         clearNoVideoSignalState()
+        resetATXAvailability()
         didAutoWakeForCurrentSession = false
         #if os(iOS) || os(visionOS)
         showingConnections = false
@@ -84,6 +89,7 @@ final class ViewerSessionCoordinator {
                 deviceChoice = connectedDevice
                 isConnected = true
                 showingConnections = false
+                refreshATXAvailability(context: context)
 
                 do {
                     try await context.kvmDeviceManager.finishConnection(to: connectedDevice, attempt: attempt, prepareInput: { client in
@@ -136,6 +142,7 @@ final class ViewerSessionCoordinator {
                 } else {
                     print("Failed to connect: \(error)")
                     isConnected = false
+                    resetATXAvailability()
                     connectionErrorMessage = String(describing: error)
                 }
             }
@@ -350,6 +357,7 @@ final class ViewerSessionCoordinator {
             return .retry
         }
         guard current() else { return .retry }
+        refreshATXAvailability(context: context)
         if !context.webRTCManager.hasReceivedVideoFrame || context.webRTCManager.isStreamStalled {
             if (try? await client.getStreamerState())?.hasNoVideoSignal == true {
                 guard current() else { return .retry }
@@ -397,6 +405,7 @@ final class ViewerSessionCoordinator {
                 connectToDevice(device, context: context)
                 return
             }
+            refreshATXAvailability(context: context)
             if resuming {
                 context.inputManager.setGLKVMClient(client)
             } else {
@@ -467,6 +476,7 @@ final class ViewerSessionCoordinator {
     ) {
         context.sessionRecovery.stop()
         clearNoVideoSignalState()
+        resetATXAvailability()
         didAutoWakeForCurrentSession = false
         isReconnecting = false
         #if os(macOS)
@@ -540,10 +550,16 @@ final class ViewerSessionCoordinator {
               !context.kvmDeviceManager.isStartingConnection,
               !isReconnecting,
               let device = context.kvmDeviceManager.connectedDevice else { return }
-        if let client = context.kvmDeviceManager.glkvmClient, await isSessionRejected(by: client) {
+        let client = context.kvmDeviceManager.glkvmClient
+        if let client, await isSessionRejected(by: client) {
             connectToDevice(device, context: context)
             return
         }
+        guard isConnected,
+              !isSuspended,
+              context.kvmDeviceManager.glkvmClient === client,
+              context.kvmDeviceManager.connectedDevice?.id == device.id else { return }
+        refreshATXAvailability(context: context)
         await context.inputManager.setStreamRequested(true)
         let turn = try? await context.kvmDeviceManager.glkvmClient?.getTurnCredentials()
         guard isConnected, context.kvmDeviceManager.connectedDevice?.id == device.id else { return }
@@ -569,4 +585,62 @@ final class ViewerSessionCoordinator {
         }
     }
     #endif
+
+    func refreshATXAvailability(context: Context) {
+        atxProbeTask?.cancel()
+        atxProbeTask = nil
+        atxProbeTaskID = nil
+
+        guard isConnected, let client = context.kvmDeviceManager.glkvmClient else {
+            currentATXClient = nil
+            isATXAvailable = false
+            return
+        }
+
+        currentATXClient = client
+        let taskID = UUID()
+        atxProbeTaskID = taskID
+        atxProbeTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.atxProbeTaskID == taskID {
+                    self.atxProbeTask = nil
+                    self.atxProbeTaskID = nil
+                }
+            }
+            let state = try? await client.getAtxState()
+            guard let self,
+                  !Task.isCancelled,
+                  self.isConnected,
+                  context.kvmDeviceManager.glkvmClient === client else {
+                return
+            }
+            self.currentATXClient = client
+            self.isATXAvailable = (state?.isBoardAvailable == true)
+        }
+    }
+
+    func updateATXAvailability(from state: ATXState?, for client: GLKVMClient?) {
+        atxProbeTask?.cancel()
+        atxProbeTask = nil
+        atxProbeTaskID = nil
+
+        guard isConnected, let client else {
+            currentATXClient = nil
+            isATXAvailable = false
+            return
+        }
+        if let currentATXClient, currentATXClient !== client {
+            return
+        }
+        currentATXClient = client
+        isATXAvailable = (state?.isBoardAvailable == true)
+    }
+
+    private func resetATXAvailability() {
+        atxProbeTask?.cancel()
+        atxProbeTask = nil
+        atxProbeTaskID = nil
+        currentATXClient = nil
+        isATXAvailable = false
+    }
 }

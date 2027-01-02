@@ -183,33 +183,7 @@ extension WebUISettingsPanel {
                 LabeledContent("Quality", value: capabilityLabel(streamerFeatures?.quality))
                 LabeledContent("Active resolution", value: activeResolutionText)
             }
-            Section("Virtual Storage & ATX Power") {
-                if let msd = msdSummary {
-                    let status = msdStatusDisplay(msd)
-                    LabeledContent("MSD status") {
-                        statusBadge(status.text, tint: status.tint)
-                    }
-                    if let image = msd.image {
-                        LabeledContent("Mounted image", value: image).textSelection(.enabled)
-                    }
-                    if let storage = msdStorageSummary(msd) {
-                        LabeledContent("Storage", value: storage)
-                    }
-                } else {
-                    LabeledContent("Virtual storage (MSD)", value: "Unavailable")
-                        .foregroundStyle(.secondary)
-                }
-                if let atx = atxState {
-                    let status = atxStatusDisplay(atx)
-                    LabeledContent("ATX status") {
-                        statusBadge(status.text, tint: status.tint)
-                    }
-                    LabeledContent("Power LED", value: atxPowerLEDLabel(atx))
-                } else {
-                    LabeledContent("ATX power", value: "Unavailable")
-                        .foregroundStyle(.secondary)
-                }
-            }
+            HardwareVirtualStorageSection(msdSummary: msdSummary, atxState: atxState)
             Section("Accessories & GPIO") {
                 integerSetting("Fingerbot strength", \.fingerbotStrength, 0, 0...100)
                 if let gpio = gpioState {
@@ -465,6 +439,55 @@ extension WebUISettingsPanel {
         return ("Offline", .secondary)
     }
 
+    private func gpioInputStatusDisplay(_ input: GLKVMGpioChannel) -> (text: String, tint: Color) {
+        guard input.online else { return ("Offline", .secondary) }
+        switch input.state {
+        case true: return ("Active", .green)
+        case false: return ("Inactive", .secondary)
+        case nil: return ("Unknown", .secondary)
+        }
+    }
+}
+
+struct HardwareVirtualStorageSection: View {
+    let msdSummary: GLKVMMSDHardwareSummary?
+    let atxState: ATXState?
+
+    var showsATXPower: Bool {
+        atxState?.isBoardAvailable == true
+    }
+
+    var sectionTitle: String {
+        showsATXPower ? "Virtual Storage & ATX Power" : "Virtual Storage"
+    }
+
+    var body: some View {
+        Section(sectionTitle) {
+            if let msd = msdSummary {
+                let status = msdStatusDisplay(msd)
+                LabeledContent("MSD status") {
+                    WebUISettingsPanel.statusBadge(status.text, tint: status.tint)
+                }
+                if let image = msd.image {
+                    LabeledContent("Mounted image", value: image).textSelection(.enabled)
+                }
+                if let storage = msdStorageSummary(msd) {
+                    LabeledContent("Storage", value: storage)
+                }
+            } else {
+                LabeledContent("Virtual storage (MSD)", value: "Unavailable")
+                    .foregroundStyle(.secondary)
+            }
+            if let atx = atxState, atx.isBoardAvailable {
+                let status = atxStatusDisplay(atx)
+                LabeledContent("ATX status") {
+                    WebUISettingsPanel.statusBadge(status.text, tint: status.tint)
+                }
+                LabeledContent("Power LED", value: atxPowerLEDLabel(atx))
+            }
+        }
+    }
+
     private func msdStatusDisplay(_ msd: GLKVMMSDHardwareSummary) -> (text: String, tint: Color) {
         if !msd.online { return ("Offline", .secondary) }
         if !msd.enabled { return ("Disabled", .secondary) }
@@ -495,15 +518,6 @@ extension WebUISettingsPanel {
         case true: "On"
         case false: "Off"
         case nil: "Unknown"
-        }
-    }
-
-    private func gpioInputStatusDisplay(_ input: GLKVMGpioChannel) -> (text: String, tint: Color) {
-        guard input.online else { return ("Offline", .secondary) }
-        switch input.state {
-        case true: return ("Active", .green)
-        case false: return ("Inactive", .secondary)
-        case nil: return ("Unknown", .secondary)
         }
     }
 }

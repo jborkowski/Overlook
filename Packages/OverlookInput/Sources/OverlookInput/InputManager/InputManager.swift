@@ -205,6 +205,7 @@ public final class InputManager {
     }
 
     public internal(set) var remoteKeyboardShortcuts = RemoteKeyboardShortcuts.load()
+    public private(set) var deviceShortcuts: [GLKVMSystemConfigShortcut] = []
 
     public enum TransportMode: String, CaseIterable, Sendable {
         case webRTC
@@ -305,6 +306,7 @@ public final class InputManager {
         if client == nil || !isSameDevice {
             isStreamRequested = true
             deviceKeymap = nil
+            deviceShortcuts = []
         }
         isGLKVMAbsoluteMouseMode = true
         pendingAbsoluteMouseMove = nil
@@ -330,6 +332,7 @@ public final class InputManager {
                     guard let self, self.glkvmClient === client else { return }
                     self.setGLKVMAbsoluteMouseMode(config.isAbsoluteMouse)
                     self.setDeviceKeymap(config.keymap)
+                    self.setDeviceShortcuts(config.shortcuts)
                 }
             } catch {
                 // Keep the default absolute-mode behavior if settings cannot be loaded.
@@ -351,6 +354,10 @@ public final class InputManager {
     public func setDeviceKeymap(_ keymap: String?) {
         let trimmed = keymap?.trimmingCharacters(in: .whitespacesAndNewlines)
         deviceKeymap = (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+
+    public func setDeviceShortcuts(_ shortcuts: [GLKVMSystemConfigShortcut]) {
+        deviceShortcuts = shortcuts
     }
 
     /// Same host and port, so the new client continues the session with the same device.

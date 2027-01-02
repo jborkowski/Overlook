@@ -47,7 +47,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         }
     }
 
-    private var keywords: String {
+    private func keywords(isATXAvailable: Bool) -> String {
         switch self {
         case .connections: "device devices network saved add scan rename name address host port password forget startup automatically launch connect disconnect"
         case .keyboard: "capture exclusive control release escape accessibility paste layout colemak polish qwerty input frame border outline color colour opacity transparency"
@@ -66,14 +66,17 @@ enum SettingsPage: String, CaseIterable, Identifiable {
             #endif
         case .audio: "sound speaker microphone mic input output playback reconnect"
         case .appearance: "theme light dark system color mode"
-        case .hardware: "device info platform model temperature fan hid led outputs keyboard control keymap jiggler video mode streamer msd virtual storage atx power gpio fingerbot strength reset restart troubleshooting maintenance errors history"
+        case .hardware:
+            isATXAvailable
+                ? "device info platform model temperature fan hid led outputs keyboard control keymap jiggler video mode streamer msd virtual storage atx power gpio fingerbot strength reset restart troubleshooting maintenance errors history"
+                : "device info platform model temperature fan hid led outputs keyboard control keymap jiggler video mode streamer msd virtual storage gpio fingerbot strength reset restart troubleshooting maintenance errors history"
         }
     }
 
-    static func matching(_ query: String) -> [Self] {
+    static func matching(_ query: String, isATXAvailable: Bool = false) -> [Self] {
         let terms = query.split(whereSeparator: \.isWhitespace)
         return allCases.filter { page in
-            let index = page.rawValue + " " + page.keywords
+            let index = page.rawValue + " " + page.keywords(isATXAvailable: isATXAvailable)
             return terms.allSatisfy { index.localizedCaseInsensitiveContains($0) }
         }
     }
@@ -96,6 +99,8 @@ struct WebUISettingsPanel: View {
     let onDisconnect: () -> Void
     let onReconnect: () -> Void
     let onForgetDevice: (KVMDevice) -> Void
+    var isATXAvailable: Bool = false
+    var onATXStateUpdate: (@MainActor (ATXState?, GLKVMClient) -> Void)? = nil
 
     @State var recordingShortcut: RemoteKeyboardAction?
     @State var editingRemoteLoginPasswordDevice: KVMDevice?
@@ -207,7 +212,16 @@ struct WebUISettingsPanel: View {
         ("mjpeg", "MJPEG"),
     ]
 
-    var matchingPages: [SettingsPage] { SettingsPage.matching(search) }
+    private var effectiveATXAvailable: Bool {
+        if let atxState {
+            return atxState.isBoardAvailable
+        }
+        return isATXAvailable && loadedClientID == nil
+    }
+
+    var matchingPages: [SettingsPage] {
+        SettingsPage.matching(search, isATXAvailable: effectiveATXAvailable)
+    }
     var currentPage: SettingsPage? {
         matchingPages.contains(page) ? page : matchingPages.first
     }
@@ -502,6 +516,11 @@ struct WebUISettingsPanel: View {
     }
 
     func statusBadge(_ text: String, tint: Color) -> some View {
+        Self.statusBadge(text, tint: tint)
+    }
+
+    @ViewBuilder
+    static func statusBadge(_ text: String, tint: Color) -> some View {
         HStack(spacing: 5) {
             Circle()
                 .fill(tint)
@@ -626,6 +645,7 @@ struct WebUISettingsPanel: View {
             }
             syncStreamerDraft(from: st)
             isLoading = false
+            onATXStateUpdate?(atx, client)
         } catch {
             guard !Task.isCancelled, client === kvmDeviceManager.glkvmClient else { return }
             isLoading = false

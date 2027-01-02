@@ -37,6 +37,11 @@ struct VideoSurfaceView: View {
     let onReconnect: () -> Void
     let onWakeDisplay: () -> Void
     @Binding var showsKeyboard: Bool
+#if os(macOS)
+    let isConnected: Bool
+    let isCleanView: Bool
+    @Binding var showsShortcutBar: Bool
+#endif
 #if os(visionOS)
     @Binding var pendingVirtualModifiers: UIKeyModifierFlags
     @Binding var nextPinchRightClick: Bool
@@ -72,15 +77,27 @@ struct VideoSurfaceView: View {
     }
 
     private var showsNoVideoSignalOverlay: Bool {
-        isNoVideoSignal && !webRTCManager.isStreamPausedForBackground &&
-            !inputManager.isGLKVMWebSocketLost && !webRTCManager.signalingLost &&
-            webRTCManager.isConnected
+        ViewerShortcutBarVisibility.showsNoVideoSignalOverlay(
+            isNoVideoSignal: isNoVideoSignal,
+            isStreamPausedForBackground: webRTCManager.isStreamPausedForBackground,
+            isGLKVMWebSocketLost: inputManager.isGLKVMWebSocketLost,
+            signalingLost: webRTCManager.signalingLost,
+            webRTCConnected: webRTCManager.isConnected
+        )
     }
 
     private var showsRecoveryOverlay: Bool {
-        showsNoVideoSignalOverlay || recoveryMessage != nil || isConnecting || webRTCManager.isStreamStalled ||
-            (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) ||
-            inputManager.isGLKVMWebSocketLost
+        ViewerShortcutBarVisibility.showsRecoveryOverlay(
+            isNoVideoSignal: isNoVideoSignal,
+            isStreamPausedForBackground: webRTCManager.isStreamPausedForBackground,
+            isGLKVMWebSocketLost: inputManager.isGLKVMWebSocketLost,
+            signalingLost: webRTCManager.signalingLost,
+            webRTCConnected: webRTCManager.isConnected,
+            hasEverConnectedToStream: webRTCManager.hasEverConnectedToStream,
+            isStreamStalled: webRTCManager.isStreamStalled,
+            isConnecting: isConnecting,
+            recoveryMessage: recoveryMessage
+        )
     }
 
     private var isOCRCaptureActive: Bool {
@@ -248,8 +265,35 @@ struct VideoSurfaceView: View {
                 if inputManager.usesExclusiveKeyboard, !isViewOnly, !isOCRModeEnabled,
                    webRTCManager.isConnected, !webRTCManager.isStreamStalled,
                    !webRTCManager.isStreamPausedForBackground,
-                   !inputManager.isGLKVMWebSocketLost, !isReconnecting {
-                    keyboardCaptureIndicator
+                   !inputManager.isGLKVMWebSocketLost, !isReconnecting,
+                   inputManager.hasExclusiveControl {
+                    CaptureFrame()
+                }
+                if ViewerShortcutBarVisibility.showsBar(
+                    isConnected: isConnected && webRTCManager.isConnected,
+                    isCleanView: isCleanView,
+                    isOCRModeEnabled: isOCRModeEnabled,
+                    showsRecoveryOverlay: showsRecoveryOverlay,
+                    isStreamPausedForBackground: webRTCManager.isStreamPausedForBackground,
+                    showsShortcutBar: showsShortcutBar
+                ) {
+                    ViewerShortcutBar(availableWidth: geometry.size.width, isViewOnly: isViewOnly)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                } else if ViewerShortcutBarVisibility.showsReleaseEscapeHatch(
+                    isConnected: isConnected && webRTCManager.isConnected,
+                    isOCRModeEnabled: isOCRModeEnabled,
+                    showsRecoveryOverlay: showsRecoveryOverlay,
+                    isStreamPausedForBackground: webRTCManager.isStreamPausedForBackground,
+                    showsShortcutBar: showsShortcutBar,
+                    isViewOnly: isViewOnly,
+                    usesExclusiveKeyboard: inputManager.usesExclusiveKeyboard,
+                    hasExclusiveControl: inputManager.hasExclusiveControl
+                ) {
+                    ViewerShortcutReleasePill()
+                        .padding(10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
 #endif
                 if webRTCManager.isStreamPausedForBackground {
@@ -390,42 +434,6 @@ struct VideoSurfaceView: View {
             card.padding()
         }
     }
-
-#if os(macOS)
-    private func indicatorCapsule(_ label: some View) -> some View {
-        label
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(powerProfile.overlaySurface(.regularMaterial), in: Capsule())
-    }
-
-    @ViewBuilder
-    private var keyboardCaptureIndicator: some View {
-        if inputManager.hasExclusiveControl {
-            CaptureFrame()
-        }
-        Group {
-            if inputManager.hasExclusiveControl {
-                Button {
-                    inputManager.releaseExclusiveControl()
-                } label: {
-                    indicatorCapsule(Label("Release  \(inputManager.releaseKey.label)", systemImage: "keyboard.chevron.compact.down"))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Release control with \(inputManager.releaseKey.keyNames)")
-                .help("Return the keyboard and mouse to this Mac (\(inputManager.releaseKey.keyNames))")
-            } else {
-                indicatorCapsule(Label("Click video to control · \(inputManager.releaseKey.label) to release", systemImage: "keyboard"))
-                    .accessibilityLabel("Click the video to take control. Press \(inputManager.releaseKey.keyNames) to return to this Mac.")
-                    .allowsHitTesting(false)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-    }
-
-#endif
 
     private func setOCRMode(_ enabled: Bool) {
         selectionTask?.cancel()

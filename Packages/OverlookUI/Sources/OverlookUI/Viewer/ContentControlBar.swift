@@ -96,6 +96,7 @@ struct ContentControlBar: View {
     let shortcuts: RemoteKeyboardShortcuts
     let microphoneOn: Bool
     let canOpenDeviceTools: Bool
+    let showsPowerControls: Bool
     #if os(visionOS)
     @Environment(VisionKeyboardStatus.self) private var keyboardStatus
     private var nextPinchRightClick = false
@@ -121,6 +122,7 @@ struct ContentControlBar: View {
         shortcuts: RemoteKeyboardShortcuts,
         microphoneOn: Bool,
         canOpenDeviceTools: Bool,
+        showsPowerControls: Bool = false,
         @ViewBuilder connectionsPopoverContent: @escaping () -> ConnectionsPopover,
         @ViewBuilder audioPopoverContent: @escaping () -> AudioPopover,
         perform: @escaping (Action) -> Void
@@ -141,6 +143,7 @@ struct ContentControlBar: View {
         self.shortcuts = shortcuts
         self.microphoneOn = microphoneOn
         self.canOpenDeviceTools = canOpenDeviceTools
+        self.showsPowerControls = showsPowerControls
         self.connectionsPopoverContent = { AnyView(connectionsPopoverContent()) }
         self.audioPopoverContent = { AnyView(audioPopoverContent()) }
         self.perform = perform
@@ -153,6 +156,44 @@ struct ContentControlBar: View {
         return copy
     }
     #endif
+
+    #if os(macOS)
+    static func macOSWideClusters(fullscreen: Bool, showsPowerControls: Bool) -> [[Action]] {
+        var cluster2: [Action] = [.fit]
+        if !fullscreen { cluster2.append(.clean) }
+        cluster2.append(contentsOf: [.typeClipboard, .viewOnly])
+
+        var cluster3: [Action] = [.audio, .media]
+        if showsPowerControls { cluster3.append(.power) }
+        cluster3.append(.settings)
+
+        return [[.devices], cluster2, cluster3]
+    }
+
+    static func macOSCompactMenuActions(fullscreen: Bool, showsPowerControls: Bool) -> [Action] {
+        Action.allCases.filter { action in
+            action != .typeRemotePassword &&
+                action != .copyText &&
+                (action != .clean || !fullscreen) &&
+                (action != .power || showsPowerControls)
+        }
+    }
+    #endif
+
+    static func mobileWideTrailingActions(connected: Bool, showsPowerControls: Bool) -> [Action] {
+        var actions: [Action] = []
+        if connected {
+            actions.append(.media)
+            if showsPowerControls { actions.append(.power) }
+            actions.append(.clean)
+        }
+        actions.append(.settings)
+        return actions
+    }
+
+    static func mobileCompactOverflowActions(showsPowerControls: Bool) -> [Action] {
+        showsPowerControls ? [.media, .power, .clean, .settings] : [.media, .clean, .settings]
+    }
 
     #if os(iOS) || os(visionOS)
     @Environment(KVMDeviceManager.self) private var devices
@@ -173,25 +214,20 @@ struct ContentControlBar: View {
         HStack(spacing: 4) {
             connectionsButton
             if connected {
-                if !isNarrowVisionLayout { ornamentDivider }
                 padButton(.keyboard)
                 padButton(.nextPinchRightClick)
                 if !isNarrowVisionLayout { clipboardMenu }
                 padButton(.viewOnly)
                 audioButton
-                if !isNarrowVisionLayout { ornamentDivider }
             }
             VisionWindowSizeButton(labeled: layout == .labeled)
             if compact {
                 compactOverflowMenu
             } else {
                 touchModeMenu
-                if connected {
-                    padButton(.media)
-                    padButton(.power)
-                    padButton(.clean)
+                ForEach(Self.mobileWideTrailingActions(connected: connected, showsPowerControls: showsPowerControls), id: \.self) { action in
+                    padButton(action)
                 }
-                padButton(.settings)
             }
         }
         .padding(.horizontal, 8)
@@ -212,12 +248,9 @@ struct ContentControlBar: View {
                 compactOverflowMenu
             } else {
                 touchModeMenu
-                if connected {
-                    padButton(.media)
-                    padButton(.power)
-                    padButton(.clean)
+                ForEach(Self.mobileWideTrailingActions(connected: connected, showsPowerControls: showsPowerControls), id: \.self) { action in
+                    padButton(action)
                 }
-                padButton(.settings)
             }
         }
         .padding(.vertical, 3)
@@ -317,7 +350,7 @@ struct ContentControlBar: View {
             #endif
             touchModeMenuContent
             Divider()
-            ForEach([Action.media, .power, .clean, .settings], id: \.self) { action in
+            ForEach(Self.mobileCompactOverflowActions(showsPowerControls: showsPowerControls), id: \.self) { action in
                 Button(action.title, systemImage: action.symbol) { perform(action) }
                     .disabled(!enabled(action))
             }
@@ -342,14 +375,6 @@ struct ContentControlBar: View {
         #endif
         .accessibilityLabel("Touch Input: \(touchMode.title)")
     }
-
-    #if os(visionOS)
-    private var ornamentDivider: some View {
-        Divider()
-            .frame(height: 22)
-            .padding(.horizontal, 4)
-    }
-    #endif
 
     private var touchModeMenuContent: some View {
         Picker("Touch Input", selection: touchModeBinding) {
@@ -425,15 +450,22 @@ struct ContentControlBar: View {
                             divider
                             control(.clean)
                         }
-                    }
-                    cluster {
+                        divider
                         clipboardMenu
                         divider
                         control(.viewOnly)
                     }
-                    cluster { control(.audio); divider; control(.media) }
-                    cluster { control(.power) }
-                    cluster { control(.settings) }
+                    cluster {
+                        control(.audio)
+                        divider
+                        control(.media)
+                        if showsPowerControls {
+                            divider
+                            control(.power)
+                        }
+                        divider
+                        control(.settings)
+                    }
                 }
             }
         }
@@ -476,7 +508,8 @@ struct ContentControlBar: View {
         case .typeRemotePassword: canTypeRemotePassword
         case .copyText: canCopyScreenText
         case .viewOnly: connected
-        case .media, .power: canOpenDeviceTools
+        case .media: canOpenDeviceTools
+        case .power: canOpenDeviceTools && showsPowerControls
         case .settings: !connecting
         }
     }
@@ -605,12 +638,12 @@ struct ContentControlBar: View {
     // At very small window sizes keep every command reachable without clipping the title bar.
     private var compactMenu: some View {
         Menu {
-            ForEach(Action.allCases, id: \.self) { action in
+            ForEach(Self.macOSCompactMenuActions(fullscreen: fullscreen, showsPowerControls: showsPowerControls), id: \.self) { action in
                 if action == .typeClipboard {
                     Divider()
                     Menu { clipboardCommands } label: { Label("Clipboard", systemImage: "clipboard") }
                         .disabled(!hasEnabledClipboardCommand)
-                } else if action != .typeRemotePassword && action != .copyText && (action != .clean || !fullscreen) {
+                } else {
                     if action == .fit || action == .media || action == .power { Divider() }
                     Button {
                         perform(action)

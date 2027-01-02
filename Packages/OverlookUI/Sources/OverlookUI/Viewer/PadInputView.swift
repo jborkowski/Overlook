@@ -1,6 +1,7 @@
 #if os(iOS) || os(visionOS)
 import SwiftUI
 import UIKit
+import OverlookDevice
 import OverlookFoundation
 import OverlookInput
 import OverlookStreaming
@@ -198,6 +199,8 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var activePulseLayers: [CAShapeLayer] = []
 
     private var heldKeys: [UIKey] = []
+    private var pendingShortcutTask: Task<Void, Never>?
+    private var pendingShortcutTaskID: UUID?
     private var pointerTouches: Set<UITouch> = []
     private var pointerButtons: [MouseButton] = []
     private var lastHoverPoint: CGPoint?
@@ -647,6 +650,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     }
 
     private func resignKeyboard() {
+        pendingShortcutTask?.cancel()
+        pendingShortcutTask = nil
+        pendingShortcutTaskID = nil
         if softwareKeyboard.isFirstResponder { softwareKeyboard.resignFirstResponder() }
         if isFirstResponder { resignFirstResponder() }
         if !heldKeys.isEmpty { releaseHardwareKeys() }
@@ -675,6 +681,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private func releaseInput(deferCallbacks: Bool = false) {
         stopCoasting()
         cancelDoubleTapHoldTimer()
+        pendingShortcutTask?.cancel()
+        pendingShortcutTask = nil
+        pendingShortcutTaskID = nil
         if !heldKeys.isEmpty || !pointerButtons.isEmpty || isTouchDragging {
             inputManager?.releaseHeldInput(preservingPaste: true)
         }
@@ -768,6 +777,49 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         keyboardStatus?.activity &+= 1
         #endif
         inputManager?.sendSpecialKey(key, modifiers: modifiers)
+    }
+
+    fileprivate func canSendKeyChord(_ keys: [String]) -> Bool {
+        guard canReceiveKeyboard, softwareKeyboard.isFirstResponder, let inputManager else { return false }
+        return inputManager.canSendKeyChord(keys)
+    }
+
+    fileprivate func liveDeviceShortcutPresets() -> [RemoteShortcutPreset] {
+        guard let shortcuts = inputManager?.deviceShortcuts else { return [] }
+        return ViewerShortcutBarLayout.deviceShortcutPresets(from: shortcuts)
+    }
+
+    fileprivate func sendRemoteShortcutChord(_ keys: [String]) {
+        guard canReceiveKeyboard, softwareKeyboard.isFirstResponder,
+              let inputManager, !inputManager.isTypingPassword,
+              inputManager.canSendKeyChord(keys) else { return }
+        if !inputManager.isPasteInProgress && pendingShortcutTask == nil {
+            inputManager.sendRemoteKeyChord(keys)
+            return
+        }
+        let previous = pendingShortcutTask
+        let taskID = UUID()
+        pendingShortcutTaskID = taskID
+        pendingShortcutTask = Task { @MainActor [weak self] in
+            await previous?.value
+            defer {
+                if let self, self.pendingShortcutTaskID == taskID {
+                    self.pendingShortcutTask = nil
+                    self.pendingShortcutTaskID = nil
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            while !Task.isCancelled, inputManager.isPasteInProgress {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard !Task.isCancelled,
+                  self.canReceiveKeyboard,
+                  self.softwareKeyboard.isFirstResponder,
+                  self.inputManager === inputManager,
+                  !inputManager.isTypingPassword,
+                  inputManager.canSendKeyChord(keys) else { return }
+            inputManager.sendRemoteKeyChord(keys)
+        }
     }
 
     fileprivate func hideSoftwareKeyboard() {
@@ -1602,6 +1654,30 @@ private final class PadSoftwareKeyboardResponder: PadKeyboardResponder, UIKeyInp
             keys.addArrangedSubview(button)
             return button
         }
+
+        @MainActor @discardableResult
+        func addMenuButton(
+            _ title: String,
+            accessibilityLabel: String? = nil,
+            elementProvider: @escaping @MainActor () -> [UIMenuElement]
+        ) -> UIButton {
+            var configuration = UIButton.Configuration.bordered()
+            configuration.title = title
+            configuration.indicator = .popup
+            let button = UIButton(configuration: configuration)
+            button.accessibilityLabel = accessibilityLabel ?? title
+            button.showsMenuAsPrimaryAction = true
+            button.menu = UIMenu(children: [
+                UIDeferredMenuElement.uncached { completion in
+                    MainActor.assumeIsolated {
+                        completion(elementProvider())
+                    }
+                }
+            ])
+            keys.addArrangedSubview(button)
+            return button
+        }
+
         addButton("Hide", accessibilityLabel: "Hide Remote Keyboard") { [weak self] in
             self?.clearPendingModifiers()
             self?.inputOwner?.hideSoftwareKeyboard()
@@ -1621,25 +1697,74 @@ private final class PadSoftwareKeyboardResponder: PadKeyboardResponder, UIKeyInp
             }
             modifierButtons.append((modifier, button))
         }
-        let specialKeys: [(String, String?, UIKeyboardHIDUsage)] = [
-            ("Esc", "Escape", .keyboardEscape), ("Tab", nil, .keyboardTab),
-            ("←", "Left Arrow", .keyboardLeftArrow), ("↑", "Up Arrow", .keyboardUpArrow),
-            ("↓", "Down Arrow", .keyboardDownArrow), ("→", "Right Arrow", .keyboardRightArrow),
-            ("Del", "Forward Delete", .keyboardDeleteForward), ("Home", nil, .keyboardHome),
-            ("End", nil, .keyboardEnd), ("PgUp", "Page Up", .keyboardPageUp), ("PgDn", "Page Down", .keyboardPageDown),
-            ("Insert", nil, .keyboardInsert),
+        let coreKeys: [(String, String?, UIKeyboardHIDUsage)] = [
+            ("Esc", "Escape", .keyboardEscape),
+            ("Tab", nil, .keyboardTab),
+            ("←", "Left Arrow", .keyboardLeftArrow),
+            ("↑", "Up Arrow", .keyboardUpArrow),
+            ("↓", "Down Arrow", .keyboardDownArrow),
+            ("→", "Right Arrow", .keyboardRightArrow),
         ]
-        for (title, label, key) in specialKeys {
+        for (title, label, key) in coreKeys {
             addButton(title, accessibilityLabel: label) { [weak self] in self?.sendSpecialKey(key) }
         }
         addButton("Ctrl+Alt+Del", accessibilityLabel: "Control Alt Delete") { [weak self] in
             self?.clearPendingModifiers()
             self?.inputOwner?.sendSpecialKey(.keyboardDeleteForward, modifiers: [.control, .alternate])
         }
-        let functionKeys: [UIKeyboardHIDUsage] = [.keyboardF1, .keyboardF2, .keyboardF3, .keyboardF4,
-            .keyboardF5, .keyboardF6, .keyboardF7, .keyboardF8, .keyboardF9, .keyboardF10, .keyboardF11, .keyboardF12]
-        for (index, key) in functionKeys.enumerated() {
-            addButton("F\(index + 1)") { [weak self] in self?.sendSpecialKey(key) }
+
+        let extraKeys: [(title: String, usage: UIKeyboardHIDUsage, hidKeys: [String])] = [
+            ("Forward Delete", .keyboardDeleteForward, ["Delete"]),
+            ("Insert", .keyboardInsert, ["Insert"]),
+            ("Print Screen", .keyboardPrintScreen, ["PrintScreen"]),
+            ("Home", .keyboardHome, ["Home"]),
+            ("End", .keyboardEnd, ["End"]),
+            ("Page Up", .keyboardPageUp, ["PageUp"]),
+            ("Page Down", .keyboardPageDown, ["PageDown"]),
+            ("Scroll Lock", .keyboardScrollLock, ["ScrollLock"]),
+            ("Pause / Break", .keyboardPause, ["Pause"]),
+            ("Context Menu", .keyboardApplication, ["ContextMenu"]),
+        ]
+        addMenuButton("Keys", accessibilityLabel: "Keys") { [weak self] in
+            extraKeys.map { item in
+                let enabled = self?.inputOwner?.canSendKeyChord(item.hidKeys) ?? false
+                return UIAction(title: item.title, attributes: enabled ? [] : .disabled) { [weak self] _ in
+                    self?.sendSpecialKey(item.usage)
+                }
+            }
+        }
+
+        let functionKeys: [(title: String, usage: UIKeyboardHIDUsage, hidKeys: [String])] = [
+            ("F1", .keyboardF1, ["F1"]), ("F2", .keyboardF2, ["F2"]),
+            ("F3", .keyboardF3, ["F3"]), ("F4", .keyboardF4, ["F4"]),
+            ("F5", .keyboardF5, ["F5"]), ("F6", .keyboardF6, ["F6"]),
+            ("F7", .keyboardF7, ["F7"]), ("F8", .keyboardF8, ["F8"]),
+            ("F9", .keyboardF9, ["F9"]), ("F10", .keyboardF10, ["F10"]),
+            ("F11", .keyboardF11, ["F11"]), ("F12", .keyboardF12, ["F12"]),
+        ]
+        addMenuButton("F1–F12", accessibilityLabel: "Function Keys") { [weak self] in
+            functionKeys.map { item in
+                let enabled = self?.inputOwner?.canSendKeyChord(item.hidKeys) ?? false
+                return UIAction(title: item.title, attributes: enabled ? [] : .disabled) { [weak self] _ in
+                    self?.sendSpecialKey(item.usage)
+                }
+            }
+        }
+
+        addMenuButton("Shortcuts", accessibilityLabel: "Shortcuts") { [weak self] in
+            let makeAction: (RemoteShortcutPreset) -> UIAction = { preset in
+                let enabled = self?.inputOwner?.canSendKeyChord(preset.keys) ?? false
+                return UIAction(title: preset.title, attributes: enabled ? [] : .disabled) { [weak self] _ in
+                    self?.clearPendingModifiers()
+                    self?.inputOwner?.sendRemoteShortcutChord(preset.keys)
+                }
+            }
+            var elements: [UIMenuElement] = ViewerShortcutBarLayout.mobileShortcutsMenuPresets.map(makeAction)
+            let devicePresets = self?.inputOwner?.liveDeviceShortcutPresets() ?? []
+            if !devicePresets.isEmpty {
+                elements.append(UIMenu(options: .displayInline, children: devicePresets.map(makeAction)))
+            }
+            return elements
         }
         return view
     }()

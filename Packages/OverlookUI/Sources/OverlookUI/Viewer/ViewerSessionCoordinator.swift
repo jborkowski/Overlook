@@ -59,6 +59,18 @@ final class ViewerSessionCoordinator {
     var isSuspended: Bool { isSystemSleeping }
     #endif
 
+    func syncAudioDevicePreferences(for device: KVMDevice?, in context: Context) {
+        context.webRTCManager.selectAudioDevice(device)
+        #if os(iOS) || os(visionOS)
+        let preferredInputUID = device.flatMap { context.webRTCManager.audioPreferences(for: $0).preferredInputUID }
+        context.webRTCManager.applyAudioDeviceSelection(
+            inputUID: preferredInputUID,
+            outputUID: nil,
+            preferNonBluetoothMic: context.webRTCManager.preferNonBluetoothMicWhenBluetoothOutputActive
+        )
+        #endif
+    }
+
     func selectedDevice(in context: Context) -> KVMDevice? {
         KVMDevice.selection(in: context.kvmDeviceManager.availableDevices, preferring: deviceChoice)
     }
@@ -109,6 +121,7 @@ final class ViewerSessionCoordinator {
                               context.kvmDeviceManager.glkvmClient === client, !self.isSuspended else { return }
                         // A re-login can still have the previous WebRTC session.
                         context.webRTCManager.disconnect()
+                        self.syncAudioDevicePreferences(for: connectedDevice, in: context)
                         try await context.webRTCManager.connect(to: connectedDevice, turnCredentials: turn)
                     }
                 } catch let mismatch as DeviceCertificateMismatch {
@@ -370,6 +383,7 @@ final class ViewerSessionCoordinator {
         guard current() else { return .retry }
         let turn = try? await client.getTurnCredentials()
         guard current() else { return .retry }
+        syncAudioDevicePreferences(for: device, in: context)
         await context.webRTCManager.reconnect(to: device, turnCredentials: turn)
         return .negotiating
     }
@@ -414,6 +428,7 @@ final class ViewerSessionCoordinator {
             guard !isSuspended, client === context.kvmDeviceManager.glkvmClient else { return }
             let turn = try? await client?.getTurnCredentials()
             guard !isSuspended, client === context.kvmDeviceManager.glkvmClient else { return }
+            syncAudioDevicePreferences(for: device, in: context)
             await context.webRTCManager.reconnect(to: device, turnCredentials: turn)
         }
     }

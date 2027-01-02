@@ -119,22 +119,55 @@ public struct ConnectionAudioPreferences: Codable, Equatable, Sendable {
     public var playback = false
     public var microphone = false
     public var volume = 1.0
+    public var preferredInputUID: String?
 
-    public init(playback: Bool = false, microphone: Bool = false, volume: Double = 1.0) {
+    public init(
+        playback: Bool = false,
+        microphone: Bool = false,
+        volume: Double = 1.0,
+        preferredInputUID: String? = nil
+    ) {
         self.playback = playback
         self.microphone = microphone
         self.volume = volume
+        self.preferredInputUID = Self.normalizedInputUID(preferredInputUID)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case playback
+        case microphone
+        case volume
+        case preferredInputUID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        playback = try container.decodeIfPresent(Bool.self, forKey: .playback) ?? false
+        microphone = try container.decodeIfPresent(Bool.self, forKey: .microphone) ?? false
+        volume = try container.decodeIfPresent(Double.self, forKey: .volume) ?? 1.0
+        preferredInputUID = Self.normalizedInputUID(
+            try container.decodeIfPresent(String.self, forKey: .preferredInputUID)
+        )
+    }
+
+    public static func normalizedInputUID(_ uid: String?) -> String? {
+        guard let uid, !uid.isEmpty else { return nil }
+        return uid
     }
 
     public static func load(for device: KVMDevice, from defaults: UserDefaults) -> Self {
         guard let data = defaults.data(forKey: device.audioPreferenceKey),
               var preferences = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
         preferences.volume = min(1, max(0, preferences.volume))
+        preferences.preferredInputUID = Self.normalizedInputUID(preferences.preferredInputUID)
         return preferences
     }
 
     public func save(for device: KVMDevice, in defaults: UserDefaults) {
-        guard let data = try? JSONEncoder().encode(self) else { return }
+        var normalized = self
+        normalized.volume = min(1, max(0, normalized.volume))
+        normalized.preferredInputUID = Self.normalizedInputUID(normalized.preferredInputUID)
+        guard let data = try? JSONEncoder().encode(normalized) else { return }
         defaults.set(data, forKey: device.audioPreferenceKey)
     }
 }
@@ -146,25 +179,40 @@ public struct ConnectionAudioSettings {
     private var playback: Bool?
     private var microphone: Bool?
     private var volume: Double?
+    private var preferredInputUID: String??
 
     public init(defaults: UserDefaults) {
         self.defaults = defaults
     }
 
-    public var hasPendingChanges: Bool { playback != nil || microphone != nil || volume != nil }
+    public var hasPendingChanges: Bool {
+        playback != nil || microphone != nil || volume != nil || preferredInputUID != nil
+    }
 
     public func preferences(for device: KVMDevice?) -> ConnectionAudioPreferences {
         var value = device.map { ConnectionAudioPreferences.load(for: $0, from: defaults) } ?? .init()
         if let playback { value.playback = playback }
         if let microphone { value.microphone = microphone }
         if let volume { value.volume = volume }
+        if let preferredInputUID {
+            value.preferredInputUID = ConnectionAudioPreferences.normalizedInputUID(preferredInputUID)
+        }
         return value
     }
 
-    public mutating func update(for device: KVMDevice?, playback: Bool? = nil, microphone: Bool? = nil, volume: Double? = nil) {
+    public mutating func update(
+        for device: KVMDevice?,
+        playback: Bool? = nil,
+        microphone: Bool? = nil,
+        volume: Double? = nil,
+        preferredInputUID: String?? = nil
+    ) {
         if let playback { self.playback = playback }
         if let microphone { self.microphone = microphone }
         if let volume, volume.isFinite { self.volume = min(1, max(0, volume)) }
+        if let preferredInputUID {
+            self.preferredInputUID = .some(ConnectionAudioPreferences.normalizedInputUID(preferredInputUID))
+        }
         if let device { select(device) }
     }
 

@@ -2,89 +2,382 @@
 import Foundation
 import AudioUnit
 import CoreAudio
+import Darwin
+import Synchronization
 import OverlookWebRTCBridge
 @preconcurrency import WebRTC
 
-final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
-    fileprivate var delegate: RTCAudioDeviceDelegate?
+private final class SendableResultBox<T>: @unchecked Sendable {
+    var value: T
+    init(_ value: T) {
+        self.value = value
+    }
+}
 
-    private let inputDeviceUID: String?
-    private let outputDeviceUID: String?
+private struct AudioDeviceState: @unchecked Sendable {
+    var delegate: RTCAudioDeviceDelegate?
+    var admThread: pthread_t?
 
-    fileprivate var inputUnit: AudioComponentInstance?
-    fileprivate var outputUnit: AudioComponentInstance?
+    var inputDeviceUID: String?
+    var outputDeviceUID: String?
 
-    fileprivate var inputBufferList: UnsafeMutablePointer<AudioBufferList>?
+    var isInitialized: Bool = false
+    var isPlayoutInitialized: Bool = false
+    var isRecordingInitialized: Bool = false
+    var isPlaying: Bool = false
+    var isRecording: Bool = false
+
+    var wantsPlayoutInitialized: Bool = false
+    var wantsPlaying: Bool = false
+    var wantsRecordingInitialized: Bool = false
+    var wantsRecording: Bool = false
+
+    var inputSampleRate: Double = 48_000
+    var outputSampleRate: Double = 48_000
+    var inputIOBufferDuration: TimeInterval = 0.005
+    var outputIOBufferDuration: TimeInterval = 0.005
+    var inputChannels: Int = 1
+    var outputChannels: Int = 2
+    var inputLatency: TimeInterval = 0
+    var outputLatency: TimeInterval = 0
+
+    var activeInputDeviceID: AudioDeviceID = AudioDeviceID(kAudioObjectUnknown)
+    var activeOutputDeviceID: AudioDeviceID = AudioDeviceID(kAudioObjectUnknown)
+    var activeInputBufferFrames: UInt32 = 0
+    var activeOutputBufferFrames: UInt32 = 0
+}
+
+public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendable {
+    private let stateLock = Mutex(AudioDeviceState())
+    private let callbackContext: OpaquePointer?
+
+    private var inputUnit: AudioComponentInstance?
+    private var outputUnit: AudioComponentInstance?
+
+    private var inputBufferList: UnsafeMutablePointer<AudioBufferList>?
     private var inputBufferData: UnsafeMutableRawPointer?
     private var inputBufferCapacityFrames: UInt32 = 0
 
-    private var _isInitialized: Bool = false
-    private var _isPlayoutInitialized: Bool = false
-    private var _isRecordingInitialized: Bool = false
-    private var _isPlaying: Bool = false
-    private var _isRecording: Bool = false
-
-    private var inputSampleRate: Double = 48_000
-    private var outputSampleRate: Double = 48_000
-
-    private var inputIOBufferDurationValue: TimeInterval = 0.01
-    private var outputIOBufferDurationValue: TimeInterval = 0.01
-
-    private var inputChannels: Int = 1
-    private var outputChannels: Int = 1
-
-    private var inputLatencyValue: TimeInterval = 0
-    private var outputLatencyValue: TimeInterval = 0
-
-    init(inputDeviceUID: String?, outputDeviceUID: String?) {
-        self.inputDeviceUID = inputDeviceUID?.isEmpty == true ? nil : inputDeviceUID
-        self.outputDeviceUID = outputDeviceUID?.isEmpty == true ? nil : outputDeviceUID
+    public init(inputDeviceUID: String?, outputDeviceUID: String?) {
+        self.callbackContext = OverlookCreateAudioCallbackContext()
         super.init()
+        let normalizedInput = inputDeviceUID?.isEmpty == true ? nil : inputDeviceUID
+        let normalizedOutput = outputDeviceUID?.isEmpty == true ? nil : outputDeviceUID
+        stateLock.withLock { state in
+            state.inputDeviceUID = normalizedInput
+            state.outputDeviceUID = normalizedOutput
+        }
     }
 
-    var deviceInputSampleRate: Double { inputSampleRate }
-    var inputIOBufferDuration: TimeInterval { inputIOBufferDurationValue }
-    var inputNumberOfChannels: Int { inputChannels }
-    var inputLatency: TimeInterval { inputLatencyValue }
+    deinit {
+        if let unit = outputUnit {
+            _ = AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+            outputUnit = nil
+        }
+        if let unit = inputUnit {
+            _ = AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+            inputUnit = nil
+        }
+        if let ctx = callbackContext {
+            OverlookDestroyAudioCallbackContext(ctx)
+        }
+        inputBufferList?.deallocate()
+        inputBufferList = nil
+        inputBufferData?.deallocate()
+        inputBufferData = nil
+    }
 
-    var deviceOutputSampleRate: Double { outputSampleRate }
-    var outputIOBufferDuration: TimeInterval { outputIOBufferDurationValue }
-    var outputNumberOfChannels: Int { outputChannels }
-    var outputLatency: TimeInterval { outputLatencyValue }
+    // MARK: - Thread-safe Telemetry Accessors
 
-    var isInitialized: Bool { _isInitialized }
-    var isPlayoutInitialized: Bool { _isPlayoutInitialized }
-    var isPlaying: Bool { _isPlaying }
-    var isRecordingInitialized: Bool { _isRecordingInitialized }
-    var isRecording: Bool { _isRecording }
+    public var currentInputLatencySeconds: TimeInterval {
+        stateLock.withLock { $0.inputLatency }
+    }
 
-    func initialize(with delegate: RTCAudioDeviceDelegate) -> Bool {
-        self.delegate = delegate
-        inputSampleRate = delegate.preferredInputSampleRate
-        outputSampleRate = delegate.preferredOutputSampleRate
-        inputIOBufferDurationValue = delegate.preferredInputIOBufferDuration
-        outputIOBufferDurationValue = delegate.preferredOutputIOBufferDuration
-        _isInitialized = true
+    public var currentOutputLatencySeconds: TimeInterval {
+        stateLock.withLock { $0.outputLatency }
+    }
+
+    public var currentIOBufferDurationSeconds: TimeInterval {
+        stateLock.withLock { state in
+            if state.isPlayoutInitialized { return state.outputIOBufferDuration }
+            if state.isRecordingInitialized { return state.inputIOBufferDuration }
+            return min(state.inputIOBufferDuration, state.outputIOBufferDuration)
+        }
+    }
+
+    public var currentSampleRate: Double {
+        stateLock.withLock { state in
+            if state.isPlayoutInitialized { return state.outputSampleRate }
+            if state.isRecordingInitialized { return state.inputSampleRate }
+            return state.outputSampleRate
+        }
+    }
+
+    public var currentInputSampleRate: Double {
+        stateLock.withLock { $0.inputSampleRate }
+    }
+
+    public var currentOutputSampleRate: Double {
+        stateLock.withLock { $0.outputSampleRate }
+    }
+
+    public var currentInputIOBufferDurationSeconds: TimeInterval {
+        stateLock.withLock { $0.inputIOBufferDuration }
+    }
+
+    public var currentOutputIOBufferDurationSeconds: TimeInterval {
+        stateLock.withLock { $0.outputIOBufferDuration }
+    }
+
+    public var activeInputDeviceID: AudioDeviceID {
+        stateLock.withLock { $0.activeInputDeviceID }
+    }
+
+    public var activeOutputDeviceID: AudioDeviceID {
+        stateLock.withLock { $0.activeOutputDeviceID }
+    }
+
+    // MARK: - RTCAudioDevice Properties
+
+    public var deviceInputSampleRate: Double {
+        stateLock.withLock { $0.inputSampleRate }
+    }
+
+    public var inputIOBufferDuration: TimeInterval {
+        stateLock.withLock { $0.inputIOBufferDuration }
+    }
+
+    public var inputNumberOfChannels: Int {
+        stateLock.withLock { $0.inputChannels }
+    }
+
+    public var inputLatency: TimeInterval {
+        stateLock.withLock { $0.inputLatency }
+    }
+
+    public var deviceOutputSampleRate: Double {
+        stateLock.withLock { $0.outputSampleRate }
+    }
+
+    public var outputIOBufferDuration: TimeInterval {
+        stateLock.withLock { $0.outputIOBufferDuration }
+    }
+
+    public var outputNumberOfChannels: Int {
+        stateLock.withLock { $0.outputChannels }
+    }
+
+    public var outputLatency: TimeInterval {
+        stateLock.withLock { $0.outputLatency }
+    }
+
+    public var isInitialized: Bool {
+        stateLock.withLock { $0.isInitialized }
+    }
+
+    public var isPlayoutInitialized: Bool {
+        stateLock.withLock { $0.isPlayoutInitialized }
+    }
+
+    public var isPlaying: Bool {
+        stateLock.withLock { $0.isPlaying }
+    }
+
+    public var isRecordingInitialized: Bool {
+        stateLock.withLock { $0.isRecordingInitialized }
+    }
+
+    public var isRecording: Bool {
+        stateLock.withLock { $0.isRecording }
+    }
+
+    // MARK: - RTCAudioDevice Lifecycle
+
+    public func initialize(with delegate: RTCAudioDeviceDelegate) -> Bool {
+        let currentThread = pthread_self()
+        let preferredInRate = delegate.preferredInputSampleRate > 0 ? delegate.preferredInputSampleRate : 48_000
+        let preferredOutRate = delegate.preferredOutputSampleRate > 0 ? delegate.preferredOutputSampleRate : 48_000
+        let preferredInDur = delegate.preferredInputIOBufferDuration > 0 ? delegate.preferredInputIOBufferDuration : 0.005
+        let preferredOutDur = delegate.preferredOutputIOBufferDuration > 0 ? delegate.preferredOutputIOBufferDuration : 0.005
+
+        stateLock.withLock { state in
+            state.delegate = delegate
+            state.admThread = currentThread
+            state.inputSampleRate = preferredInRate
+            state.outputSampleRate = preferredOutRate
+            state.inputIOBufferDuration = preferredInDur
+            state.outputIOBufferDuration = preferredOutDur
+            state.isInitialized = true
+        }
+        CoreAudioDevices.clearSystemPowerSavingHint()
         return true
     }
 
-    func terminateDevice() -> Bool {
-        _ = stopPlayout()
-        _ = stopRecording()
-
-        if let unit = outputUnit {
-            AudioUnitUninitialize(unit)
-            AudioComponentInstanceDispose(unit)
+    public func terminateDevice() -> Bool {
+        performOnADMThreadSync {
+            self.terminateOnADMThread()
         }
-        outputUnit = nil
-        _isPlayoutInitialized = false
+        return true
+    }
 
-        if let unit = inputUnit {
-            AudioUnitUninitialize(unit)
-            AudioComponentInstanceDispose(unit)
+    public func initializePlayout() -> Bool {
+        performOnADMThreadSync {
+            self.initializePlayoutOnADMThread(notifyParametersChange: true)
         }
-        inputUnit = nil
-        _isRecordingInitialized = false
+    }
+
+    public func startPlayout() -> Bool {
+        performOnADMThreadSync {
+            self.startPlayoutOnADMThread()
+        }
+    }
+
+    public func stopPlayout() -> Bool {
+        performOnADMThreadSync {
+            self.stateLock.withLock { $0.wantsPlaying = false }
+            return self.stopPlayoutOnADMThread()
+        }
+    }
+
+    public func initializeRecording() -> Bool {
+        performOnADMThreadSync {
+            self.initializeRecordingOnADMThread(notifyParametersChange: true)
+        }
+    }
+
+    public func startRecording() -> Bool {
+        performOnADMThreadSync {
+            self.startRecordingOnADMThread()
+        }
+    }
+
+    public func stopRecording() -> Bool {
+        performOnADMThreadSync {
+            self.stateLock.withLock { $0.wantsRecording = false }
+            return self.stopRecordingOnADMThread()
+        }
+    }
+
+    // MARK: - In-Place Hot-Swap & Recovery
+
+    @discardableResult
+    public func reconfigureDevices(inputUID: String?, outputUID: String?) -> Bool {
+        let normalizedInput = inputUID?.isEmpty == true ? nil : inputUID
+        let normalizedOutput = outputUID?.isEmpty == true ? nil : outputUID
+
+        return performOnADMThreadSync {
+            self.stateLock.withLock { state in
+                state.inputDeviceUID = normalizedInput
+                state.outputDeviceUID = normalizedOutput
+            }
+            guard self.isInitialized else { return true }
+            return self.recreateUnitsInPlace(recreateOutput: true, recreateInput: true)
+        }
+    }
+
+    public func handleCoreAudioServiceRestarted() {
+        performOnADMThreadAsync {
+            guard self.isInitialized else { return }
+            CoreAudioDevices.clearSystemPowerSavingHint()
+            _ = self.recreateUnitsInPlace(recreateOutput: true, recreateInput: true)
+        }
+    }
+
+    public func handleDevicePropertyChanged(_ deviceID: AudioDeviceID) {
+        performOnADMThreadAsync {
+            guard self.isInitialized else { return }
+            let snapshot = self.stateLock.withLock { $0 }
+            let resolvedOut = self.resolveOutputDeviceID(uid: snapshot.outputDeviceUID)
+            let resolvedIn = self.resolveInputDeviceID(uid: snapshot.inputDeviceUID)
+
+            var needsOutput = false
+            if snapshot.wantsPlayoutInitialized || snapshot.wantsPlaying ||
+                snapshot.isPlayoutInitialized || snapshot.isPlaying {
+                if snapshot.activeOutputDeviceID != resolvedOut {
+                    needsOutput = true
+                } else if resolvedOut != AudioDeviceID(kAudioObjectUnknown),
+                          (deviceID == AudioDeviceID(kAudioObjectUnknown) || deviceID == snapshot.activeOutputDeviceID) {
+                    needsOutput = self.didDeviceParametersChange(
+                        deviceID: resolvedOut,
+                        scope: kAudioDevicePropertyScopeOutput,
+                        expectedSampleRate: snapshot.outputSampleRate,
+                        expectedChannels: snapshot.outputChannels,
+                        expectedBufferFrames: snapshot.activeOutputBufferFrames
+                    )
+                }
+            }
+
+            var needsInput = false
+            if snapshot.wantsRecordingInitialized || snapshot.wantsRecording ||
+                snapshot.isRecordingInitialized || snapshot.isRecording {
+                if snapshot.activeInputDeviceID != resolvedIn {
+                    needsInput = true
+                } else if resolvedIn != AudioDeviceID(kAudioObjectUnknown),
+                          (deviceID == AudioDeviceID(kAudioObjectUnknown) || deviceID == snapshot.activeInputDeviceID) {
+                    needsInput = self.didDeviceParametersChange(
+                        deviceID: resolvedIn,
+                        scope: kAudioDevicePropertyScopeInput,
+                        expectedSampleRate: snapshot.inputSampleRate,
+                        expectedChannels: snapshot.inputChannels,
+                        expectedBufferFrames: snapshot.activeInputBufferFrames
+                    )
+                }
+            }
+
+            guard needsOutput || needsInput else { return }
+            _ = self.recreateUnitsInPlace(recreateOutput: needsOutput, recreateInput: needsInput)
+        }
+    }
+
+    // MARK: - ADM Thread Serialization
+
+    private func performOnADMThreadSync<T: Sendable>(_ body: @escaping @Sendable () -> T) -> T {
+        let (delegate, isOnADM) = stateLock.withLock { state -> (RTCAudioDeviceDelegate?, Bool) in
+            let onADM = state.admThread.map { pthread_equal(pthread_self(), $0) != 0 } ?? false
+            return (state.delegate, onADM)
+        }
+
+        if let delegate, !isOnADM {
+            let box = SendableResultBox<T?>(nil)
+            delegate.dispatchSync {
+                box.value = body()
+            }
+            if let value = box.value {
+                return value
+            }
+        }
+        return body()
+    }
+
+    private func performOnADMThreadAsync(_ body: @escaping @Sendable () -> Void) {
+        let delegate = stateLock.withLock { $0.delegate }
+        if let delegate {
+            delegate.dispatchAsync {
+                body()
+            }
+        } else {
+            body()
+        }
+    }
+
+    // MARK: - ADM-Thread Implementations
+
+    private func terminateOnADMThread() {
+        _ = stopPlayoutOnADMThread()
+        _ = stopRecordingOnADMThread()
+
+        disposeOutputUnit()
+        disposeInputUnit()
+
+        if let ctx = callbackContext {
+            OverlookSetPlayoutCallbackBlock(ctx, nil)
+            OverlookSetRecordingCallbackState(ctx, nil, nil)
+            OverlookSetRecordingInputBuffer(ctx, nil, nil, 0, 0)
+        }
 
         inputBufferList?.deallocate()
         inputBufferList = nil
@@ -92,145 +385,457 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
         inputBufferData = nil
         inputBufferCapacityFrames = 0
 
-        delegate = nil
-        _isInitialized = false
-        return true
+        stateLock.withLock { state in
+            state.delegate = nil
+            state.admThread = nil
+            state.isInitialized = false
+            state.isPlayoutInitialized = false
+            state.isRecordingInitialized = false
+            state.isPlaying = false
+            state.isRecording = false
+            state.wantsPlayoutInitialized = false
+            state.wantsPlaying = false
+            state.wantsRecordingInitialized = false
+            state.wantsRecording = false
+            state.activeInputDeviceID = AudioDeviceID(kAudioObjectUnknown)
+            state.activeOutputDeviceID = AudioDeviceID(kAudioObjectUnknown)
+            state.activeInputBufferFrames = 0
+            state.activeOutputBufferFrames = 0
+        }
     }
 
-    func initializePlayout() -> Bool {
-        guard _isInitialized else { return false }
-        guard outputUnit == nil else {
-            _isPlayoutInitialized = true
+    private func initializePlayoutOnADMThread(notifyParametersChange: Bool) -> Bool {
+        let snapshot = stateLock.withLock { $0 }
+        guard snapshot.isInitialized else { return false }
+        if outputUnit != nil {
+            stateLock.withLock { $0.isPlayoutInitialized = true }
             return true
         }
 
-        guard let unit = createHALUnit(deviceID: resolveOutputDeviceID(), enableInput: false) else { return false }
-        outputUnit = unit
+        let deviceID = resolveOutputDeviceID(uid: snapshot.outputDeviceUID)
+        guard deviceID != AudioDeviceID(kAudioObjectUnknown),
+              let initialInfo = CoreAudioDevices.latencyInfo(for: deviceID, scope: kAudioDevicePropertyScopeOutput) else {
+            return false
+        }
 
-        let format = makeLinearPCMFormat(sampleRate: outputSampleRate, channels: outputChannels)
-        guard configureAudioUnit(
+        CoreAudioDevices.clearSystemPowerSavingHint()
+        let grantedFrames = requestLowLatencyBufferFrames(
+            deviceID: deviceID,
+            scope: kAudioDevicePropertyScopeOutput,
+            sampleRate: initialInfo.sampleRate
+        )
+        let info = CoreAudioDevices.latencyInfo(for: deviceID, scope: kAudioDevicePropertyScopeOutput) ?? initialInfo
+
+        let effectiveFrames = grantedFrames > 0 ? grantedFrames : info.bufferFrameSizeFrames
+        let sampleRate = info.sampleRate > 0 ? info.sampleRate : 48_000
+        let ioBufferDuration = effectiveFrames > 0 ? Double(effectiveFrames) / sampleRate : 0.005
+        let preferredChannels = min(max(1, info.channelCount), 2)
+
+        guard let ctx = callbackContext,
+              let unit = createHALUnit(deviceID: deviceID, enableInput: false) else {
+            return false
+        }
+
+        var chosenChannels = preferredChannels
+        var configured = configureAudioUnit(
             unit,
-            format: format,
+            format: makeLinearPCMFormat(sampleRate: sampleRate, channels: chosenChannels),
             formatScope: kAudioUnitScope_Input,
             formatBus: 0,
             callbackProperty: kAudioUnitProperty_SetRenderCallback,
             callbackScope: kAudioUnitScope_Input,
             callbackBus: 0,
-            callbackProc: playoutRenderCallback
-        ) else {
+            callbackProc: OverlookPlayoutRenderCallback,
+            context: ctx
+        )
+        if !configured && chosenChannels > 1 {
+            chosenChannels = 1
+            configured = configureAudioUnit(
+                unit,
+                format: makeLinearPCMFormat(sampleRate: sampleRate, channels: chosenChannels),
+                formatScope: kAudioUnitScope_Input,
+                formatBus: 0,
+                callbackProperty: kAudioUnitProperty_SetRenderCallback,
+                callbackScope: kAudioUnitScope_Input,
+                callbackBus: 0,
+                callbackProc: OverlookPlayoutRenderCallback,
+                context: ctx
+            )
+        }
+
+        guard configured else {
             AudioComponentInstanceDispose(unit)
-            outputUnit = nil
             return false
         }
 
-        _isPlayoutInitialized = true
+        let unitLatency = audioUnitLatencySeconds(unit)
+        let totalOutputLatency = info.totalHardwareLatencySeconds + unitLatency
+
+        outputUnit = unit
+        stateLock.withLock { state in
+            state.outputSampleRate = sampleRate
+            state.outputIOBufferDuration = ioBufferDuration
+            state.outputChannels = chosenChannels
+            state.outputLatency = totalOutputLatency
+            state.activeOutputDeviceID = deviceID
+            state.activeOutputBufferFrames = effectiveFrames
+            state.isPlayoutInitialized = true
+            state.wantsPlayoutInitialized = true
+        }
+
+        if notifyParametersChange, let delegate = snapshot.delegate {
+            let isOnADM = self.stateLock.withLock { state -> Bool in
+                state.admThread.map { pthread_equal(pthread_self(), $0) != 0 } ?? false
+            }
+            if isOnADM {
+                delegate.notifyAudioOutputParametersChange()
+            } else {
+                delegate.dispatchSync {
+                    delegate.notifyAudioOutputParametersChange()
+                }
+            }
+        }
         return true
     }
 
-    func startPlayout() -> Bool {
-        guard _isPlayoutInitialized, let unit = outputUnit else { return false }
-        if _isPlaying { return true }
+    private func startPlayoutOnADMThread() -> Bool {
+        let snapshot = stateLock.withLock { $0 }
+        guard snapshot.isPlayoutInitialized, let unit = outputUnit, let ctx = callbackContext else {
+            return false
+        }
+        if snapshot.isPlaying {
+            stateLock.withLock { $0.wantsPlaying = true }
+            return true
+        }
+        if let delegate = snapshot.delegate {
+            OverlookSetPlayoutCallbackBlock(ctx, delegate.getPlayoutData)
+        }
         let status = AudioOutputUnitStart(unit)
-        guard status == noErr else { return false }
-        _isPlaying = true
+        guard status == noErr else {
+            OverlookSetPlayoutCallbackBlock(ctx, nil)
+            return false
+        }
+        stateLock.withLock {
+            $0.isPlaying = true
+            $0.wantsPlaying = true
+        }
         return true
     }
 
-    func stopPlayout() -> Bool {
+    private func stopPlayoutOnADMThread() -> Bool {
         guard let unit = outputUnit else {
-            _isPlaying = false
+            if let ctx = callbackContext {
+                OverlookSetPlayoutCallbackBlock(ctx, nil)
+            }
+            stateLock.withLock { $0.isPlaying = false }
             return true
         }
-        if !_isPlaying { return true }
+        let wasPlaying = stateLock.withLock { $0.isPlaying }
+        if !wasPlaying {
+            if let ctx = callbackContext {
+                OverlookSetPlayoutCallbackBlock(ctx, nil)
+            }
+            return true
+        }
         let status = AudioOutputUnitStop(unit)
+        if let ctx = callbackContext {
+            OverlookSetPlayoutCallbackBlock(ctx, nil)
+        }
         guard status == noErr else { return false }
-        _isPlaying = false
+        stateLock.withLock { $0.isPlaying = false }
         return true
     }
 
-    func initializeRecording() -> Bool {
-        guard _isInitialized else { return false }
-        guard inputUnit == nil else {
-            _isRecordingInitialized = true
+    private func initializeRecordingOnADMThread(notifyParametersChange: Bool) -> Bool {
+        let snapshot = stateLock.withLock { $0 }
+        guard snapshot.isInitialized else { return false }
+        if inputUnit != nil {
+            stateLock.withLock { $0.isRecordingInitialized = true }
             return true
         }
 
-        guard let unit = createHALUnit(deviceID: resolveInputDeviceID(), enableInput: true) else { return false }
-        inputUnit = unit
-
-        let format = makeLinearPCMFormat(sampleRate: inputSampleRate, channels: inputChannels)
-        if inputBufferList == nil {
-            allocateInputBufferIfNeeded(sampleRate: inputSampleRate)
+        let deviceID = resolveInputDeviceID(uid: snapshot.inputDeviceUID)
+        guard deviceID != AudioDeviceID(kAudioObjectUnknown),
+              let initialInfo = CoreAudioDevices.latencyInfo(for: deviceID, scope: kAudioDevicePropertyScopeInput),
+              initialInfo.channelCount > 0 else {
+            return false
         }
-        guard configureAudioUnit(
+
+        CoreAudioDevices.clearSystemPowerSavingHint()
+        let grantedFrames = requestLowLatencyBufferFrames(
+            deviceID: deviceID,
+            scope: kAudioDevicePropertyScopeInput,
+            sampleRate: initialInfo.sampleRate
+        )
+        let info = CoreAudioDevices.latencyInfo(for: deviceID, scope: kAudioDevicePropertyScopeInput) ?? initialInfo
+
+        let effectiveFrames = grantedFrames > 0 ? grantedFrames : info.bufferFrameSizeFrames
+        let sampleRate = info.sampleRate > 0 ? info.sampleRate : 48_000
+        let ioBufferDuration = effectiveFrames > 0 ? Double(effectiveFrames) / sampleRate : 0.005
+        // WebRTC's ObjCAudioDeviceModule initializes AudioDeviceBuffer for mono capture unless stereo recording is negotiated.
+        let chosenChannels = 1
+
+        guard let ctx = callbackContext,
+              let unit = createHALUnit(deviceID: deviceID, enableInput: true) else {
+            return false
+        }
+
+        allocateInputBuffer(
+            sampleRate: sampleRate,
+            grantedBufferFrames: effectiveFrames,
+            channels: chosenChannels,
+            context: ctx
+        )
+
+        let configured = configureAudioUnit(
             unit,
-            format: format,
+            format: makeLinearPCMFormat(sampleRate: sampleRate, channels: chosenChannels),
             formatScope: kAudioUnitScope_Output,
             formatBus: 1,
             callbackProperty: kAudioOutputUnitProperty_SetInputCallback,
             callbackScope: kAudioUnitScope_Global,
             callbackBus: 0,
-            callbackProc: recordingInputCallback
-        ) else {
+            callbackProc: OverlookRecordingInputCallback,
+            context: ctx
+        )
+
+        guard configured else {
+            OverlookSetRecordingInputBuffer(ctx, nil, nil, 0, 0)
             AudioComponentInstanceDispose(unit)
-            inputUnit = nil
             return false
         }
 
-        _isRecordingInitialized = true
+        let unitLatency = audioUnitLatencySeconds(unit)
+        let totalInputLatency = info.totalHardwareLatencySeconds + unitLatency
+
+        inputUnit = unit
+        OverlookSetRecordingCallbackState(ctx, unit, nil)
+
+        stateLock.withLock { state in
+            state.inputSampleRate = sampleRate
+            state.inputIOBufferDuration = ioBufferDuration
+            state.inputChannels = chosenChannels
+            state.inputLatency = totalInputLatency
+            state.activeInputDeviceID = deviceID
+            state.activeInputBufferFrames = effectiveFrames
+            state.isRecordingInitialized = true
+            state.wantsRecordingInitialized = true
+        }
+
+        if notifyParametersChange, let delegate = snapshot.delegate {
+            let isOnADM = self.stateLock.withLock { state -> Bool in
+                state.admThread.map { pthread_equal(pthread_self(), $0) != 0 } ?? false
+            }
+            if isOnADM {
+                delegate.notifyAudioInputParametersChange()
+            } else {
+                delegate.dispatchSync {
+                    delegate.notifyAudioInputParametersChange()
+                }
+            }
+        }
         return true
     }
 
-    func startRecording() -> Bool {
-        guard _isRecordingInitialized, let unit = inputUnit else { return false }
-        if _isRecording { return true }
-        let status = AudioOutputUnitStart(unit)
-        guard status == noErr else { return false }
-        _isRecording = true
-        return true
-    }
-
-    func stopRecording() -> Bool {
-        guard let unit = inputUnit else {
-            _isRecording = false
+    private func startRecordingOnADMThread() -> Bool {
+        let snapshot = stateLock.withLock { $0 }
+        guard snapshot.isRecordingInitialized, let unit = inputUnit, let ctx = callbackContext else {
+            return false
+        }
+        if snapshot.isRecording {
+            stateLock.withLock { $0.wantsRecording = true }
             return true
         }
-        if !_isRecording { return true }
-        let status = AudioOutputUnitStop(unit)
-        guard status == noErr else { return false }
-        _isRecording = false
+        if let delegate = snapshot.delegate {
+            OverlookSetRecordingCallbackState(ctx, unit, delegate.deliverRecordedData)
+        }
+        let status = AudioOutputUnitStart(unit)
+        guard status == noErr else {
+            OverlookSetRecordingCallbackState(ctx, unit, nil)
+            return false
+        }
+        stateLock.withLock {
+            $0.isRecording = true
+            $0.wantsRecording = true
+        }
         return true
     }
 
-    private func resolveInputDeviceID() -> AudioDeviceID {
-        if let uid = inputDeviceUID, let id = CoreAudioDevices.deviceID(forUID: uid) {
-            return id
+    private func stopRecordingOnADMThread() -> Bool {
+        guard let unit = inputUnit else {
+            if let ctx = callbackContext {
+                OverlookSetRecordingCallbackState(ctx, nil, nil)
+            }
+            stateLock.withLock { $0.isRecording = false }
+            return true
         }
-        return defaultDeviceID(selector: kAudioHardwarePropertyDefaultInputDevice)
+        let wasRecording = stateLock.withLock { $0.isRecording }
+        if !wasRecording {
+            if let ctx = callbackContext {
+                OverlookSetRecordingCallbackState(ctx, unit, nil)
+            }
+            return true
+        }
+        let status = AudioOutputUnitStop(unit)
+        if let ctx = callbackContext {
+            OverlookSetRecordingCallbackState(ctx, unit, nil)
+        }
+        guard status == noErr else { return false }
+        stateLock.withLock { $0.isRecording = false }
+        return true
     }
 
-    private func resolveOutputDeviceID() -> AudioDeviceID {
-        if let uid = outputDeviceUID, let id = CoreAudioDevices.deviceID(forUID: uid) {
-            return id
+    private func recreateUnitsInPlace(recreateOutput: Bool, recreateInput: Bool) -> Bool {
+        let snapshot = stateLock.withLock { $0 }
+        var allSucceeded = true
+
+        let shouldRecreateOutput = snapshot.wantsPlayoutInitialized || snapshot.wantsPlaying ||
+            snapshot.isPlayoutInitialized || snapshot.isPlaying
+        if recreateOutput && shouldRecreateOutput {
+            let wasPlaying = snapshot.wantsPlaying || snapshot.isPlaying
+            _ = stopPlayoutOnADMThread()
+            disposeOutputUnit()
+
+            snapshot.delegate?.notifyAudioOutputInterrupted()
+
+            let initOK = initializePlayoutOnADMThread(notifyParametersChange: false)
+            if initOK {
+                snapshot.delegate?.notifyAudioOutputParametersChange()
+                if wasPlaying && !startPlayoutOnADMThread() {
+                    allSucceeded = false
+                }
+            } else {
+                allSucceeded = false
+            }
         }
-        return defaultDeviceID(selector: kAudioHardwarePropertyDefaultOutputDevice)
+
+        let shouldRecreateInput = snapshot.wantsRecordingInitialized || snapshot.wantsRecording ||
+            snapshot.isRecordingInitialized || snapshot.isRecording
+        if recreateInput && shouldRecreateInput {
+            let wasRecording = snapshot.wantsRecording || snapshot.isRecording
+            _ = stopRecordingOnADMThread()
+            disposeInputUnit()
+
+            snapshot.delegate?.notifyAudioInputInterrupted()
+
+            let initOK = initializeRecordingOnADMThread(notifyParametersChange: false)
+            if initOK {
+                snapshot.delegate?.notifyAudioInputParametersChange()
+                if wasRecording && !startRecordingOnADMThread() {
+                    allSucceeded = false
+                }
+            } else {
+                allSucceeded = false
+            }
+        }
+
+        return allSucceeded
     }
 
-    private func defaultDeviceID(selector: AudioObjectPropertySelector) -> AudioDeviceID {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
+    // MARK: - Core Audio Helpers
+
+    private func disposeOutputUnit() {
+        if let unit = outputUnit {
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+            outputUnit = nil
+        }
+        if let ctx = callbackContext {
+            OverlookSetPlayoutCallbackBlock(ctx, nil)
+        }
+        stateLock.withLock { state in
+            state.isPlaying = false
+            state.isPlayoutInitialized = false
+            state.activeOutputDeviceID = AudioDeviceID(kAudioObjectUnknown)
+            state.activeOutputBufferFrames = 0
+        }
+    }
+
+    private func disposeInputUnit() {
+        if let unit = inputUnit {
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+            inputUnit = nil
+        }
+        if let ctx = callbackContext {
+            OverlookSetRecordingCallbackState(ctx, nil, nil)
+        }
+        stateLock.withLock { state in
+            state.isRecording = false
+            state.isRecordingInitialized = false
+            state.activeInputDeviceID = AudioDeviceID(kAudioObjectUnknown)
+            state.activeInputBufferFrames = 0
+        }
+    }
+
+    private func resolveInputDeviceID(uid: String?) -> AudioDeviceID {
+        if let uid, let id = CoreAudioDevices.deviceID(forUID: uid) {
+            return id
+        }
+        return CoreAudioDevices.defaultInputDeviceID() ?? AudioDeviceID(kAudioObjectUnknown)
+    }
+
+    private func resolveOutputDeviceID(uid: String?) -> AudioDeviceID {
+        if let uid, let id = CoreAudioDevices.deviceID(forUID: uid) {
+            return id
+        }
+        return CoreAudioDevices.defaultOutputDeviceID() ?? AudioDeviceID(kAudioObjectUnknown)
+    }
+
+    private func didDeviceParametersChange(
+        deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope,
+        expectedSampleRate: Double,
+        expectedChannels: Int,
+        expectedBufferFrames: UInt32
+    ) -> Bool {
+        guard let info = CoreAudioDevices.latencyInfo(for: deviceID, scope: scope) else {
+            return true
+        }
+        let clampedChannels = scope == kAudioDevicePropertyScopeInput
+            ? 1
+            : min(max(1, info.channelCount), 2)
+        if abs(info.sampleRate - expectedSampleRate) > 1.0 { return true }
+        if clampedChannels != expectedChannels { return true }
+        if expectedBufferFrames > 0 && info.bufferFrameSizeFrames != expectedBufferFrames { return true }
+        return false
+    }
+
+    private func requestLowLatencyBufferFrames(
+        deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope,
+        sampleRate: Double
+    ) -> UInt32 {
+        let desired = UInt32((sampleRate * 0.005).rounded())
+        let target = min(max(desired, 128), 240)
+        let granted = CoreAudioDevices.setBufferFrameSize(target, on: deviceID, scope: scope)
+        if granted > 0 && granted <= target {
+            return granted
+        }
+        let fallback = CoreAudioDevices.setBufferFrameSize(256, on: deviceID, scope: scope)
+        if fallback > 0 && (granted == 0 || fallback < granted) {
+            return fallback
+        }
+        return granted > 0 ? granted : fallback
+    }
+
+    private func audioUnitLatencySeconds(_ unit: AudioComponentInstance) -> TimeInterval {
+        var latency: Float64 = 0
+        var size = UInt32(MemoryLayout<Float64>.size)
+        let status = AudioUnitGetProperty(
+            unit,
+            kAudioUnitProperty_Latency,
+            kAudioUnitScope_Global,
+            0,
+            &latency,
+            &size
         )
-        var deviceID = AudioDeviceID(0)
-        var dataSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &dataSize, &deviceID)
-        if status != noErr { return AudioDeviceID(0) }
-        return deviceID
+        guard status == noErr, latency.isFinite, latency >= 0 else { return 0 }
+        return latency
     }
 
     private func makeLinearPCMFormat(sampleRate: Double, channels: Int) -> AudioStreamBasicDescription {
-        let bytesPerFrame = UInt32(channels * 2)
+        let bytesPerFrame = UInt32(channels * MemoryLayout<Int16>.size)
         return AudioStreamBasicDescription(
             mSampleRate: sampleRate,
             mFormatID: kAudioFormatLinearPCM,
@@ -252,8 +857,20 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
         callbackProperty: AudioUnitPropertyID,
         callbackScope: AudioUnitScope,
         callbackBus: AudioUnitElement,
-        callbackProc: @escaping AURenderCallback
+        callbackProc: @escaping AURenderCallback,
+        context: OpaquePointer
     ) -> Bool {
+        var maxFrames: UInt32 = 4096
+        let maxFramesStatus = AudioUnitSetProperty(
+            unit,
+            kAudioUnitProperty_MaximumFramesPerSlice,
+            kAudioUnitScope_Global,
+            0,
+            &maxFrames,
+            UInt32(MemoryLayout<UInt32>.size)
+        )
+        guard maxFramesStatus == noErr else { return false }
+
         var mutableFormat = format
         var status = AudioUnitSetProperty(
             unit,
@@ -267,7 +884,7 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
 
         var callback = AURenderCallbackStruct(
             inputProc: callbackProc,
-            inputProcRefCon: Unmanaged.passUnretained(self).toOpaque()
+            inputProcRefCon: UnsafeMutableRawPointer(context)
         )
         status = AudioUnitSetProperty(
             unit,
@@ -309,46 +926,31 @@ final class WebRTCAudioDevice: NSObject, RTCAudioDevice {
         return unit
     }
 
-    fileprivate func deliverRecordingData(
-        flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
-        timeStamp: UnsafePointer<AudioTimeStamp>,
-        bus: Int,
-        frames: UInt32
-    ) -> OSStatus {
-        guard let unit = inputUnit, let delegate, let bufferList = inputBufferList else { return noErr }
-        guard frames <= inputBufferCapacityFrames else { return kAudioUnitErr_TooManyFramesToProcess }
-        bufferList.pointee.mBuffers.mDataByteSize = frames * UInt32(inputChannels * MemoryLayout<Int16>.size)
-        var renderFlags = AudioUnitRenderActionFlags(rawValue: 0)
-        let status = AudioUnitRender(unit, &renderFlags, timeStamp, 1, frames, bufferList)
-        guard status == noErr else { return status }
-        return delegate.deliverRecordedData(flags, timeStamp, bus, frames, UnsafePointer(bufferList), nil, nil)
+    private func allocateInputBuffer(
+        sampleRate: Double,
+        grantedBufferFrames: UInt32,
+        channels: Int,
+        context: OpaquePointer
+    ) {
+        let capacityFrames = max(4096, max(grantedBufferFrames * 4, UInt32(sampleRate * 0.1)))
+        let bytes = Int(capacityFrames) * channels * MemoryLayout<Int16>.size
+
+        if inputBufferList == nil {
+            inputBufferList = UnsafeMutablePointer<AudioBufferList>.allocate(capacity: 1)
+        }
+        if inputBufferCapacityFrames < capacityFrames || inputBufferData == nil {
+            inputBufferData?.deallocate()
+            inputBufferData = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: MemoryLayout<Int16>.alignment)
+            inputBufferCapacityFrames = capacityFrames
+        }
+
+        if let abl = inputBufferList, let data = inputBufferData {
+            abl.pointee.mNumberBuffers = 1
+            abl.pointee.mBuffers.mNumberChannels = UInt32(channels)
+            abl.pointee.mBuffers.mDataByteSize = UInt32(bytes)
+            abl.pointee.mBuffers.mData = data
+            OverlookSetRecordingInputBuffer(context, abl, data, inputBufferCapacityFrames, UInt32(channels))
+        }
     }
-
-    private func allocateInputBufferIfNeeded(sampleRate: Double) {
-        let framesPerBuffer = max(UInt32(sampleRate * inputIOBufferDurationValue), 256)
-        inputBufferCapacityFrames = max(framesPerBuffer, 4096)
-        let bytes = Int(inputBufferCapacityFrames) * inputChannels * MemoryLayout<Int16>.size
-
-        inputBufferData?.deallocate()
-        inputBufferData = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: MemoryLayout<Int16>.alignment)
-
-        inputBufferList?.deallocate()
-        inputBufferList = UnsafeMutablePointer<AudioBufferList>.allocate(capacity: 1)
-        inputBufferList?.pointee.mNumberBuffers = 1
-        inputBufferList?.pointee.mBuffers.mNumberChannels = UInt32(inputChannels)
-        inputBufferList?.pointee.mBuffers.mDataByteSize = UInt32(bytes)
-        inputBufferList?.pointee.mBuffers.mData = inputBufferData
-    }
-}
-
-private let playoutRenderCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, data in
-    let device = Unmanaged<WebRTCAudioDevice>.fromOpaque(refCon).takeUnretainedValue()
-    guard let delegate = device.delegate, let data else { return noErr }
-    return delegate.getPlayoutData(flags, timeStamp, Int(bus), frames, data)
-}
-
-private let recordingInputCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, _ in
-    let device = Unmanaged<WebRTCAudioDevice>.fromOpaque(refCon).takeUnretainedValue()
-    return device.deliverRecordingData(flags: flags, timeStamp: timeStamp, bus: Int(bus), frames: frames)
 }
 #endif

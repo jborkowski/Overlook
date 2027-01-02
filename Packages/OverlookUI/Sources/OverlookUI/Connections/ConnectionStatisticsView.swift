@@ -35,15 +35,35 @@ struct ConnectionStatisticsView: View {
                     metric("Decode time", webRTCManager.inboundVideoDecodeMs)
                     metric("Packets lost", webRTCManager.inboundVideoPacketsLost, "")
                     metric("Round trip (ICE)", webRTCManager.iceCurrentRoundTripTimeMs)
-                    if [webRTCManager.inboundAudioKbps, webRTCManager.inboundAudioPlayoutDelayMs,
-                        webRTCManager.inboundAudioJitterMs, webRTCManager.inboundAudioPacketsLost,
-                        webRTCManager.audioIceCurrentRoundTripTimeMs].contains(where: { $0 != nil }) {
+                    let telemetry = webRTCManager.audioTelemetry
+                    let hasAudioStats = [
+                        webRTCManager.inboundAudioKbps,
+                        webRTCManager.inboundAudioPlayoutDelayMs,
+                        webRTCManager.inboundAudioJitterMs,
+                        webRTCManager.inboundAudioPacketsLost,
+                        webRTCManager.audioIceCurrentRoundTripTimeMs,
+                        telemetry.outboundKbps,
+                        telemetry.remoteInboundRoundTripTimeMs
+                    ].contains(where: { $0 != nil })
+                    || telemetry.hardwareInputLatencyMs != nil
+                    || telemetry.hardwareOutputLatencyMs != nil
+                    || webRTCManager.audioEnabled
+                    || webRTCManager.micEnabled
+                    || telemetry.audioIceState != "new"
+
+                    if hasAudioStats {
                         Divider()
                         metric("Audio bitrate", webRTCManager.inboundAudioKbps, "kbps")
                         metric("Audio playout delay", webRTCManager.inboundAudioPlayoutDelayMs)
                         metric("Audio jitter", webRTCManager.inboundAudioJitterMs)
                         metric("Audio packets lost", webRTCManager.inboundAudioPacketsLost, "")
                         metric("Audio round trip", webRTCManager.audioIceCurrentRoundTripTimeMs)
+                        metric("Mic bitrate", telemetry.outboundKbps, "kbps")
+                        metric("Mic round trip", telemetry.remoteInboundRoundTripTimeMs)
+                        if let hwLatency = audioHardwareLatencyText(telemetry) {
+                            statistic("Audio HW latency", hwLatency)
+                        }
+                        statistic("Audio ICE state", telemetry.audioIceState)
                     }
                 }
                 .padding(.top, 8).font(.callout)
@@ -67,6 +87,19 @@ struct ConnectionStatisticsView: View {
 
     @ViewBuilder private func metric(_ title: String, _ value: Int?, _ unit: String = "ms") -> some View {
         if let value { statistic(title, unit.isEmpty ? String(value) : "\(value) \(unit)") }
+    }
+
+    private func audioHardwareLatencyText(_ telemetry: AudioPipelineTelemetry) -> String? {
+        switch (telemetry.hardwareInputLatencyMs, telemetry.hardwareOutputLatencyMs) {
+        case let (inMs?, outMs?):
+            return String(format: "%.1f / %.1f ms", inMs, outMs)
+        case let (inMs?, nil):
+            return String(format: "In %.1f ms", inMs)
+        case let (nil, outMs?):
+            return String(format: "Out %.1f ms", outMs)
+        case (nil, nil):
+            return nil
+        }
     }
 
     private func statistic(_ label: String, _ reading: String) -> some View {

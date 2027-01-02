@@ -72,9 +72,9 @@ On Mac, **Settings → Mouse → Natural scrolling** controls both scroll axes i
 
 ## Audio
 
-Open **Audio** in the toolbar to turn remote playback on or off, change volume, or share the Mac microphone. macOS asks for microphone access the first time you enable sharing. Each KVM remembers playback, volume and microphone sharing. A new KVM starts with playback and microphone sharing off. If no KVM is selected, only the controls you change apply to the next KVM you select or connect to. You can change them again before connecting. Disconnecting ends the audio session.
+Open **Audio** in the toolbar to turn remote playback on or off, change volume, or share your microphone. macOS, iOS, and visionOS ask for microphone access the first time you enable sharing. Each KVM remembers playback, volume, microphone sharing, and (on iPad and Apple Vision Pro) your chosen microphone input once an audio input session is active. A new KVM starts with playback and microphone sharing off. If no KVM is selected, only the controls you change apply to the next KVM you select or connect to. You can change them again before connecting. Disconnecting ends the audio session.
 
-The input and output device selections apply across this Mac. After plugging in a headset, open **Settings → Audio → Refresh Devices**. Choose **Reconnect Stream** to apply a different input or output device to the current session.
+On Mac, input and output device selections apply across this Mac and take effect immediately on an active session without interrupting video. After plugging in a headset, open **Settings → Audio → Refresh Devices** if needed; **Reconnect Stream** remains available if a device change requires full renegotiation. When Bluetooth audio output is active, Overlook prefers a non-Bluetooth microphone by default when available to avoid Bluetooth HFP (`8/16 kHz` mono) quality drops, and shows a notice in **Settings → Audio** whenever HFP is active.
 
 ## Virtual Media
 

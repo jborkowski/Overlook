@@ -460,8 +460,8 @@ public struct ContentView: View {
         .onChange(of: kvmDeviceManager.connectedDevice?.pasteKeymap, initial: true) { _, _ in
             inputManager.setKeyboardDevice(kvmDeviceManager.connectedDevice)
         }
-        .onChange(of: kvmDeviceManager.connectedDevice ?? selectedDevice) { _, target in
-            webRTCManager.selectAudioDevice(target)
+        .onChange(of: kvmDeviceManager.connectedDevice ?? selectedDevice, initial: true) { _, target in
+            session.syncAudioDevicePreferences(for: target, in: sessionContext)
         }
         .onChange(of: mediaLibrary?.active) { _, active in
             if active == false {

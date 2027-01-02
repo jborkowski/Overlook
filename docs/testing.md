@@ -36,10 +36,10 @@ swift test --package-path Packages/OverlookUI
 | Package | Suites | Coverage |
 | --- | --- | --- |
 | `OverlookFoundation` | 5 | App appearance mapping, capture frame color and opacity, display profiles, power profiles, session recovery decisions |
-| `OverlookDevice` | 10 | App Intents / `overlook://` URL routing, ATX state and requests, device selection, hardware and system config saves, 2FA sign-in, TLS pinning, virtual-drive transfers, `WebSocketHIDTransportTests` |
+| `OverlookDevice` | 11 | App Intents / `overlook://` URL routing, ATX state and requests, audio preference persistence, device selection, hardware and system config saves, 2FA sign-in, TLS pinning, virtual-drive transfers, `WebSocketHIDTransportTests` |
 | `OverlookInput` | 8 | 7 on macOS (exclusive keyboard capture and clipboard routing, `InputDeduplicationAndLatencyTests`, keyboard/paste mapping, `MouseMoveRateTests`, natural scrolling overrides, `PadTouchPointerModelTests`, remote login password typing) + `SoftwareKeyboardInputTests` on iOS/visionOS |
-| `OverlookStreaming` | 2 | WebRTC-linked session safety (including pause, resume, OCR capture and disconnect) and GPU `MetalVideoView` shader compilation, color conversion, crop, rotation, frame reuse and in-flight texture lifetimes |
-| `OverlookUI` | 4 | Vision Pro window fitting, pinch targeting, wheel accumulation, momentum and zoomed input alignment + `PadInputViewGestureTests` on iOS/visionOS |
+| `OverlookStreaming` | 8 | WebRTC-linked session safety (including pause, resume, OCR capture and disconnect), audio HAL latency math, lock-free `WebRTCAudioDevice`, Opus SDP tuning, audio signaling/ICE recovery, `AudioPipelineTelemetry` parsing, and GPU `MetalVideoView` shader compilation, color conversion, crop, rotation, frame reuse and in-flight texture lifetimes |
+| `OverlookUI` | 5 | 4 on macOS (Vision Pro window fitting, pinch targeting, wheel accumulation, momentum and zoomed input alignment, audio coordinator/settings lifecycle) + `PadInputViewGestureTests` on iOS/visionOS |
 
 Device tests use isolated preferences and a fake credential store. The session suite exercises the real settings getter and connection path with an invalid signaling URL so no socket opens and no microphone or KVM is needed. The sign-in suite answers device requests in memory and opens a local port for the reachability check. The power and media tests use simulated devices and temporary files. All suites run with your KVM disconnected.
 
@@ -72,6 +72,20 @@ swift run --package-path Packages/OverlookStreaming -c release MetalVideoBenchma
 
 This reports median process CPU microseconds per frame over five 120-frame batches after warm-up, rendering 1920 × 1080 frames offscreen. NV12 redraw reuses the same decoded frame. The fallback cases use buffers without IOSurfaces; both should report zero I420 uploads. The benchmark waits for each command buffer and excludes WebRTC decode, network traffic and window presentation. Use it to compare renderer paths, not to predict Activity Monitor percentages.
 
+### Benchmark audio & microphone latency
+
+Run the Release audio/microphone benchmark offline or against a live KVM (`Video → Transfer = WebRTC`):
+
+```bash
+just audio-benchmark --offline
+just audio-benchmark --host <host> --trials 5 --duration 10
+just audio-benchmark --ab --host <host> --trials 5 --duration 10
+```
+
+- `--offline` enumerates Core Audio HAL latency components (`Device + Stream + SafetyOffset + BufferFrameSize + AU`), measures default (`512` fr) vs low-latency (`256` fr) AUHAL start/stop and callback jitter, and runs a local WebRTC Opus loopback.
+- `--host <host>` authenticates into an ephemeral `UserDefaults` suite (reading `--token` / `--password`, `OVERLOOK_BENCH_*`, `~/.config/overlook-bench.env` / `.env`, or macOS Keychain) and runs the 5-step live KVM trial protocol (Cold Connect, Playback Steady-State, Mic Enable Transition, Duplex Steady-State, Rapid Toggle & Reconnect) with local playout muted.
+- `--ab` runs Arm A (`useCustomAudioDeviceForSystemDefault = false`, stock `AudioDeviceMac`) and Arm B (`useCustomAudioDeviceForSystemDefault = true`, lock-free `WebRTCAudioDevice`) sequentially and prints a side-by-side comparison. See [audio-mic-pipeline-audit.md](audio-mic-pipeline-audit.md) for methodology and recorded results.
+
 ## Check viewer gestures
 
 1. With a touch screen and a paired trackpad, scroll a remote document horizontally and vertically. Compare a slow slide with a flick. Check **Settings → Mouse → Momentum scrolling** on and off, interrupt a flick with a tap, and switch between two KVMs to verify the preference follows the connection. A physical mouse wheel should stop immediately.
@@ -85,7 +99,7 @@ Use a signed build on a physical iPad and a test KVM. Use disposable text for pa
 1. Connect locally and over a VPN. Launch another saved KVM through a Shortcut during automatic sign-in. Verify the explicit target wins. Cancel a 2FA prompt and reopen it; the code must be empty.
 2. Rotate and resize the viewer. Check pointer alignment at all four video corners, drag, right-click, and scroll over a different pane. Verify View Only blocks keyboard, pointer and touch input.
 3. Type quickly with a device keymap, including Return and Backspace. Test hardware and onscreen modifiers, Escape during paste, and switching apps during saved-password entry. Check for dropped, reordered or stuck keys.
-4. Test OCR selection, audio routing, microphone permission and Reconnect Stream. Import and export a file through Files, compare its contents, then cancel an import from a cloud provider.
+4. Test OCR selection, audio routing (including `Stream details` outbound mic bitrate/RTT and `preferredInput` persistence across reconnects), microphone permission and Reconnect Stream. Import and export a file through Files, compare its contents, then cancel an import from a cloud provider.
 5. Background the app during sign-in, during streaming and during OCR. Return with Wi-Fi temporarily unavailable. Restore the network and verify video, input and OCR recover without changing machines.
 6. Profile a Release build in Instruments with fixed brightness, network and remote content. Compare idle, streaming, statistics open, OCR active and background intervals of equal length. Record CPU, wakeups, network traffic and energy impact. Repeat in Low Power Mode. Verify that closing statistics and OCR stops their polling and that backgrounding stops video, microphone and stream traffic.
 
@@ -113,7 +127,7 @@ Use a signed build (`just vision`) on Apple Vision Pro (visionOS 26+) or run in 
 - In **Settings → Mouse**, try **Natural scrolling** on and off with a wheel and trackpad. Check both axes with macOS set to the opposite direction. Relaunch to check persistence, then choose **Use System Setting**. Verify that View Only and OCR selection still block remote scrolling.
 - Click the video, try ⌘Space in the remote desktop, and press the release shortcut shown in the viewer. Then check that ⌘Space opens the Mac launcher again. Repeat using the built-in keyboard and an external keyboard if available.
 - Copy and paste inside a scratch document on the remote. Use **Clipboard → Type Mac Clipboard on Remote** for Mac text, then **Copy Screen Text to Mac…** to select visible text in the opposite direction. Try the second action in **View Only** as well.
-- Change a connection’s clipboard shortcut or audio choice, quit and reopen Overlook, and check that connection again. To test reconnect, interrupt a disposable session and restore its network. A manual **Disconnect** should stop retries.
+- Change a connection’s clipboard shortcut or audio choice, switch input/output devices mid-stream under **Settings → Audio** (verifying immediate hot-swap without dropping video), quit and reopen Overlook, and check that connection again. To test reconnect, interrupt a disposable session and restore its network. A manual **Disconnect** should stop retries.
 
 ## Check a personal installer
 

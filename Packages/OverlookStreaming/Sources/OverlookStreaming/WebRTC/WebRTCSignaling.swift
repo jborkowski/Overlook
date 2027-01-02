@@ -7,6 +7,10 @@ import Foundation
 #endif
 import OverlookDevice
 
+private final class SendTaskBox: @unchecked Sendable {
+    var task: Task<Void, Never>?
+}
+
 extension WebRTCManager {
     func connectToSignalingServer(device: KVMDevice) async throws {
         guard let rawURL = URL(string: device.webRTCURL) else {
@@ -196,36 +200,75 @@ extension WebRTCManager {
     }
 
     // Register the reply before sending. A fast local KVM can answer during the send.
-    func requestJanus(_ message: [String: Any]) async throws -> [String: Any] {
+    func requestJanus(_ message: [String: Any], isAudioAttach: Bool = false) async throws -> [String: Any] {
         guard !Task.isCancelled else { throw CancellationError() }
         guard let socket = webSocketTask, let id = message["transaction"] as? String,
               let data = try? JSONSerialization.data(withJSONObject: message),
               let text = String(data: data, encoding: .utf8) else { throw WebRTCError.signalingConnectionLost }
+
+        if isAudioAttach {
+            pendingAudioAttachTransactions.insert(id)
+        }
+
+        let sendBox = SendTaskBox()
         let timeout = Task { @MainActor [weak self] in
             try await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled else { return }
             self?.janusWaiters.removeValue(forKey: id)?.resume(throwing: URLError(.timedOut))
         }
-        defer { timeout.cancel() }
+        defer {
+            timeout.cancel()
+            sendBox.task?.cancel()
+            if let leaked = janusWaiters.removeValue(forKey: id) {
+                leaked.resume(throwing: CancellationError())
+            }
+        }
         let payload: SendableBox<[String: Any]> = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 if Task.isCancelled {
+                    if isAudioAttach {
+                        pendingAudioAttachTransactions.remove(id)
+                    }
                     continuation.resume(throwing: CancellationError())
                     return
                 }
                 janusWaiters[id] = continuation
-                Task { @MainActor [weak self] in
-                    do { try await socket.send(.string(text)) }
-                    catch { self?.janusWaiters.removeValue(forKey: id)?.resume(throwing: error) }
+                let sendTask = Task { @MainActor [weak self] in
+                    do {
+                        guard let self, self.webSocketTask === socket else {
+                            self?.janusWaiters.removeValue(forKey: id)?.resume(throwing: WebRTCError.signalingConnectionLost)
+                            return
+                        }
+                        try await socket.send(.string(text))
+                    } catch {
+                        if isAudioAttach {
+                            self?.pendingAudioAttachTransactions.remove(id)
+                        }
+                        self?.janusWaiters.removeValue(forKey: id)?.resume(throwing: error)
+                    }
                 }
+                sendBox.task = sendTask
             }
         } onCancel: {
             timeout.cancel()
+            sendBox.task?.cancel()
             Task { @MainActor [weak self] in
                 self?.janusWaiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
             }
         }
+        if isAudioAttach {
+            pendingAudioAttachTransactions.remove(id)
+        }
         return payload.value
+    }
+
+    func sendJanusDetach(sessionId: Int, handleId: Int) async {
+        try? await sendJanusMessage([
+            "janus": "detach",
+            "transaction": makeJanusTransaction(),
+            "session_id": sessionId,
+            "handle_id": handleId,
+        ])
     }
 
     func sendJanusMessage(_ message: [String: Any]) async throws {
@@ -255,6 +298,7 @@ extension WebRTCManager {
 
     private func handleSignalingReceiveError(_ error: Error) {
         signalingLost = true
+        pendingAudioAttachTransactions.removeAll()
         let pending = janusWaiters
         janusWaiters.removeAll()
         for waiter in pending.values { waiter.resume(throwing: error) }
@@ -288,10 +332,22 @@ extension WebRTCManager {
     }
 
     private func handleJanusMessage(_ message: [String: Any]) async {
-        if let transaction = message["transaction"] as? String,
-           let waiter = janusWaiters.removeValue(forKey: transaction) {
-            waiter.resume(returning: SendableBox(value: message))
-            return
+        if let transaction = message["transaction"] as? String {
+            if let waiter = janusWaiters.removeValue(forKey: transaction) {
+                pendingAudioAttachTransactions.remove(transaction)
+                waiter.resume(returning: SendableBox(value: message))
+                return
+            }
+            if pendingAudioAttachTransactions.remove(transaction) != nil {
+                if let attachData = message["data"] as? [String: Any],
+                   let orphanedHandleId = attachData["id"] as? Int,
+                   let sessionId = janusSessionId {
+                    Task { @MainActor [weak self] in
+                        await self?.sendJanusDetach(sessionId: sessionId, handleId: orphanedHandleId)
+                    }
+                }
+                return
+            }
         }
 
         guard let janusType = message["janus"] as? String else { return }
@@ -354,12 +410,15 @@ extension WebRTCManager {
 
         let peerConnection: RTCPeerConnection?
         let handleId: Int?
+        let isAudioHandle: Bool
         if let senderHandleId, senderHandleId == janusAudioHandleId {
             peerConnection = audioPeerConnection
             handleId = janusAudioHandleId
+            isAudioHandle = true
         } else {
             peerConnection = self.peerConnection
             handleId = videoHandleId
+            isAudioHandle = false
         }
 
         guard let peerConnection, let handleId else { return }
@@ -373,6 +432,23 @@ extension WebRTCManager {
             try await peerConnection.setRemoteDescription(sessionDescription)
         } catch {
             print("Failed to set remote description: \(error)")
+            if isAudioHandle {
+                if peerConnection === self.audioPeerConnection {
+                    audioFailed(error)
+                }
+            } else if peerConnection === self.peerConnection {
+                let failureMessage = WebRTCError.connectFailureMessage(for: error)
+                let reason = "Connect failed: \(String(describing: error))"
+                if !hasEverConnectedToStream {
+                    disconnect()
+                    lastDisconnectReason = reason
+                    connectFailureMessage = failureMessage
+                } else {
+                    setIfChanged(\.isConnecting, to: false)
+                    setIfChanged(\.lastDisconnectReason, to: reason)
+                }
+            }
+            return
         }
 
         // Create and send answer
@@ -380,13 +456,52 @@ extension WebRTCManager {
     }
 
     private func createAndSendAnswer(peerConnection: RTCPeerConnection, handleId: Int) async {
+        let isAudioHandle = (peerConnection === self.audioPeerConnection)
+        if isAudioHandle {
+            let targetDirection: RTCRtpTransceiverDirection
+            switch (audioEnabled, micEnabled) {
+            case (true, true):
+                targetDirection = .sendRecv
+            case (false, true):
+                targetDirection = .sendOnly
+            case (true, false):
+                targetDirection = .recvOnly
+            case (false, false):
+                targetDirection = .inactive
+            }
+            for transceiver in peerConnection.transceivers where transceiver.mediaType == .audio && !transceiver.isStopped {
+                var dirError: NSError?
+                transceiver.setDirection(targetDirection, error: &dirError)
+                if let dirError {
+                    print("Failed to set audio transceiver direction: \(dirError)")
+                }
+            }
+        }
+
         do {
-            let sessionDescription = try await peerConnection.answer(
+            let rawAnswer = try await peerConnection.answer(
                 for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
             )
+            let sessionDescription: RTCSessionDescription
+            if isAudioHandle {
+                let tunedSDP = Self.tunedAudioAnswerSDP(
+                    rawAnswer.sdp,
+                    stereoPlayback: audioEnabled,
+                    lowLatencyPtimeMs: 10
+                )
+                sessionDescription = RTCSessionDescription(type: rawAnswer.type, sdp: tunedSDP)
+            } else {
+                sessionDescription = rawAnswer
+            }
             try await peerConnection.setLocalDescription(sessionDescription)
+            if isAudioHandle {
+                configureLocalAudioSenderParameters()
+            }
         } catch {
             print("Failed to create/send answer: \(error)")
+            if isAudioHandle, peerConnection === self.audioPeerConnection {
+                audioFailed(error)
+            }
             return
         }
 
@@ -412,7 +527,121 @@ extension WebRTCManager {
             ])
         } catch {
             print("Failed to send Janus answer: \(error)")
+            if isAudioHandle, peerConnection === self.audioPeerConnection {
+                audioFailed(error)
+            }
         }
+    }
+
+    public nonisolated static func tunedAudioAnswerSDP(
+        _ sdp: String,
+        stereoPlayback: Bool,
+        lowLatencyPtimeMs: Int = 10
+    ) -> String {
+        let separator = sdp.contains("\r\n") ? "\r\n" : "\n"
+        let hasTrailingNewline = sdp.hasSuffix("\n")
+        var lines = sdp.components(separatedBy: separator)
+        if hasTrailingNewline, lines.last?.isEmpty == true {
+            lines.removeLast()
+        }
+
+        let clampedPtime = max(5, lowLatencyPtimeMs)
+        let stereoValue = stereoPlayback ? "1" : "0"
+
+        var opusPayloadTypes: [String] = []
+        var inAudioSection = false
+        for line in lines {
+            if line.hasPrefix("m=") {
+                inAudioSection = line.hasPrefix("m=audio ")
+                continue
+            }
+            guard inAudioSection, line.hasPrefix("a=rtpmap:") else { continue }
+            let rest = line.dropFirst("a=rtpmap:".count)
+            let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard parts.count == 2 else { continue }
+            let payloadType = String(parts[0])
+            let codecDesc = parts[1].lowercased()
+            if codecDesc.hasPrefix("opus/48000") || codecDesc == "opus" {
+                opusPayloadTypes.append(payloadType)
+            }
+        }
+
+        guard !opusPayloadTypes.isEmpty else { return sdp }
+
+        var tunedFmtpLines = Set<String>()
+        for index in lines.indices {
+            let line = lines[index]
+            guard line.hasPrefix("a=fmtp:") else { continue }
+            let rest = line.dropFirst("a=fmtp:".count)
+            let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard let ptSub = parts.first else { continue }
+            let payloadType = String(ptSub)
+            guard opusPayloadTypes.contains(payloadType) else { continue }
+
+            let existingParams = parts.count == 2 ? String(parts[1]) : ""
+            lines[index] = "a=fmtp:\(payloadType) \(mergedOpusFmtpParams(existingParams, stereoValue: stereoValue, ptimeMs: clampedPtime))"
+            tunedFmtpLines.insert(payloadType)
+        }
+
+        for payloadType in opusPayloadTypes where !tunedFmtpLines.contains(payloadType) {
+            let rtpmapPrefix = "a=rtpmap:\(payloadType) "
+            if let insertIdx = lines.firstIndex(where: { $0.hasPrefix(rtpmapPrefix) }) {
+                let fmtpLine = "a=fmtp:\(payloadType) \(mergedOpusFmtpParams("", stereoValue: stereoValue, ptimeMs: clampedPtime))"
+                lines.insert(fmtpLine, at: insertIdx + 1)
+            }
+        }
+
+        var result = lines.joined(separator: separator)
+        if hasTrailingNewline {
+            result += separator
+        }
+        return result
+    }
+
+    private nonisolated static func mergedOpusFmtpParams(
+        _ existing: String,
+        stereoValue: String,
+        ptimeMs: Int
+    ) -> String {
+        var orderedKeys: [String] = []
+        var values: [String: String] = [:]
+
+        for rawToken in existing.split(separator: ";") {
+            let token = rawToken.trimmingCharacters(in: .whitespaces)
+            guard !token.isEmpty else { continue }
+            if let eqIdx = token.firstIndex(of: "=") {
+                let key = String(token[..<eqIdx]).trimmingCharacters(in: .whitespaces)
+                let val = String(token[token.index(after: eqIdx)...]).trimmingCharacters(in: .whitespaces)
+                if values[key] == nil {
+                    orderedKeys.append(key)
+                }
+                values[key] = val
+            } else {
+                if values[token] == nil {
+                    orderedKeys.append(token)
+                }
+                values[token] = ""
+            }
+        }
+
+        let enforced: [(String, String)] = [
+            ("minptime", "\(ptimeMs)"),
+            ("useinbandfec", "1"),
+            ("usedtx", "0"),
+            ("stereo", stereoValue),
+            ("sprop-stereo", "0"),
+        ]
+        for (key, val) in enforced {
+            if values[key] == nil {
+                orderedKeys.append(key)
+            }
+            values[key] = val
+        }
+
+        return orderedKeys.compactMap { key in
+            guard let val = values[key] else { return nil }
+            return val.isEmpty ? key : "\(key)=\(val)"
+        }.joined(separator: ";")
     }
 }
 #endif

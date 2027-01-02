@@ -77,6 +77,43 @@ RTC_OBJC_EXPORT
 - (BOOL)stopRecording;
 @end
 
+typedef struct OverlookAudioCallbackContext OverlookAudioCallbackContext;
+
+OverlookAudioCallbackContext * _Nullable OverlookCreateAudioCallbackContext(void);
+void OverlookDestroyAudioCallbackContext(OverlookAudioCallbackContext * _Nullable context);
+
+void OverlookSetPlayoutCallbackBlock(
+    OverlookAudioCallbackContext *context,
+    RTC_OBJC_TYPE(RTCAudioDeviceGetPlayoutDataBlock) _Nullable block);
+
+void OverlookSetRecordingInputBuffer(
+    OverlookAudioCallbackContext *context,
+    AudioBufferList * _Nullable bufferList,
+    void * _Nullable bufferData,
+    UInt32 capacityFrames,
+    UInt32 channels);
+
+void OverlookSetRecordingCallbackState(
+    OverlookAudioCallbackContext *context,
+    AudioComponentInstance _Nullable inputUnit,
+    RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) _Nullable block);
+
+OSStatus OverlookPlayoutRenderCallback(
+    void *inRefCon,
+    AudioUnitRenderActionFlags *ioActionFlags,
+    const AudioTimeStamp *inTimeStamp,
+    UInt32 inBusNumber,
+    UInt32 inNumberFrames,
+    AudioBufferList * _Nullable ioData);
+
+OSStatus OverlookRecordingInputCallback(
+    void *inRefCon,
+    AudioUnitRenderActionFlags *ioActionFlags,
+    const AudioTimeStamp *inTimeStamp,
+    UInt32 inBusNumber,
+    UInt32 inNumberFrames,
+    AudioBufferList * _Nullable ioData);
+
 NS_ASSUME_NONNULL_END
 
 #endif  // TARGET_OS_OSX

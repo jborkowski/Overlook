@@ -6,6 +6,7 @@ import AVKit
 #endif
 import UIKit
 #endif
+import OverlookDevice
 import OverlookStreaming
 
 extension WebUISettingsPanel {
@@ -30,13 +31,46 @@ extension WebUISettingsPanel {
             #endif
         }
         Section("Send to the remote computer") {
-            if let notice = webRTCManager.audioNotice { Text(notice).foregroundStyle(.secondary) }
+            if let notice = activeAudioNotice {
+                Text(notice)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ConnectionAudioToggle(title: "Share microphone", manager: webRTCManager, device: settingsDevice, microphone: true)
             #if os(iOS) || os(visionOS)
-            SettingsMicrophonePicker { recordError("Failed to change microphone: \($0.localizedDescription)") }
+            SettingsMicrophonePicker(
+                device: settingsDevice,
+                webRTCManager: webRTCManager
+            ) {
+                recordError("Failed to change microphone: \($0.localizedDescription)")
+            }
             #elseif os(macOS)
             audioPicker("Microphone", $audioInputDeviceUID, audioInputDevices)
             #endif
+        }
+        if hasAudioTelemetrySummary {
+            Section(audioHardwareSectionTitle) {
+                let telemetry = webRTCManager.audioTelemetry
+                if let route = telemetry.activeRouteSummary {
+                    LabeledContent("Active route") {
+                        Text(route)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                if let sampleRateHz = telemetry.sampleRateHz {
+                    LabeledContent("Sample rate", value: formattedSampleRate(sampleRateHz))
+                }
+                if let ioBufferMs = telemetry.ioBufferDurationMs {
+                    LabeledContent("IO buffer", value: formattedMilliseconds(ioBufferMs))
+                }
+                if let hwLatency = formattedHardwareLatency(telemetry) {
+                    LabeledContent("Hardware latency", value: hwLatency)
+                }
+                if telemetry.isBluetoothHFPActive {
+                    LabeledContent("Bluetooth profile", value: "HFP (8/16 kHz mono)")
+                }
+            }
         }
         Section {
             if let settingsDevice {
@@ -48,7 +82,7 @@ extension WebUISettingsPanel {
             }
             #if os(macOS)
             if connected {
-                Text("Reconnect after choosing a different input or output device.")
+                Text("Input and output device changes apply immediately.")
                     .foregroundStyle(.secondary)
             }
             HStack {
@@ -62,7 +96,62 @@ extension WebUISettingsPanel {
         }
         #if os(macOS)
         .onAppear { refreshAudioDevices() }
+        .onChange(of: audioInputDeviceUID) { _, _ in applyMacOSAudioSelection() }
+        .onChange(of: audioOutputDeviceUID) { _, _ in applyMacOSAudioSelection() }
         #endif
+    }
+
+    private var activeAudioNotice: String? {
+        if let notice = webRTCManager.audioNotice {
+            return notice
+        }
+        if webRTCManager.audioTelemetry.isBluetoothHFPActive {
+            return "Bluetooth HFP microphone active (8/16 kHz mono). Select a wired or built-in mic for 48 kHz stereo audio."
+        }
+        return nil
+    }
+
+    private var audioHardwareSectionTitle: String {
+        #if os(macOS)
+        "Active audio hardware"
+        #else
+        "Active audio route"
+        #endif
+    }
+
+    private var hasAudioTelemetrySummary: Bool {
+        let telemetry = webRTCManager.audioTelemetry
+        return telemetry.activeRouteSummary != nil
+            || telemetry.sampleRateHz != nil
+            || telemetry.ioBufferDurationMs != nil
+            || telemetry.hardwareInputLatencyMs != nil
+            || telemetry.hardwareOutputLatencyMs != nil
+            || telemetry.isBluetoothHFPActive
+    }
+
+    private func formattedSampleRate(_ hz: Double) -> String {
+        let khz = hz / 1000.0
+        if abs(khz.rounded() - khz) < 0.05 {
+            return "\(Int(khz.rounded())) kHz"
+        }
+        return String(format: "%.1f kHz", khz)
+    }
+
+    private func formattedMilliseconds(_ ms: Double) -> String {
+        String(format: "%.1f ms", ms)
+    }
+
+    private func formattedHardwareLatency(_ telemetry: AudioPipelineTelemetry) -> String? {
+        switch (telemetry.hardwareInputLatencyMs, telemetry.hardwareOutputLatencyMs) {
+        case let (inMs?, outMs?):
+            return "In \(formattedMilliseconds(inMs)) · Out \(formattedMilliseconds(outMs))"
+        case let (inMs?, nil):
+            return "In \(formattedMilliseconds(inMs))"
+        case let (nil, outMs?):
+            return "Out \(formattedMilliseconds(outMs))"
+        case (nil, nil):
+            return nil
+        }
     }
 
     private var reconnectStreamButton: some View {
@@ -83,8 +172,18 @@ extension WebUISettingsPanel {
 
     @MainActor
     private func refreshAudioDevices() {
-        audioInputDevices = CoreAudioDevices.listInputDevices()
-        audioOutputDevices = CoreAudioDevices.listOutputDevices()
+        let devices = CoreAudioDevices.listDevices()
+        audioInputDevices = devices.filter(\.hasInput)
+        audioOutputDevices = devices.filter(\.hasOutput)
+    }
+
+    @MainActor
+    private func applyMacOSAudioSelection() {
+        webRTCManager.applyAudioDeviceSelection(
+            inputUID: audioInputDeviceUID,
+            outputUID: audioOutputDeviceUID,
+            preferNonBluetoothMic: webRTCManager.preferNonBluetoothMicWhenBluetoothOutputActive
+        )
     }
     #endif
 }
@@ -103,24 +202,50 @@ struct SettingsAudioRoutePicker: UIViewRepresentable {
 
 #if os(iOS) || os(visionOS)
 struct SettingsMicrophonePicker: View {
+    let device: KVMDevice?
+    var webRTCManager: WebRTCManager
     let onError: (Error) -> Void
 
     @State private var inputs: [AVAudioSessionPortDescription] = []
     @State private var preferredInputID = ""
+    @State private var savedDisplayID: String?
+
+    private var savedPreferredInputUID: String? {
+        ConnectionAudioPreferences.normalizedInputUID(
+            webRTCManager.audioPreferences(for: device).preferredInputUID
+        )
+    }
 
     var body: some View {
         Group {
             if inputs.isEmpty {
                 Text("Microphone choices appear when a stream uses an audio input.")
                     .font(.footnote).foregroundStyle(.secondary)
+                if let savedID = savedDisplayID {
+                    LabeledContent("Saved microphone") {
+                        HStack(spacing: 8) {
+                            Text(savedID)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Button("Clear") { clearSavedInput() }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                }
             } else {
                 Picker("Microphone", selection: Binding(get: { preferredInputID }, set: selectInput)) {
                     Text("Automatic").tag("")
+                    if let savedID = savedDisplayID,
+                       !inputs.contains(where: { $0.uid == savedID }) {
+                        Text("Saved (\(savedID)) (Unavailable)").tag(savedID)
+                    }
                     ForEach(inputs, id: \.uid) { Text($0.portName).tag($0.uid) }
                 }
             }
         }
         .onAppear(perform: refreshInputs)
+        .onChange(of: device?.id) { _, _ in refreshInputs() }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
             .receive(on: RunLoop.main)) { _ in
             refreshInputs()
@@ -130,20 +255,41 @@ struct SettingsMicrophonePicker: View {
     private func refreshInputs() {
         let session = AVAudioSession.sharedInstance()
         let available = session.availableInputs ?? []
-        let preferredID = session.preferredInput?.uid
+        let activePreferredID = session.preferredInput?.uid
+        let savedID = savedPreferredInputUID
         inputs = available
-        preferredInputID = available.first { $0.uid == preferredID }?.uid ?? ""
+        savedDisplayID = savedID
+        if let activePreferredID, available.contains(where: { $0.uid == activePreferredID }) {
+            preferredInputID = activePreferredID
+        } else if let savedID, available.contains(where: { $0.uid == savedID }) {
+            preferredInputID = savedID
+        } else if let savedID, !available.isEmpty {
+            preferredInputID = savedID
+        } else {
+            preferredInputID = ""
+        }
+    }
+
+    private func persistPreferredInput(_ uid: String?) {
+        webRTCManager.setPreferredInputUID(uid, for: device)
+    }
+
+    private func clearSavedInput() {
+        persistPreferredInput(nil)
+        refreshInputs()
     }
 
     private func selectInput(_ id: String) {
         let session = AVAudioSession.sharedInstance()
-        let input = session.availableInputs?.first { $0.uid == id }
+        let available = session.availableInputs ?? []
+        let input = available.first { $0.uid == id }
         guard id.isEmpty || input != nil else {
             refreshInputs()
             return
         }
         do {
             try WebRTCAudioRouting.setPreferredInput(input)
+            persistPreferredInput(id.isEmpty ? nil : id)
         } catch {
             onError(error)
         }

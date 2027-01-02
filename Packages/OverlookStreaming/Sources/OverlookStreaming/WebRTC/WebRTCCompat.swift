@@ -14,19 +14,34 @@ public typealias RTCSignalingState = LKRTCSignalingState
 public typealias RTCVideoFrame = LKRTCVideoFrame
 public typealias RTCVideoRenderer = LKRTCVideoRenderer
 
-typealias RTCAudioSession = LKRTCAudioSession
-typealias RTCAudioSessionConfiguration = LKRTCAudioSessionConfiguration
-typealias RTCAudioTrack = LKRTCAudioTrack
-typealias RTCConfiguration = LKRTCConfiguration
-typealias RTCCVPixelBuffer = LKRTCCVPixelBuffer
-typealias RTCDefaultVideoDecoderFactory = LKRTCDefaultVideoDecoderFactory
-typealias RTCIceServer = LKRTCIceServer
-typealias RTCMediaConstraints = LKRTCMediaConstraints
-typealias RTCPeerConnectionFactory = LKRTCPeerConnectionFactory
-typealias RTCRtpSender = LKRTCRtpSender
-typealias RTCSessionDescription = LKRTCSessionDescription
-typealias RTCStatisticsReport = LKRTCStatisticsReport
-typealias RTCVideoRotation = LKRTCVideoRotation
-typealias RTCVideoTrack = LKRTCVideoTrack
-typealias RTCYUVPlanarBuffer = LKRTCYUVPlanarBuffer
+public typealias RTCAudioDeviceModule = LKRTCAudioDeviceModule
+public typealias RTCAudioDeviceModuleDelegate = LKRTCAudioDeviceModuleDelegate
+public typealias RTCAudioDeviceModuleType = LKRTCAudioDeviceModuleType
+public typealias RTCAudioDuckingLevel = LKRTCAudioDuckingLevel
+public typealias RTCAudioEngineAvailability = LKRTCAudioEngineAvailability
+public typealias RTCAudioSession = LKRTCAudioSession
+public typealias RTCAudioSessionConfiguration = LKRTCAudioSessionConfiguration
+public typealias RTCAudioSessionDelegate = LKRTCAudioSessionDelegate
+public typealias RTCAudioTrack = LKRTCAudioTrack
+public typealias RTCConfiguration = LKRTCConfiguration
+public typealias RTCCVPixelBuffer = LKRTCCVPixelBuffer
+public typealias RTCDefaultVideoDecoderFactory = LKRTCDefaultVideoDecoderFactory
+public typealias RTCIceServer = LKRTCIceServer
+public typealias RTCMediaConstraints = LKRTCMediaConstraints
+public typealias RTCPeerConnectionFactory = LKRTCPeerConnectionFactory
+public typealias RTCPriority = LKRTCPriority
+public typealias RTCRtpSender = LKRTCRtpSender
+public typealias RTCRtpTransceiver = LKRTCRtpTransceiver
+public typealias RTCRtpTransceiverDirection = LKRTCRtpTransceiverDirection
+public typealias RTCSessionDescription = LKRTCSessionDescription
+public typealias RTCSpeechActivityEvent = LKRTCSpeechActivityEvent
+public typealias RTCStatisticsReport = LKRTCStatisticsReport
+public typealias RTCVideoRotation = LKRTCVideoRotation
+public typealias RTCVideoTrack = LKRTCVideoTrack
+public typealias RTCYUVPlanarBuffer = LKRTCYUVPlanarBuffer
+
+@discardableResult
+func RTCInitializeSSL() -> Bool {
+    LKRTCInitializeSSL()
+}
 #endif

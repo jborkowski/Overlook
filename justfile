@@ -10,6 +10,10 @@ test:
     swift test --package-path Packages/OverlookStreaming
     swift test --package-path Packages/OverlookUI
 
+# Run audio & microphone pipeline benchmarks (e.g. 'just audio-benchmark --offline' or '--host rizokvm').
+audio-benchmark *args="--offline":
+    swift run --package-path Packages/OverlookStreaming -c release AudioPipelineBenchmark {{args}}
+
 # Store App Store Connect API key for Apple notarization in the macOS login Keychain (one-time setup).
 setup-notary key key_id issuer profile="overlook-notary":
     xcrun notarytool store-credentials "{{profile}}" --key "{{key}}" --key-id "{{key_id}}" --issuer "{{issuer}}"

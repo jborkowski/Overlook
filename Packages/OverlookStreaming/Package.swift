@@ -49,6 +49,14 @@ let package = Package(
                 .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS])),
             ]
         ),
+        .executableTarget(
+            name: "AudioPipelineBenchmark",
+            dependencies: [
+                "OverlookStreaming",
+                "OverlookDevice",
+                .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS])),
+            ]
+        ),
         .testTarget(
             name: "OverlookStreamingTests",
             dependencies: [

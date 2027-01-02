@@ -26,6 +26,12 @@ struct OverlookApp: App {
                 .environment(appDelegate.powerProfile)
                 #if os(macOS)
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+                #elseif os(visionOS)
+                .onChange(of: appDelegate.kvmDeviceManager.savedDevices.map {
+                    SessionMachine(id: $0.connectionString.lowercased(), name: $0.displayName)
+                }, initial: true) { _, machines in
+                    SessionMachine.publish(machines)
+                }
                 #endif
                 .onOpenURL { url in
                     _ = appDelegate.kvmDeviceManager.handleURL(url)
@@ -67,6 +73,11 @@ final class AppDelegate: NSObject {
         super.init()
         let manager = kvmDeviceManager
         AppDependencyManager.shared.add(dependency: manager)
+        #if os(visionOS)
+        AppDependencyManager.shared.add(dependency: ToggleSessionIntent.Actions { address in
+            manager.toggleSession(at: address)
+        })
+        #endif
     }
 }
 

@@ -5,6 +5,36 @@ import Testing
 @Suite
 struct AppIntentsTests {
     @MainActor
+    @Test func sessionSwitchUsesCurrentConnectionAndSavedAddress() throws {
+        let suite = "Overlook.SessionSwitch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = KVMDeviceManager(deviceDefaults: defaults, credentials: TestCredentials())
+        let desk = manager.saveManualDevice(host: "desk.local", port: 443, customName: "Desk")
+        let lab = manager.saveManualDevice(host: "desk.local", port: 8443, customName: "Lab")
+
+        manager.toggleSession(at: lab.connectionString)
+        #expect(manager.takeOpenRequest()?.id == lab.id)
+        manager.connectedDevice = desk
+        manager.toggleSession(at: lab.connectionString)
+        #expect(manager.takeDisconnectRequest() == nil)
+        #expect(manager.takeOpenRequest()?.id == lab.id)
+
+        manager.connectedDevice = lab
+        let attempt = try #require(manager.beginConnectionAttempt())
+        manager.toggleSession(at: lab.connectionString)
+        #expect(manager.takeDisconnectRequest() == nil)
+        manager.endConnectionAttempt(attempt)
+        manager.toggleSession(at: lab.connectionString)
+        #expect(manager.takeDisconnectRequest()?.target?.id == lab.id)
+
+        manager.connectedDevice = nil
+        manager.forgetDevice(lab)
+        manager.toggleSession(at: lab.connectionString)
+        #expect(manager.takeOpenRequest() == nil)
+    }
+
+    @MainActor
     @Test func urlParsingDeviceMatchingRoutingAndSpotlightEntity() {
         // URL parsing
         let validURLs: [(String, String)] = [

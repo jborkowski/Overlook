@@ -29,6 +29,16 @@ Use **Virtual Media** to import and export through Files. Choose audio output wi
 
 **View Only** stops remote input while keeping OCR text selection available. Under Low Power Mode or thermal pressure, mouse move updates drop to `30 Hz`. Returning from a brief `.inactive` pause within `5 s` keeps the stream alive before suspending.
 
+### Put a session on the wall
+
+1. Open Overlook on Vision Pro and save a machine in **Connections**.
+2. In the **Widgets** app, choose **Overlook → Session Switch → Add Widget**. Drag the widget by its window bar until it snaps to the wall.
+3. Pinch and hold the widget, open **More Options**, and choose **Machine**. Add another widget for each machine you want to reach directly.
+
+Pinch the switch to open the session. If that machine is already connected, a pinch disconnects the session and leaves the machine running. Overlook checks the connection when you pinch; the switch itself stays neutral. Only saved machine names and addresses are shared with the widget.
+
+When building with your own team, give both **Overlook** and **SessionWidget** the same App Group. If you change `group.me.thebo.Overlook`, update both `Overlook/Vision.entitlements` and `SessionWidget/SessionMachine.swift`.
+
 ## Scroll, zoom and drag
 
 Slide two fingers on the screen or trackpad to scroll the remote computer. Pinch to zoom the local view up to 4×. While zoomed, slide two fingers to pan, or turn off **Settings → Mouse → Pan when zoomed** to keep scrolling remotely. Pinch back to fit.

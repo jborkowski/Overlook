@@ -15,14 +15,47 @@
 		01000014 /* OverlookInput in Frameworks */ = {isa = PBXBuildFile; productRef = 14000004 /* OverlookInput */; };
 		01000015 /* OverlookStreaming in Frameworks */ = {isa = PBXBuildFile; productRef = 14000005 /* OverlookStreaming */; };
 		01000016 /* OverlookUI in Frameworks */ = {isa = PBXBuildFile; productRef = 14000006 /* OverlookUI */; };
+		01000020 /* SessionMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000025 /* SessionMachine.swift */; platformFilters = (xros, ); };
+		01000021 /* SessionMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000025 /* SessionMachine.swift */; };
+		01000022 /* SessionWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000026 /* SessionWidget.swift */; };
+		01000023 /* SessionWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 03000002 /* SessionWidget.appex */; platformFilters = (xros, ); settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		17000001 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 10000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 06000002;
+			remoteInfo = SessionWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		18000001 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				01000023 /* SessionWidget.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		02000001 /* OverlookApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlookApp.swift; sourceTree = "<group>"; };
 		02000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		02000005 /* Overlook.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Overlook.entitlements; sourceTree = "<group>"; };
 		02000023 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		02000024 /* Vision.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Vision.entitlements; sourceTree = "<group>"; };
+		02000025 /* SessionMachine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionMachine.swift; sourceTree = "<group>"; };
+		02000026 /* SessionWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionWidget.swift; sourceTree = "<group>"; };
+		02000027 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		03000001 /* Overlook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Overlook.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		03000002 /* SessionWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SessionWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -46,6 +79,7 @@
 			isa = PBXGroup;
 			children = (
 				05000002 /* Overlook */,
+				05000004 /* SessionWidget */,
 				05000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -56,6 +90,7 @@
 				02000001 /* OverlookApp.swift */,
 				02000003 /* Assets.xcassets */,
 				02000005 /* Overlook.entitlements */,
+				02000024 /* Vision.entitlements */,
 				02000023 /* Info.plist */,
 			);
 			path = Overlook;
@@ -65,8 +100,19 @@
 			isa = PBXGroup;
 			children = (
 				03000001 /* Overlook.app */,
+				03000002 /* SessionWidget.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		05000004 /* SessionWidget */ = {
+			isa = PBXGroup;
+			children = (
+				02000025 /* SessionMachine.swift */,
+				02000026 /* SessionWidget.swift */,
+				02000027 /* Info.plist */,
+			);
+			path = SessionWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -79,10 +125,12 @@
 				08000001 /* Sources */,
 				04000001 /* Frameworks */,
 				09000001 /* Resources */,
+				18000001 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				19000001 /* PBXTargetDependency */,
 			);
 			name = Overlook;
 			packageProductDependencies = (
@@ -96,6 +144,19 @@
 			productName = Overlook;
 			productReference = 03000001 /* Overlook.app */;
 			productType = "com.apple.product-type.application";
+		};
+		06000002 /* SessionWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 07000002 /* Build configuration list for PBXNativeTarget "SessionWidget" */;
+			buildPhases = (
+				08000002 /* Sources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = SessionWidget;
+			productName = SessionWidget;
+			productReference = 03000002 /* SessionWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -135,6 +196,7 @@
 			projectRoot = "";
 			targets = (
 				06000001 /* Overlook */,
+				06000002 /* SessionWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -156,10 +218,29 @@
 			buildActionMask = 2147483647;
 			files = (
 				01000001 /* OverlookApp.swift in Sources */,
+				01000020 /* SessionMachine.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		08000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				01000021 /* SessionMachine.swift in Sources */,
+				01000022 /* SessionWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		19000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilters = (xros, );
+			target = 06000002 /* SessionWidget */;
+			targetProxy = 17000001;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		12000001 /* Debug */ = {
@@ -196,8 +277,10 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 8;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = ATQ45662TX;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -217,6 +300,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.8.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -261,8 +345,10 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 8;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = ATQ45662TX;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -276,6 +362,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.8.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = auto;
@@ -292,12 +379,11 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=xros*]" = VisionAppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Overlook/Overlook.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=xr*]" = Overlook/Vision.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 8;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"Overlook/Preview Content\"";
-				DEVELOPMENT_TEAM = ATQ45662TX;
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
 				"EXCLUDED_ARCHS[sdk=xrsimulator*]" = x86_64;
@@ -324,7 +410,6 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.8.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -Wno-deprecated-declarations";
 				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -345,13 +430,12 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME[sdk=xros*]" = VisionAppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Overlook/Overlook.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=xr*]" = Overlook/Vision.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 8;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"Overlook/Preview Content\"";
-				DEVELOPMENT_TEAM = ATQ45662TX;
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
 				"EXCLUDED_ARCHS[sdk=xrsimulator*]" = x86_64;
@@ -378,7 +462,6 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.8.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -Wno-deprecated-declarations";
 				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -391,6 +474,46 @@
 			};
 			name = Release;
 		};
+		12000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Overlook/Vision.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SessionWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Overlook;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook.SessionWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "xros xrsimulator";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 7;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		12000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Overlook/Vision.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = SessionWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Overlook;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = me.thebo.Overlook.SessionWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "xros xrsimulator";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 7;
+				XROS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -399,6 +522,15 @@
 			buildConfigurations = (
 				12000003 /* Debug */,
 				12000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		07000002 /* Build configuration list for PBXNativeTarget "SessionWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				12000005 /* Debug */,
+				12000006 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

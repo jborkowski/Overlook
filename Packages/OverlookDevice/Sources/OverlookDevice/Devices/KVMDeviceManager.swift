@@ -259,6 +259,16 @@ public final class KVMDeviceManager {
         return connected.matches(host: target.host, port: target.port)
     }
 
+    public func toggleSession(at address: String) {
+        guard let device = savedDevices.first(where: { $0.connectionString.lowercased() == address }) else { return }
+        if shouldDisconnect(for: device) {
+            // A cold launch can already be opening this machine before the intent arrives.
+            if !isStartingConnection { requestDisconnect(device) }
+        } else {
+            requestOpen(device)
+        }
+    }
+
     @discardableResult
     public func handleURL(_ url: URL) -> Bool {
         switch OverlookURL.action(from: url) {

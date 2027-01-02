@@ -63,6 +63,8 @@ public struct AudioPipelineTelemetry: Equatable, Sendable {
     public var iceRoundTripTimeMs: Int?
     public var hardwareInputLatencyMs: Double?
     public var hardwareOutputLatencyMs: Double?
+    public var micProcessingLatencyMs: Double?
+    public var micNoiseCancellationMode: String?
     public var ioBufferDurationMs: Double?
     public var sampleRateHz: Double?
     public var activeRouteSummary: String?
@@ -86,6 +88,8 @@ public struct AudioPipelineTelemetry: Equatable, Sendable {
         iceRoundTripTimeMs: Int? = nil,
         hardwareInputLatencyMs: Double? = nil,
         hardwareOutputLatencyMs: Double? = nil,
+        micProcessingLatencyMs: Double? = nil,
+        micNoiseCancellationMode: String? = nil,
         ioBufferDurationMs: Double? = nil,
         sampleRateHz: Double? = nil,
         activeRouteSummary: String? = nil,
@@ -108,6 +112,8 @@ public struct AudioPipelineTelemetry: Equatable, Sendable {
         self.iceRoundTripTimeMs = iceRoundTripTimeMs
         self.hardwareInputLatencyMs = hardwareInputLatencyMs
         self.hardwareOutputLatencyMs = hardwareOutputLatencyMs
+        self.micProcessingLatencyMs = micProcessingLatencyMs
+        self.micNoiseCancellationMode = micNoiseCancellationMode
         self.ioBufferDurationMs = ioBufferDurationMs
         self.sampleRateHz = sampleRateHz
         self.activeRouteSummary = activeRouteSummary

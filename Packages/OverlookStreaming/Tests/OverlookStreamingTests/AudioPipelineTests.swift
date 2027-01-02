@@ -1103,4 +1103,82 @@ struct WebRTCAudioRoutingBluetoothHFPTests {
     }
 }
 #endif
+
+// MARK: - AUSoundIsolationProcessor & Noise Cancellation Constraints
+
+@Suite
+struct AUSoundIsolationProcessorTests {
+    @Test(arguments: [
+        AUSoundIsolationProcessor.SoundType.voice,
+        AUSoundIsolationProcessor.SoundType.highQualityVoice,
+    ])
+    func initializesAndProcesses48kHzFramesWithPositiveLatency(soundType: AUSoundIsolationProcessor.SoundType) throws {
+        let processor = try AUSoundIsolationProcessor(soundType: soundType, sampleRate: 48_000)
+        defer { processor.releaseResources() }
+
+        #expect(!processor.isBypassed)
+        #expect(processor.reportedLatencyMs > 0)
+
+        let frameCount = 480 // 10 ms at 48 kHz
+        let totalFrames = 120 // 1.2 s so AU pipeline flushes past its initial latency
+        var input = [Float](repeating: 0, count: frameCount)
+        var output = [Float](repeating: 0, count: frameCount)
+        var peakOutput: Float = 0
+
+        for frameIdx in 0..<totalFrames {
+            let baseSample = frameIdx * frameCount
+            for i in 0..<frameCount {
+                let t = Double(baseSample + i) / 48_000.0
+                // Speech-like harmonic stack so voice isolation treats it as active voice.
+                let fundamental = sin(2.0 * .pi * 180.0 * t)
+                let h2 = 0.5 * sin(2.0 * .pi * 360.0 * t)
+                let h3 = 0.25 * sin(2.0 * .pi * 540.0 * t)
+                let h4 = 0.15 * sin(2.0 * .pi * 900.0 * t)
+                input[i] = Float(0.25 * (fundamental + h2 + h3 + h4))
+            }
+
+            let status = input.withUnsafeBufferPointer { src in
+                output.withUnsafeMutableBufferPointer { dst in
+                    processor.process(samples: src.baseAddress!, into: dst.baseAddress!, count: frameCount)
+                }
+            }
+            #expect(status == noErr)
+            #expect(processor.lastRenderStatus == noErr)
+            for sample in output {
+                #expect(sample.isFinite)
+                let magnitude = abs(sample)
+                if magnitude > peakOutput { peakOutput = magnitude }
+            }
+        }
+
+        #expect(peakOutput > 0.001)
+    }
+
+    @Test
+    func bypassesCleanlyAtNon48kHzSampleRate() throws {
+        let processor = try AUSoundIsolationProcessor(soundType: .voice, sampleRate: 16_000)
+        defer { processor.releaseResources() }
+
+        #expect(processor.isBypassed)
+        #expect(processor.reportedLatencyMs == 0)
+
+        let input: [Float] = (0..<160).map { Float(sin(Double($0) * 0.1)) * 0.25 }
+        var output = [Float](repeating: 0, count: input.count)
+        let status = input.withUnsafeBufferPointer { src in
+            output.withUnsafeMutableBufferPointer { dst in
+                processor.process(samples: src.baseAddress!, into: dst.baseAddress!, count: input.count)
+            }
+        }
+        #expect(status == noErr)
+        #expect(output == input)
+    }
+
+    @Test(arguments: MicrophoneNoiseCancellationMode.allCases)
+    @MainActor
+    func googNoiseSuppressionConstraintMatchesMode(mode: MicrophoneNoiseCancellationMode) {
+        let constraints = WebRTCManager.microphoneAudioOptionalConstraints(for: mode)
+        let expected = mode == .webrtcNS ? "true" : "false"
+        #expect(constraints["googNoiseSuppression"] == expected)
+    }
+}
 #endif

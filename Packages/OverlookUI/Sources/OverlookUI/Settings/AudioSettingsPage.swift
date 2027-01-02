@@ -47,6 +47,14 @@ extension WebUISettingsPanel {
             #elseif os(macOS)
             audioPicker("Microphone", $audioInputDeviceUID, audioInputDevices)
             #endif
+            Picker("Noise cancellation", selection: Binding(
+                get: { webRTCManager.audioPreferences(for: settingsDevice).noiseCancellationMode },
+                set: { webRTCManager.setNoiseCancellationMode($0, for: settingsDevice) }
+            )) {
+                ForEach(MicrophoneNoiseCancellationMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
         }
         if hasAudioTelemetrySummary {
             Section(audioHardwareSectionTitle) {
@@ -66,6 +74,9 @@ extension WebUISettingsPanel {
                 }
                 if let hwLatency = formattedHardwareLatency(telemetry) {
                     LabeledContent("Hardware latency", value: hwLatency)
+                }
+                if let micProcMs = telemetry.micProcessingLatencyMs {
+                    LabeledContent("Mic processing latency", value: formattedMilliseconds(micProcMs))
                 }
                 if telemetry.isBluetoothHFPActive {
                     LabeledContent("Bluetooth profile", value: "HFP (8/16 kHz mono)")
@@ -126,6 +137,7 @@ extension WebUISettingsPanel {
             || telemetry.ioBufferDurationMs != nil
             || telemetry.hardwareInputLatencyMs != nil
             || telemetry.hardwareOutputLatencyMs != nil
+            || telemetry.micProcessingLatencyMs != nil
             || telemetry.isBluetoothHFPActive
     }
 

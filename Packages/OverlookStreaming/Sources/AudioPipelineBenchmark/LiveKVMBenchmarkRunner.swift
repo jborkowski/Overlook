@@ -135,7 +135,8 @@ enum LiveKVMBenchmarkRunner {
         totp: String?,
         trials: Int,
         steadyDurationSec: Double,
-        useCustomAudioDeviceForSystemDefault: Bool
+        useCustomAudioDeviceForSystemDefault: Bool,
+        micNoiseCancellationMode: MicrophoneNoiseCancellationMode = .off
     ) async throws -> LiveKVMBenchmarkReport {
         RTCInitializeSSL()
 
@@ -220,6 +221,7 @@ enum LiveKVMBenchmarkRunner {
                 ephemeralDefaults: ephemeralDefaults,
                 steadyDurationSec: steadyDurationSec,
                 useCustomAudioDeviceForSystemDefault: useCustomAudioDeviceForSystemDefault,
+                micNoiseCancellationMode: micNoiseCancellationMode,
                 defaultInLatencyMs: defaultInLatencyMs,
                 defaultOutLatencyMs: defaultOutLatencyMs
             )
@@ -240,6 +242,7 @@ enum LiveKVMBenchmarkRunner {
             port: port,
             videoMode: videoMode,
             useCustomAudioDeviceForSystemDefault: useCustomAudioDeviceForSystemDefault,
+            micNoiseCancellationMode: micNoiseCancellationMode.rawValue,
             admLabel: admLabel,
             trialsRequested: max(1, trials),
             steadyStateDurationSec: steadyDurationSec,
@@ -264,6 +267,7 @@ enum LiveKVMBenchmarkRunner {
         ephemeralDefaults: UserDefaults,
         steadyDurationSec: Double,
         useCustomAudioDeviceForSystemDefault: Bool,
+        micNoiseCancellationMode: MicrophoneNoiseCancellationMode,
         defaultInLatencyMs: Double?,
         defaultOutLatencyMs: Double?
     ) async throws -> (LiveKVMTrialReport, [CoreAudioDeviceLatencyReport]) {
@@ -280,6 +284,7 @@ enum LiveKVMBenchmarkRunner {
             requestMicrophoneAccess: { true }
         )
         rtc.setPlaybackVolume(0.0, for: device)
+        rtc.setNoiseCancellationMode(micNoiseCancellationMode, for: device)
         await rtc.setAudio(microphone: false, enabled: true, for: device)
         await rtc.setAudio(microphone: true, enabled: false, for: device)
 
@@ -439,6 +444,8 @@ enum LiveKVMBenchmarkRunner {
             iceRoundTripTimeMsAvg: BenchmarkMath.average(samples.compactMap(\.iceRoundTripTimeMs).map(Double.init)),
             hardwareInputLatencyMs: samples.compactMap(\.hardwareInputLatencyMs).last,
             hardwareOutputLatencyMs: samples.compactMap(\.hardwareOutputLatencyMs).last,
+            micProcessingLatencyMs: samples.compactMap(\.micProcessingLatencyMs).last,
+            micNoiseCancellationMode: samples.compactMap(\.micNoiseCancellationMode).last,
             ioBufferDurationMs: samples.compactMap(\.ioBufferDurationMs).last,
             sampleRateHz: samples.compactMap(\.sampleRateHz).last,
             activeRouteSummary: samples.compactMap(\.activeRouteSummary).last,

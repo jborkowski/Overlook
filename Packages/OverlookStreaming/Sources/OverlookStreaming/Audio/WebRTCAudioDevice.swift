@@ -3,9 +3,118 @@ import Foundation
 import AudioUnit
 import CoreAudio
 import Darwin
+import OverlookDevice
 import Synchronization
 import OverlookWebRTCBridge
 @preconcurrency import WebRTC
+
+private final class CaptureProcessingWorker: @unchecked Sendable {
+    static let chunkFrames: Int = 480
+    private static let ringCapacityFrames: UInt32 = 16_384
+    private static let int16ToFloatScale: Float = 1.0 / 32768.0
+    private static let floatToInt16Scale: Float = 32767.0
+
+    private let context: OpaquePointer
+    private let processor: AUSoundIsolationProcessor
+    private let stopRequested = Atomic<Bool>(false)
+    private var thread: pthread_t?
+
+    init(context: OpaquePointer, processor: AUSoundIsolationProcessor) {
+        self.context = context
+        self.processor = processor
+    }
+
+    func start() {
+        guard thread == nil else { return }
+        stopRequested.store(false, ordering: .releasing)
+        OverlookSetCaptureRingEnabled(context, true, Self.ringCapacityFrames)
+
+        var attr = pthread_attr_t()
+        pthread_attr_init(&attr)
+        pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0)
+        let retained = Unmanaged.passRetained(self).toOpaque()
+        var createdThread: pthread_t?
+        let status = pthread_create(&createdThread, &attr, { rawSelf in
+            let worker = Unmanaged<CaptureProcessingWorker>.fromOpaque(rawSelf).takeRetainedValue()
+            worker.runLoop()
+            return nil
+        }, retained)
+        pthread_attr_destroy(&attr)
+        if status == 0 {
+            thread = createdThread
+        } else {
+            Unmanaged<CaptureProcessingWorker>.fromOpaque(retained).release()
+            OverlookSetCaptureRingEnabled(context, false, 0)
+        }
+    }
+
+    func stop() {
+        OverlookSetCaptureRingEnabled(context, false, 0)
+        stopRequested.store(true, ordering: .releasing)
+        OverlookCaptureRingWake(context)
+        if let createdThread = thread {
+            pthread_join(createdThread, nil)
+            thread = nil
+        }
+    }
+
+    private func runLoop() {
+        let frames = Self.chunkFrames
+        let pcmBuffer = UnsafeMutablePointer<Int16>.allocate(capacity: frames)
+        let floatBuffer = UnsafeMutablePointer<Float>.allocate(capacity: frames)
+        let abl = UnsafeMutablePointer<AudioBufferList>.allocate(capacity: 1)
+        defer {
+            pcmBuffer.deallocate()
+            floatBuffer.deallocate()
+            abl.deallocate()
+        }
+
+        abl.pointee.mNumberBuffers = 1
+        abl.pointee.mBuffers = AudioBuffer(
+            mNumberChannels: 1,
+            mDataByteSize: UInt32(frames * MemoryLayout<Int16>.size),
+            mData: UnsafeMutableRawPointer(pcmBuffer)
+        )
+
+        var sampleTime: Float64 = 0
+        let frameCountU32 = UInt32(frames)
+        let waitTimeoutNs: UInt64 = 50_000_000
+
+        while !stopRequested.load(ordering: .acquiring) {
+            let seq = OverlookCaptureRingSignalSeq(context)
+            var processedAny = false
+            while !stopRequested.load(ordering: .acquiring) {
+                let popped = OverlookCaptureRingPop(context, pcmBuffer, frameCountU32)
+                guard popped == frameCountU32 else { break }
+                processedAny = true
+
+                for i in 0..<frames {
+                    floatBuffer[i] = Float(pcmBuffer[i]) * Self.int16ToFloatScale
+                }
+
+                _ = processor.process(inPlace: floatBuffer, count: frames)
+
+                for i in 0..<frames {
+                    let clamped = min(1.0, max(-1.0, floatBuffer[i]))
+                    pcmBuffer[i] = Int16((clamped * Self.floatToInt16Scale).rounded())
+                }
+
+                var flags: AudioUnitRenderActionFlags = []
+                var timestamp = AudioTimeStamp()
+                timestamp.mSampleTime = sampleTime
+                timestamp.mHostTime = mach_absolute_time()
+                timestamp.mFlags = [.sampleTimeValid, .hostTimeValid]
+                sampleTime += Float64(frames)
+
+                _ = OverlookDeliverRecordedData(context, &flags, &timestamp, 1, frameCountU32, abl)
+            }
+
+            if !processedAny && !stopRequested.load(ordering: .acquiring) {
+                OverlookCaptureRingWait(context, seq, waitTimeoutNs)
+            }
+        }
+    }
+}
 
 private final class SendableResultBox<T>: @unchecked Sendable {
     var value: T
@@ -20,6 +129,8 @@ private struct AudioDeviceState: @unchecked Sendable {
 
     var inputDeviceUID: String?
     var outputDeviceUID: String?
+    var noiseCancellationMode: MicrophoneNoiseCancellationMode = .off
+    var activeMicProcessingLatencyMs: Double?
 
     var isInitialized: Bool = false
     var isPlayoutInitialized: Bool = false
@@ -57,8 +168,14 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
     private var inputBufferList: UnsafeMutablePointer<AudioBufferList>?
     private var inputBufferData: UnsafeMutableRawPointer?
     private var inputBufferCapacityFrames: UInt32 = 0
+    private var soundIsolationProcessor: AUSoundIsolationProcessor?
+    private var captureWorker: CaptureProcessingWorker?
 
-    public init(inputDeviceUID: String?, outputDeviceUID: String?) {
+    public init(
+        inputDeviceUID: String?,
+        outputDeviceUID: String?,
+        noiseCancellationMode: MicrophoneNoiseCancellationMode = .off
+    ) {
         self.callbackContext = OverlookCreateAudioCallbackContext()
         super.init()
         let normalizedInput = inputDeviceUID?.isEmpty == true ? nil : inputDeviceUID
@@ -66,10 +183,15 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         stateLock.withLock { state in
             state.inputDeviceUID = normalizedInput
             state.outputDeviceUID = normalizedOutput
+            state.noiseCancellationMode = noiseCancellationMode
         }
     }
 
     deinit {
+        captureWorker?.stop()
+        captureWorker = nil
+        soundIsolationProcessor?.releaseResources()
+        soundIsolationProcessor = nil
         if let unit = outputUnit {
             _ = AudioOutputUnitStop(unit)
             AudioUnitUninitialize(unit)
@@ -139,6 +261,14 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
 
     public var activeOutputDeviceID: AudioDeviceID {
         stateLock.withLock { $0.activeOutputDeviceID }
+    }
+
+    public var activeMicProcessingLatencyMs: Double? {
+        stateLock.withLock { $0.activeMicProcessingLatencyMs }
+    }
+
+    public var noiseCancellationMode: MicrophoneNoiseCancellationMode {
+        stateLock.withLock { $0.noiseCancellationMode }
     }
 
     // MARK: - RTCAudioDevice Properties
@@ -279,6 +409,18 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         }
     }
 
+    public func setNoiseCancellationMode(_ mode: MicrophoneNoiseCancellationMode) {
+        performOnADMThreadAsync {
+            let previous = self.stateLock.withLock { state -> MicrophoneNoiseCancellationMode in
+                let old = state.noiseCancellationMode
+                state.noiseCancellationMode = mode
+                return old
+            }
+            guard previous != mode else { return }
+            self.reconfigureSoundIsolationOnADMThread()
+        }
+    }
+
     public func handleCoreAudioServiceRestarted() {
         performOnADMThreadAsync {
             guard self.isInitialized else { return }
@@ -401,6 +543,7 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
             state.activeOutputDeviceID = AudioDeviceID(kAudioObjectUnknown)
             state.activeInputBufferFrames = 0
             state.activeOutputBufferFrames = 0
+            state.activeMicProcessingLatencyMs = nil
         }
     }
 
@@ -621,6 +764,7 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
             state.isRecordingInitialized = true
             state.wantsRecordingInitialized = true
         }
+        prepareSoundIsolationOnADMThread(sampleRate: sampleRate, channels: chosenChannels)
 
         if notifyParametersChange, let delegate = snapshot.delegate {
             let isOnADM = self.stateLock.withLock { state -> Bool in
@@ -649,8 +793,10 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         if let delegate = snapshot.delegate {
             OverlookSetRecordingCallbackState(ctx, unit, delegate.deliverRecordedData)
         }
+        startCaptureWorkerIfNeededOnADMThread(context: ctx)
         let status = AudioOutputUnitStart(unit)
         guard status == noErr else {
+            stopCaptureWorkerOnADMThread()
             OverlookSetRecordingCallbackState(ctx, unit, nil)
             return false
         }
@@ -663,6 +809,7 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
 
     private func stopRecordingOnADMThread() -> Bool {
         guard let unit = inputUnit else {
+            stopCaptureWorkerOnADMThread()
             if let ctx = callbackContext {
                 OverlookSetRecordingCallbackState(ctx, nil, nil)
             }
@@ -671,18 +818,88 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         }
         let wasRecording = stateLock.withLock { $0.isRecording }
         if !wasRecording {
+            stopCaptureWorkerOnADMThread()
             if let ctx = callbackContext {
                 OverlookSetRecordingCallbackState(ctx, unit, nil)
             }
             return true
         }
         let status = AudioOutputUnitStop(unit)
+        stopCaptureWorkerOnADMThread()
         if let ctx = callbackContext {
             OverlookSetRecordingCallbackState(ctx, unit, nil)
         }
         guard status == noErr else { return false }
         stateLock.withLock { $0.isRecording = false }
         return true
+    }
+
+    private func prepareSoundIsolationOnADMThread(sampleRate: Double, channels: Int) {
+        let mode = stateLock.withLock { $0.noiseCancellationMode }
+        releaseSoundIsolationOnADMThread()
+
+        guard channels == 1,
+              abs(sampleRate - AUSoundIsolationProcessor.supportedSampleRate) <= 1.0,
+              let soundType = AUSoundIsolationProcessor.SoundType.from(mode: mode) else {
+            return
+        }
+
+        if let processor = try? AUSoundIsolationProcessor(soundType: soundType, sampleRate: sampleRate) {
+            soundIsolationProcessor = processor
+            stateLock.withLock { $0.activeMicProcessingLatencyMs = processor.isBypassed ? nil : processor.reportedLatencyMs }
+        }
+    }
+
+    private func releaseSoundIsolationOnADMThread() {
+        stopCaptureWorkerOnADMThread()
+        soundIsolationProcessor?.releaseResources()
+        soundIsolationProcessor = nil
+        stateLock.withLock { $0.activeMicProcessingLatencyMs = nil }
+    }
+
+    private func startCaptureWorkerIfNeededOnADMThread(context: OpaquePointer) {
+        guard captureWorker == nil,
+              let processor = soundIsolationProcessor,
+              !processor.isBypassed else {
+            return
+        }
+        processor.reset()
+        let worker = CaptureProcessingWorker(context: context, processor: processor)
+        captureWorker = worker
+        worker.start()
+    }
+
+    private func stopCaptureWorkerOnADMThread() {
+        if let worker = captureWorker {
+            worker.stop()
+            captureWorker = nil
+        } else if let ctx = callbackContext {
+            OverlookSetCaptureRingEnabled(ctx, false, 0)
+        }
+    }
+
+    private func reconfigureSoundIsolationOnADMThread() {
+        let snapshot = stateLock.withLock { $0 }
+        guard snapshot.isRecordingInitialized else {
+            releaseSoundIsolationOnADMThread()
+            return
+        }
+        if snapshot.isRecording, let unit = inputUnit {
+            // Quiesce the RT callback before resetting ring indices or disposing the previous AU.
+            _ = AudioOutputUnitStop(unit)
+            stopCaptureWorkerOnADMThread()
+            prepareSoundIsolationOnADMThread(sampleRate: snapshot.inputSampleRate, channels: snapshot.inputChannels)
+            if let ctx = callbackContext {
+                startCaptureWorkerIfNeededOnADMThread(context: ctx)
+            }
+            if AudioOutputUnitStart(unit) != noErr {
+                stopCaptureWorkerOnADMThread()
+                stateLock.withLock { $0.isRecording = false }
+            }
+        } else {
+            stopCaptureWorkerOnADMThread()
+            prepareSoundIsolationOnADMThread(sampleRate: snapshot.inputSampleRate, channels: snapshot.inputChannels)
+        }
     }
 
     private func recreateUnitsInPlace(recreateOutput: Bool, recreateInput: Bool) -> Bool {
@@ -752,6 +969,7 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
     }
 
     private func disposeInputUnit() {
+        releaseSoundIsolationOnADMThread()
         if let unit = inputUnit {
             AudioUnitUninitialize(unit)
             AudioComponentInstanceDispose(unit)

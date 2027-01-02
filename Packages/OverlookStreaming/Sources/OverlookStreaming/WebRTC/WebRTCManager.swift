@@ -18,12 +18,79 @@ import QuartzCore
 import AVFoundation
 #endif
 import Network
+#if os(visionOS)
+import os
+#endif
 import Observation
 import Synchronization
 import OverlookFoundation
 import OverlookDevice
 #if os(macOS)
 import OverlookWebRTCBridge
+#endif
+
+#if os(visionOS)
+/// Bridges `LKRTCDefaultAudioProcessingModule`'s weak `capturePostProcessingDelegate` to a
+/// dynamically swappable `AUSoundIsolationProcessor` without blocking the audio thread.
+final class VisionOSCapturePostProcessor: NSObject, RTCAudioCustomProcessingDelegate, @unchecked Sendable {
+    private var lock = os_unfair_lock()
+    private var processor: AUSoundIsolationProcessor?
+    private var lastSampleRate: Int = Int(AUSoundIsolationProcessor.supportedSampleRate)
+    private var lastChannels: Int = 1
+
+    var activeLatencyMs: Double? {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        guard let processor, !processor.isBypassed else { return nil }
+        return processor.reportedLatencyMs
+    }
+
+    func swapProcessor(_ newProcessor: AUSoundIsolationProcessor?) {
+        let sampleRate: Int
+        let channels: Int
+        let previous: AUSoundIsolationProcessor?
+        os_unfair_lock_lock(&lock)
+        sampleRate = lastSampleRate
+        channels = lastChannels
+        previous = processor
+        processor = nil
+        os_unfair_lock_unlock(&lock)
+
+        previous?.releaseResources()
+
+        if let newProcessor {
+            newProcessor.audioProcessingInitialize(sampleRate: sampleRate, channels: channels)
+            os_unfair_lock_lock(&lock)
+            processor = newProcessor
+            os_unfair_lock_unlock(&lock)
+        }
+    }
+
+    func audioProcessingInitialize(sampleRate sampleRateHz: Int, channels: Int) {
+        os_unfair_lock_lock(&lock)
+        lastSampleRate = sampleRateHz
+        lastChannels = channels
+        let active = processor
+        os_unfair_lock_unlock(&lock)
+        active?.audioProcessingInitialize(sampleRate: sampleRateHz, channels: channels)
+    }
+
+    func audioProcessingProcess(audioBuffer: RTCAudioBuffer) {
+        guard os_unfair_lock_trylock(&lock) else { return }
+        let active = processor
+        if let active, !active.isBypassed, audioBuffer.channels >= 1, audioBuffer.frames > 0 {
+            _ = active.process(inPlace: audioBuffer.rawBuffer(forChannel: 0), count: Int(audioBuffer.frames))
+        }
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func audioProcessingRelease() {
+        os_unfair_lock_lock(&lock)
+        let active = processor
+        os_unfair_lock_unlock(&lock)
+        active?.audioProcessingRelease()
+    }
+}
 #endif
 
 #if canImport(WebRTC) || canImport(LiveKitWebRTC)
@@ -97,6 +164,10 @@ public final class WebRTCManager: NSObject, InputTransport {
     @ObservationIgnored var hasRegisteredNativeAudioDelegates = false
     @ObservationIgnored var persistedPreferredInputUID: String?
     @ObservationIgnored var isHandlingMediaServicesReset = false
+#endif
+#if os(visionOS)
+    @ObservationIgnored var visionOSAudioProcessingModule: RTCDefaultAudioProcessingModule?
+    @ObservationIgnored let visionOSCapturePostProcessor = VisionOSCapturePostProcessor()
 #endif
     @ObservationIgnored var videoTrack: RTCVideoTrack?
     @ObservationIgnored var isVideoRendererAttached = false
@@ -223,13 +294,24 @@ public final class WebRTCManager: NSObject, InputTransport {
         if factory == nil {
             // Keep the native audio unit off until playback or a permitted mic is requested.
             RTCAudioSession.sharedInstance().useManualAudio = true
+            let mode = preferredAudio.noiseCancellationMode
+            let apmConfig = RTCAudioProcessingConfig()
+            apmConfig.isNoiseSuppressionEnabled = (mode == .webrtcNS)
+            let apm = RTCDefaultAudioProcessingModule(
+                config: apmConfig,
+                capturePostProcessingDelegate: visionOSCapturePostProcessor,
+                renderPreProcessingDelegate: nil
+            )
+            visionOSAudioProcessingModule = apm
+            applyVisionOSNoiseCancellationMode(mode)
+
             let decoderFactory = RTCDefaultVideoDecoderFactory()
             let visionFactory = RTCPeerConnectionFactory(
                 audioDeviceModuleType: .audioEngine,
                 bypassVoiceProcessing: false,
                 encoderFactory: nil,
                 decoderFactory: decoderFactory,
-                audioProcessingModule: nil
+                audioProcessingModule: apm
             )
             visionFactory.audioDeviceModule.observer = self
             visionFactory.audioDeviceModule.duckingLevel = .min

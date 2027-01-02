@@ -115,22 +115,49 @@ public struct KVMAddress: Equatable, Sendable {
     }
 }
 
+public enum MicrophoneNoiseCancellationMode: String, CaseIterable, Codable, Sendable {
+    case off
+    case webrtcNS
+    case voiceIsolation
+    case highQualityVoiceIsolation
+
+    public var displayName: String {
+        switch self {
+        case .off:
+            return "Off (Raw)"
+        case .webrtcNS:
+            return "WebRTC NS"
+        case .voiceIsolation:
+            return "Voice Isolation"
+        case .highQualityVoiceIsolation:
+            return "HQ Voice Isolation"
+        }
+    }
+
+    public var usesSoundIsolation: Bool {
+        self == .voiceIsolation || self == .highQualityVoiceIsolation
+    }
+}
+
 public struct ConnectionAudioPreferences: Codable, Equatable, Sendable {
     public var playback = false
     public var microphone = false
     public var volume = 1.0
     public var preferredInputUID: String?
+    public var noiseCancellationMode: MicrophoneNoiseCancellationMode = .off
 
     public init(
         playback: Bool = false,
         microphone: Bool = false,
         volume: Double = 1.0,
-        preferredInputUID: String? = nil
+        preferredInputUID: String? = nil,
+        noiseCancellationMode: MicrophoneNoiseCancellationMode = .off
     ) {
         self.playback = playback
         self.microphone = microphone
         self.volume = volume
         self.preferredInputUID = Self.normalizedInputUID(preferredInputUID)
+        self.noiseCancellationMode = noiseCancellationMode
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -138,6 +165,7 @@ public struct ConnectionAudioPreferences: Codable, Equatable, Sendable {
         case microphone
         case volume
         case preferredInputUID
+        case noiseCancellationMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -148,6 +176,10 @@ public struct ConnectionAudioPreferences: Codable, Equatable, Sendable {
         preferredInputUID = Self.normalizedInputUID(
             try container.decodeIfPresent(String.self, forKey: .preferredInputUID)
         )
+        noiseCancellationMode = try container.decodeIfPresent(
+            MicrophoneNoiseCancellationMode.self,
+            forKey: .noiseCancellationMode
+        ) ?? .off
     }
 
     public static func normalizedInputUID(_ uid: String?) -> String? {
@@ -180,13 +212,14 @@ public struct ConnectionAudioSettings {
     private var microphone: Bool?
     private var volume: Double?
     private var preferredInputUID: String??
+    private var noiseCancellationMode: MicrophoneNoiseCancellationMode?
 
     public init(defaults: UserDefaults) {
         self.defaults = defaults
     }
 
     public var hasPendingChanges: Bool {
-        playback != nil || microphone != nil || volume != nil || preferredInputUID != nil
+        playback != nil || microphone != nil || volume != nil || preferredInputUID != nil || noiseCancellationMode != nil
     }
 
     public func preferences(for device: KVMDevice?) -> ConnectionAudioPreferences {
@@ -197,6 +230,7 @@ public struct ConnectionAudioSettings {
         if let preferredInputUID {
             value.preferredInputUID = ConnectionAudioPreferences.normalizedInputUID(preferredInputUID)
         }
+        if let noiseCancellationMode { value.noiseCancellationMode = noiseCancellationMode }
         return value
     }
 
@@ -205,7 +239,8 @@ public struct ConnectionAudioSettings {
         playback: Bool? = nil,
         microphone: Bool? = nil,
         volume: Double? = nil,
-        preferredInputUID: String?? = nil
+        preferredInputUID: String?? = nil,
+        noiseCancellationMode: MicrophoneNoiseCancellationMode? = nil
     ) {
         if let playback { self.playback = playback }
         if let microphone { self.microphone = microphone }
@@ -213,6 +248,7 @@ public struct ConnectionAudioSettings {
         if let preferredInputUID {
             self.preferredInputUID = .some(ConnectionAudioPreferences.normalizedInputUID(preferredInputUID))
         }
+        if let noiseCancellationMode { self.noiseCancellationMode = noiseCancellationMode }
         if let device { select(device) }
     }
 

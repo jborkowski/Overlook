@@ -7,6 +7,8 @@
 
 #import <AudioUnit/AudioUnit.h>
 #import <Foundation/Foundation.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 #import <WebRTC/RTCMacros.h>
 
@@ -97,6 +99,33 @@ void OverlookSetRecordingCallbackState(
     OverlookAudioCallbackContext *context,
     AudioComponentInstance _Nullable inputUnit,
     RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) _Nullable block);
+
+void OverlookSetCaptureRingEnabled(
+    OverlookAudioCallbackContext *context,
+    bool enabled,
+    UInt32 ringCapacityFrames);
+
+UInt32 OverlookCaptureRingPop(
+    OverlookAudioCallbackContext *context,
+    int16_t *dst,
+    UInt32 frameCount);
+
+uint32_t OverlookCaptureRingSignalSeq(OverlookAudioCallbackContext *context);
+
+void OverlookCaptureRingWait(
+    OverlookAudioCallbackContext *context,
+    uint32_t lastSeenSeq,
+    uint64_t timeoutNs);
+
+void OverlookCaptureRingWake(OverlookAudioCallbackContext *context);
+
+OSStatus OverlookDeliverRecordedData(
+    OverlookAudioCallbackContext *context,
+    AudioUnitRenderActionFlags *ioActionFlags,
+    const AudioTimeStamp *inTimeStamp,
+    NSInteger inBusNumber,
+    UInt32 inNumberFrames,
+    const AudioBufferList *inputData);
 
 OSStatus OverlookPlayoutRenderCallback(
     void *inRefCon,

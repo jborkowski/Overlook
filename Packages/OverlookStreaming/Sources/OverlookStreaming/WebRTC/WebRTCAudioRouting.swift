@@ -360,8 +360,13 @@ extension WebRTCManager {
             }
             let useCustomAudioDevice = useCustomAudioDeviceForSystemDefault
                 || !(resolved.inputUID.isEmpty && resolved.outputUID.isEmpty)
+                || preferredAudio.noiseCancellationMode.usesSoundIsolation
             let audioDevice: WebRTCAudioDevice? = useCustomAudioDevice
-                ? WebRTCAudioDevice(inputDeviceUID: resolved.inputUID, outputDeviceUID: resolved.outputUID)
+                ? WebRTCAudioDevice(
+                    inputDeviceUID: resolved.inputUID,
+                    outputDeviceUID: resolved.outputUID,
+                    noiseCancellationMode: preferredAudio.noiseCancellationMode
+                )
                 : nil
             customAudioDevice = audioDevice
             factory = WebRTCFactoryBuilder.makeFactory(with: audioDevice)
@@ -516,6 +521,8 @@ extension WebRTCManager {
         if (micEnabled || preferredAudio.microphone), let inName { routeParts.append("In: \(inName)") }
         updated.activeRouteSummary = routeParts.isEmpty ? nil : routeParts.joined(separator: " | ")
         updated.isBluetoothHFPActive = resolved.isBluetoothHFPActive && (micEnabled || preferredAudio.microphone)
+        updated.micNoiseCancellationMode = preferredAudio.noiseCancellationMode.rawValue
+        updated.micProcessingLatencyMs = customAudioDevice?.activeMicProcessingLatencyMs
 #elseif os(iOS) || os(visionOS)
         let rtcSession = RTCAudioSession.sharedInstance()
         let session = AVAudioSession.sharedInstance()
@@ -541,6 +548,12 @@ extension WebRTCManager {
             route.outputs.contains(where: { $0.portType == .bluetoothHFP })
         )
         updated.isBluetoothHFPActive = hfpActive
+        updated.micNoiseCancellationMode = preferredAudio.noiseCancellationMode.rawValue
+#if os(visionOS)
+        updated.micProcessingLatencyMs = visionOSCapturePostProcessor.activeLatencyMs
+#else
+        updated.micProcessingLatencyMs = nil
+#endif
 #endif
         if updated != audioTelemetry {
             audioTelemetry = updated
@@ -558,6 +571,79 @@ extension WebRTCManager {
 
     public func audioPreferences(for device: KVMDevice?) -> ConnectionAudioPreferences {
         audioSettings.preferences(for: device)
+    }
+
+#if os(visionOS)
+    func applyVisionOSNoiseCancellationMode(_ mode: MicrophoneNoiseCancellationMode) {
+        if let apm = visionOSAudioProcessingModule {
+            let config = apm.config
+            config.isNoiseSuppressionEnabled = (mode == .webrtcNS)
+            apm.config = config
+        }
+        if let soundType = AUSoundIsolationProcessor.SoundType.from(mode: mode) {
+            let processor = try? AUSoundIsolationProcessor(soundType: soundType)
+            visionOSCapturePostProcessor.swapProcessor(processor)
+        } else {
+            visionOSCapturePostProcessor.swapProcessor(nil)
+        }
+    }
+#endif
+
+    public func setNoiseCancellationMode(_ mode: MicrophoneNoiseCancellationMode, for target: KVMDevice?) {
+        let previousMode = audioPreferences(for: target).noiseCancellationMode
+        audioSettings.update(for: target, noiseCancellationMode: mode)
+        let isCurrentOrUnbound = target == nil || target.map(isAudioTarget) == true
+        guard isCurrentOrUnbound else { return }
+
+#if os(visionOS)
+        applyVisionOSNoiseCancellationMode(mode)
+        refreshAudioHardwareTelemetry()
+#elseif os(macOS)
+        let webrtcNSToggled = (previousMode == .webrtcNS) != (mode == .webrtcNS)
+        let needsCustomForIsolation = mode.usesSoundIsolation && customAudioDevice == nil
+        if let customAudioDevice {
+            customAudioDevice.setNoiseCancellationMode(mode)
+        }
+        refreshAudioHardwareTelemetry()
+        if (webrtcNSToggled || needsCustomForIsolation),
+           micEnabled,
+           audioPeerConnection != nil,
+           let device = lastConnectedDevice {
+            if needsCustomForIsolation {
+                rebuildMacOSAudioFactoryIfNeeded(force: true, isMicRequested: true)
+            }
+            scheduleAudioHotSwapFallback(for: device)
+        }
+#elseif os(iOS)
+        let webrtcNSToggled = (previousMode == .webrtcNS) != (mode == .webrtcNS)
+        refreshAudioHardwareTelemetry()
+        if webrtcNSToggled,
+           micEnabled,
+           audioPeerConnection != nil,
+           let device = lastConnectedDevice,
+           !updatingAudio,
+           !isStreamPausedForBackground {
+            let generation = streamGeneration
+            updatingAudio = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    if self.streamGeneration == generation {
+                        self.updatingAudio = false
+                    }
+                }
+                do {
+                    try await self.configureAudio(for: device)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if self.streamGeneration == generation {
+                        self.audioFailed(error)
+                    }
+                }
+            }
+        }
+#endif
     }
 
     public func setPreferredInputUID(_ uid: String?, for target: KVMDevice?) {
@@ -1202,11 +1288,25 @@ extension WebRTCManager {
 #endif
     }
 
+    static func microphoneAudioOptionalConstraints(for mode: MicrophoneNoiseCancellationMode) -> [String: String] {
+        [
+            "googNoiseSuppression": mode == .webrtcNS ? "true" : "false",
+        ]
+    }
+
+    static func microphoneAudioConstraints(for mode: MicrophoneNoiseCancellationMode) -> RTCMediaConstraints {
+        RTCMediaConstraints(
+            mandatoryConstraints: nil,
+            optionalConstraints: microphoneAudioOptionalConstraints(for: mode)
+        )
+    }
+
     private func setupLocalMicrophoneTrackIfNeeded(factory: RTCPeerConnectionFactory, peerConnection: RTCPeerConnection?) {
         guard localAudioTrack == nil else { return }
         guard let peerConnection else { return }
 
-        let audioSource = factory.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
+        let constraints = Self.microphoneAudioConstraints(for: preferredAudio.noiseCancellationMode)
+        let audioSource = factory.audioSource(with: constraints)
         let audioTrack = factory.audioTrack(with: audioSource, trackId: "audio0")
         localAudioTrack = audioTrack
         localAudioSender = peerConnection.add(audioTrack, streamIds: ["stream0"])

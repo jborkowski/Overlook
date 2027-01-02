@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import OverlookDevice
 
 @main
 struct AudioPipelineBenchmark {
@@ -32,7 +33,8 @@ struct AudioPipelineBenchmark {
                         totp: resolved.totp,
                         trials: args.trials,
                         steadyDurationSec: args.durationSec,
-                        useCustomAudioDeviceForSystemDefault: false
+                        useCustomAudioDeviceForSystemDefault: false,
+                        micNoiseCancellationMode: args.micNoiseCancellationMode
                     )
                     liveReportA = armA
                     printLiveReport(armA)
@@ -47,7 +49,8 @@ struct AudioPipelineBenchmark {
                         totp: resolved.totp,
                         trials: args.trials,
                         steadyDurationSec: args.durationSec,
-                        useCustomAudioDeviceForSystemDefault: true
+                        useCustomAudioDeviceForSystemDefault: true,
+                        micNoiseCancellationMode: args.micNoiseCancellationMode
                     )
                     liveReportB = armB
                     printLiveReport(armB)
@@ -62,7 +65,8 @@ struct AudioPipelineBenchmark {
                         totp: resolved.totp,
                         trials: args.trials,
                         steadyDurationSec: args.durationSec,
-                        useCustomAudioDeviceForSystemDefault: args.customADM
+                        useCustomAudioDeviceForSystemDefault: args.customADM,
+                        micNoiseCancellationMode: args.micNoiseCancellationMode
                     )
                     if args.customADM {
                         liveReportB = report
@@ -102,6 +106,7 @@ struct AudioPipelineBenchmark {
         var shouldRunLive = false
         var customADM = false
         var ab = false
+        var micNoiseCancellationMode: MicrophoneNoiseCancellationMode = .off
         var trials = 5
         var durationSec = 10.0
         var loopbackDurationSec = 2.5
@@ -123,6 +128,14 @@ struct AudioPipelineBenchmark {
                 args.customADM = true
             case "--ab":
                 args.ab = true
+            case "--mic-nc":
+                i += 1
+                guard i < raw.count,
+                      let mode = MicrophoneNoiseCancellationMode(rawValue: raw[i]) else {
+                    let valid = MicrophoneNoiseCancellationMode.allCases.map(\.rawValue).joined(separator: "|")
+                    throw ArgumentError("Invalid value for --mic-nc (expected \(valid))")
+                }
+                args.micNoiseCancellationMode = mode
             case "--host":
                 i += 1
                 guard i < raw.count else { throw ArgumentError("Missing value for --host") }
@@ -203,6 +216,7 @@ struct AudioPipelineBenchmark {
           --host <host>              Run authenticated live KVM 5-step audio/mic benchmark
           --custom-adm               Use WebRTCAudioDevice for System Default (Arm B)
           --ab                       Run Arm A (stock AudioDeviceMac) then Arm B (WebRTCAudioDevice)
+          --mic-nc <mode>            Mic noise cancellation: off|webrtcNS|voiceIsolation|highQualityVoiceIsolation
 
         Live KVM Options:
           --port <port>              KVM HTTPS/WSS port (default: 443 or OVERLOOK_BENCH_PORT)
@@ -331,7 +345,7 @@ struct AudioPipelineBenchmark {
 
     private static func printLiveReport(_ r: LiveKVMBenchmarkReport) {
         print("\n=== AudioPipelineBenchmark (Live KVM: \(r.host):\(r.port)) ===")
-        print("Timestamp: \(r.timestampISO8601) | video_mode=\(r.videoMode) | ADM=\(r.admLabel) | trials=\(r.trialsRequested) | duration=\(r.steadyStateDurationSec)s")
+        print("Timestamp: \(r.timestampISO8601) | video_mode=\(r.videoMode) | ADM=\(r.admLabel) | micNC=\(r.micNoiseCancellationMode) | trials=\(r.trialsRequested) | duration=\(r.steadyStateDurationSec)s")
 
         if let sdp = r.opusSdpCheck {
             print("\n[Live Janus Opus SDP Negotiation Verification]")

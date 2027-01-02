@@ -24,6 +24,35 @@ struct AudioPreferencesTests {
         #expect(decoded.microphone == false)
         #expect(decoded.volume == 0.8)
         #expect(decoded.preferredInputUID == nil)
+        #expect(decoded.noiseCancellationMode == .off)
+    }
+
+    @Test(arguments: MicrophoneNoiseCancellationMode.allCases)
+    func noiseCancellationModeRoundTripsInPreferencesAndSettings(mode: MicrophoneNoiseCancellationMode) throws {
+        let prefs = ConnectionAudioPreferences(
+            playback: true,
+            microphone: true,
+            volume: 0.75,
+            preferredInputUID: "mic-1",
+            noiseCancellationMode: mode
+        )
+        let data = try JSONEncoder().encode(prefs)
+        let decoded = try JSONDecoder().decode(ConnectionAudioPreferences.self, from: data)
+        #expect(decoded == prefs)
+        #expect(decoded.noiseCancellationMode == mode)
+
+        let suite = "Overlook.AudioNC.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let device = makeDevice()
+        var settings = ConnectionAudioSettings(defaults: defaults)
+        settings.update(for: nil, noiseCancellationMode: mode)
+        #expect(settings.hasPendingChanges)
+        #expect(settings.preferences(for: device).noiseCancellationMode == mode)
+        settings.select(device)
+        #expect(!settings.hasPendingChanges)
+        #expect(ConnectionAudioPreferences.load(for: device, from: defaults).noiseCancellationMode == mode)
     }
 
     @Test func preferredInputUIDRoundTripsAndNormalizesEmptyStrings() throws {

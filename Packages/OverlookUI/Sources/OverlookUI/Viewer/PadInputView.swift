@@ -183,6 +183,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     #if os(visionOS)
     var keyboardStatus: VisionKeyboardStatus?
     private lazy var actionMenu = UIEditMenuInteraction(delegate: self)
+    private var menuDelayAfterRing: Duration = .seconds(1)
     private var pendingMenu: Task<Void, Never>?
     private var nextPinchRightClick = false
     private var pendingRightClickClear = false
@@ -522,6 +523,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         panWhenZoomed = gestures.panWhenZoomed
         touchDrag.minimumPressDuration = gestures.dragDelay
         #if os(visionOS)
+        menuDelayAfterRing = .seconds(gestures.menuDelayAfterRing)
         rightDrag.minimumPressDuration = gestures.dragDelay
         holdButton = gestures.middleHold ? .middle : .right
         #else
@@ -890,8 +892,9 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     }
 
     private func sendTap(_ button: MouseButton, at point: CGPoint) {
-        inputManager?.sendVideoMouseTap(button: button, pointInView: viewport.unscaled(point, in: bounds.size),
-                                          viewSize: bounds.size, videoSize: videoSize)
+        guard let inputManager else { return }
+        inputManager.sendVideoMouseTap(button: button, pointInView: viewport.unscaled(point, in: bounds.size),
+                                       viewSize: bounds.size, videoSize: videoSize, dwellNs: inputManager.tapPulseDurationNs)
     }
 
     private func cancelDoubleTapHoldTimer() {
@@ -1075,8 +1078,8 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
             lastLongPressPoint = point
             lastLongPressTime = currentTime
             showHoldRing(at: cursor, color: Self.leftDragRingColor)
-            pendingMenu = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            pendingMenu = Task { [weak self, menuDelayAfterRing] in
+                do { try await Task.sleep(for: menuDelayAfterRing) } catch { return }
                 guard let self else { return }
                 pendingMenu = nil
                 hideHoldRing()
@@ -1308,6 +1311,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
                     }
                     let now = currentTime
                     #if os(visionOS)
+                    spatialClickState.configuration.firstTapMaxDuration = touchDrag.minimumPressDuration
                     let anchor = PinchAnchor(origin: point, cursor: pointerModel.virtualPosition)
                     pinchAnchor = anchor
                     let anchorTarget: CGPoint? = anchor.target
@@ -1803,10 +1807,8 @@ final class PadInputTestSession {
         touchMode: PadTouchMode = .trackpad,
         isKeyboardCaptureEnabled: Bool = true,
         isMouseCaptureEnabled: Bool = true,
-        tapPulseDurationNs: UInt64 = 0,
-        nextPinchRightClick: Bool = false
+        tapPulseDurationNs: UInt64 = 0
     ) {
-        self.nextPinchRightClick = nextPinchRightClick
         inputManager.setup(with: transport)
         inputManager.transportMode = .webRTC
         inputManager.tapPulseDurationNs = tapPulseDurationNs
@@ -1874,7 +1876,7 @@ final class PadInputTestSession {
                 return .mouseMove(x: x, y: y)
             case "keyboard":
                 guard case .int(let code) = event.data["keyCode"],
-                      case .bool(let isDown) = event.data["isDown"],
+                      case .bool(let isDown) = event.data["isKeyDown"],
                       case .int(let modifiers) = event.data["modifiers"] else { return nil }
                 let hidKey = UInt16(exactly: code).flatMap { KeyboardHID.hidName(forKeyCode: $0) }
                 return .keyboard(hidKey: hidKey, keyCode: code, isDown: isDown, modifiers: modifiers)

@@ -35,6 +35,8 @@ Slide two fingers on the screen or trackpad to scroll the remote computer. Pinch
 
 In **Settings → Mouse**, adjust scroll speed and, on iPad and Vision Pro, pointer speed and hold time. **Momentum scrolling** is saved separately for each connected KVM. Turn it off if a flick scrolls too far on a particular computer.
 
+On Vision Pro, increase **Hold to drag** if the ring appears before you finish clicking. Release before the ring to click, or move after it appears to drag. **Menu delay after ring** adds time before Copy Screen Text, Paste, and Right-Click appear. The defaults are 0.5 seconds to the ring and 1 more second to the menu.
+
 For middle-button dragging:
 
 - **iPad:** Hold three fingers until the purple ring appears, then drag. A quick three-finger tap still middle-clicks.

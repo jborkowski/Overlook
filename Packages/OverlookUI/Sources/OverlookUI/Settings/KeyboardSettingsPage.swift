@@ -463,11 +463,22 @@ private struct ViewerGestureSettings: View {
                 }
             }
             Picker("Hold to drag", selection: gestures.$dragDelay) {
+                #if os(visionOS)
+                ForEach([0.15, 0.25, 0.4, 0.5, 0.75, 1], id: \.self) { delay in
+                    Text("\(delay.formatted()) s").tag(delay)
+                }
+                #else
                 Text("Fast (0.15 s)").tag(0.15)
                 Text("Standard (0.25 s)").tag(0.25)
                 Text("Slow (0.4 s)").tag(0.4)
+                #endif
             }
             #if os(visionOS)
+            Picker("Menu delay after ring", selection: gestures.$menuDelayAfterRing) {
+                ForEach([0.4, 0.75, 1, 1.5, 2, 3], id: \.self) { delay in
+                    Text("\(delay.formatted()) s").tag(delay)
+                }
+            }
             Picker("Two-hand hold", selection: gestures.$middleHold) {
                 Text("Right drag").tag(false)
                 Text("Middle drag").tag(true)
@@ -479,7 +490,7 @@ private struct ViewerGestureSettings: View {
             Text("Touch gestures")
         } footer: {
             #if os(visionOS)
-            Text("Move when the ring appears to drag. Keep holding still for Copy Screen Text, Paste, and Right-Click.")
+            Text("Release before the ring to click. Move after the ring to drag. Hold still for \((gestures.dragDelay + gestures.menuDelayAfterRing).formatted()) s total to show Copy Screen Text, Paste, and Right-Click.")
             #else
             Text("Pointer speed applies to Trackpad mode. Hold until the ring appears, then move to drag.")
             #endif

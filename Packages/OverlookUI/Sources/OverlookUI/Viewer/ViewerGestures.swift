@@ -8,11 +8,13 @@ struct ViewerGesturePreferences: DynamicProperty {
     #if os(macOS)
     @AppStorage("overlook.trackpadMiddleDrag") var threeFingerDrag = false
     #else
-    @AppStorage("overlook.dragDelay") var dragDelay = 0.25
     @AppStorage("overlook.trackpadSpeed") var trackpadSpeed = 1.0
     #if os(visionOS)
+    @AppStorage("overlook.dragDelay") var dragDelay = 0.5
+    @AppStorage("overlook.menuDelayAfterRing") var menuDelayAfterRing = 1.0
     @AppStorage("overlook.middleHold") var middleHold = false
     #else
+    @AppStorage("overlook.dragDelay") var dragDelay = 0.25
     @AppStorage("overlook.threeFingerDrag") var threeFingerDrag = true
     #endif
     #endif

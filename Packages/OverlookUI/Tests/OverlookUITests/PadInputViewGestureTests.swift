@@ -119,11 +119,11 @@ struct PadInputViewGestureTests {
 
     @Test func resigningOrDisablingKeyboardCaptureReleasesHeldHardwareKeys() {
         let session = PadInputTestSession()
-        let keyA = SyntheticKey(keyCode: .keyboardA, characters: "a")
+        let shiftedA = SyntheticKey(keyCode: .keyboardA, modifierFlags: .shift, characters: "A")
         let keyShift = SyntheticKey(keyCode: .keyboardLeftShift, modifierFlags: .shift)
 
         #expect(session.container.handleHardwareKey(keyShift, isDown: true))
-        #expect(session.container.handleHardwareKey(keyA, isDown: true))
+        #expect(session.container.handleHardwareKey(shiftedA, isDown: true))
         #expect(session.keyboardEvents.filter {
             if case .keyboard(_, _, let isDown, _) = $0 { return isDown }
             return false
@@ -142,6 +142,7 @@ struct PadInputViewGestureTests {
         // Also verify explicit key-up via handleHardwareKey succeeds when capture is disabled.
         session.clearEvents()
         session.configure(isKeyboardCaptureEnabled: true)
+        let keyA = SyntheticKey(keyCode: .keyboardA, characters: "a")
         #expect(session.container.handleHardwareKey(keyA, isDown: true))
         session.inputManager.isKeyboardCaptureEnabled = false
         #expect(session.container.handleHardwareKey(keyA, isDown: false))
@@ -149,6 +150,27 @@ struct PadInputViewGestureTests {
     }
 
     #if os(visionOS)
+    @Test func stationaryReleaseClicksOnlyBeforeTheConfiguredHoldDelay() {
+        let session = PadInputTestSession()
+        var now: TimeInterval = 0
+        session.container.currentTimeForTesting = { now }
+        let point = CGPoint(x: 300, y: 300)
+
+        for (type, delay) in [(UITouch.TouchType.direct, 0.5), (.indirect, 0.75)] {
+            session.container.touchDrag.minimumPressDuration = delay
+            for duration in [delay - 0.05, delay + 0.05] {
+                session.clearEvents()
+                now += 1
+                let touch = SyntheticTouch(type: type, location: point)
+                session.container.touchesBegan([touch], with: nil)
+                now += duration
+                touch.update(location: point, phase: .ended)
+                session.container.touchesEnded([touch], with: nil)
+                #expect(session.mouseButtonEvents.count == (duration < delay ? 2 : 0))
+            }
+        }
+    }
+
     @Test func pinchAndHoldMenuIdentifiesPasteToVisionOS() throws {
         let session = PadInputTestSession()
         let menu = try #require(session.container.editMenuInteraction(
@@ -196,7 +218,9 @@ struct PadInputViewGestureTests {
     }
 
     @Test func nextPinchRightClickEmitsSingleRightTapAndClearsFlag() {
-        let session = PadInputTestSession(touchMode: .trackpad, nextPinchRightClick: true)
+        let session = PadInputTestSession(touchMode: .trackpad)
+        session.nextPinchRightClick = true
+        session.configure()
         var now: TimeInterval = 1.0
         session.container.currentTimeForTesting = { now }
 

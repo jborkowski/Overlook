@@ -194,10 +194,11 @@ public final class CodeVADSideChainProcessor: AudioCaptureProcessor, @unchecked 
 
         var speechFlag: Int32 = 0
         let rawProbability = code_vad_push_frame(vad, frame16k, &speechFlag)
-        let probability = rawProbability.isFinite ? min(1.0, max(0.0, rawProbability)) : 0.0
+        let clamped = rawProbability.isFinite ? min(1.0, max(0.0, rawProbability)) : 0.0
+        let probability: Float = clamped == 0.0 ? 0.0 : clamped
         let isSpeech = (speechFlag != 0) || (probability >= threshold)
 
-        let packed = probability.bitPattern | (isSpeech ? Self.speechBitMask : 0)
+        let packed = (probability.bitPattern & Self.probabilityBitMask) | (isSpeech ? Self.speechBitMask : 0)
         latestActivityBits.store(packed, ordering: .releasing)
 
         if gateEnabled {

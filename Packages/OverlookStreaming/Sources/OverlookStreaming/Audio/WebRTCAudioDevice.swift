@@ -189,10 +189,11 @@ public final class WebRTCAudioDevice: NSObject, RTCAudioDevice, @unchecked Senda
         super.init()
         let normalizedInput = inputDeviceUID?.isEmpty == true ? nil : inputDeviceUID
         let normalizedOutput = outputDeviceUID?.isEmpty == true ? nil : outputDeviceUID
-        var normalizedFlags = featureFlags
-        if normalizedFlags.codeVADSilenceGate {
-            normalizedFlags.codeVADActivityMonitor = true
-        }
+        let normalizedFlags = AudioFeatureFlags(
+            micNoiseCancellation: featureFlags.micNoiseCancellation,
+            codeVADActivityMonitor: featureFlags.codeVADActivityMonitor,
+            codeVADSilenceGate: featureFlags.codeVADSilenceGate
+        )
         stateLock.withLock { state in
             state.inputDeviceUID = normalizedInput
             state.outputDeviceUID = normalizedOutput

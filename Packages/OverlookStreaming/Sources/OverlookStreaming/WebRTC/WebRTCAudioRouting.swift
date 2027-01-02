@@ -620,22 +620,31 @@ extension WebRTCManager {
             config.isNoiseSuppressionEnabled = (effectiveMode == .webrtcNS)
             apm.config = config
         }
-        let sessionRate = AVAudioSession.sharedInstance().sampleRate
-        let sampleRate = sessionRate > 0 ? sessionRate : visionOSCapturePostProcessor.currentSampleRate
-        let processor = AudioCapturePipelineFactory.make(
-            mode: mode,
-            flags: featureFlags,
-            sampleRate: sampleRate
-        )
-        visionOSCapturePostProcessor.swapProcessor(processor)
+        let flags = featureFlags
+        let hasActivePipeline = AudioCapturePipelineFactory.effectiveNoiseCancellationMode(mode, flags: flags).usesSoundIsolation
+            || flags.codeVADActivityMonitor
+            || flags.codeVADSilenceGate
+        if hasActivePipeline {
+            visionOSCapturePostProcessor.configure { sampleRateHz, channels in
+                guard channels == 1 else { return nil }
+                return AudioCapturePipelineFactory.make(
+                    mode: mode,
+                    flags: flags,
+                    sampleRate: Double(sampleRateHz)
+                )
+            }
+        } else {
+            visionOSCapturePostProcessor.configure(builder: nil)
+        }
     }
 #endif
 
     public func setFeatureFlags(_ flags: AudioFeatureFlags) {
-        var normalized = flags
-        if normalized.codeVADSilenceGate {
-            normalized.codeVADActivityMonitor = true
-        }
+        let normalized = AudioFeatureFlags(
+            micNoiseCancellation: flags.micNoiseCancellation,
+            codeVADActivityMonitor: flags.codeVADActivityMonitor,
+            codeVADSilenceGate: flags.codeVADSilenceGate
+        )
         let previous = featureFlags
         guard previous != normalized else { return }
         featureFlags = normalized
@@ -685,8 +694,11 @@ extension WebRTCManager {
            micEnabled,
            audioPeerConnection != nil,
            let device = lastConnectedDevice,
-           !updatingAudio,
            !isStreamPausedForBackground {
+            if updatingAudio {
+                audioNeedsReconcile = true
+                return
+            }
             let generation = streamGeneration
             updatingAudio = true
             Task { @MainActor [weak self] in
@@ -745,8 +757,11 @@ extension WebRTCManager {
            micEnabled,
            audioPeerConnection != nil,
            let device = lastConnectedDevice,
-           !updatingAudio,
            !isStreamPausedForBackground {
+            if updatingAudio {
+                audioNeedsReconcile = true
+                return
+            }
             let generation = streamGeneration
             updatingAudio = true
             Task { @MainActor [weak self] in

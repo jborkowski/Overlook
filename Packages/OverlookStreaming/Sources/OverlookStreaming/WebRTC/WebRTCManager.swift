@@ -35,19 +35,25 @@ import OverlookWebRTCBridge
 final class VisionOSCapturePostProcessor: NSObject, RTCAudioCustomProcessingDelegate, @unchecked Sendable {
     private var lock = os_unfair_lock()
     private var processor: (any AudioCaptureProcessor)?
+    private var builder: ((Int, Int) -> (any AudioCaptureProcessor)?)?
     private var lastSampleRate: Int = Int(AUSoundIsolationProcessor.supportedSampleRate)
     private var lastChannels: Int = 1
+
+    private var isSupportedFormatLocked: Bool {
+        lastChannels == 1 && abs(Double(lastSampleRate) - AUSoundIsolationProcessor.supportedSampleRate) <= 1.0
+    }
 
     var activeLatencyMs: Double? {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
-        guard let processor, !processor.isBypassed else { return nil }
+        guard isSupportedFormatLocked, let processor, !processor.isBypassed else { return nil }
         return processor.reportedLatencyMs
     }
 
     var latestSpeechActivity: SpeechActivitySnapshot? {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
+        guard isSupportedFormatLocked else { return nil }
         return processor?.latestSpeechActivity
     }
 
@@ -57,37 +63,43 @@ final class VisionOSCapturePostProcessor: NSObject, RTCAudioCustomProcessingDele
         return Double(lastSampleRate)
     }
 
-    func swapProcessor(_ newProcessor: (any AudioCaptureProcessor)?) {
+    func configure(builder: ((Int, Int) -> (any AudioCaptureProcessor)?)?) {
+        let previous: (any AudioCaptureProcessor)?
         let sampleRate: Int
         let channels: Int
-        let previous: (any AudioCaptureProcessor)?
+        let supported: Bool
         os_unfair_lock_lock(&lock)
+        self.builder = builder
         sampleRate = lastSampleRate
         channels = lastChannels
+        supported = isSupportedFormatLocked
         previous = processor
         processor = nil
         os_unfair_lock_unlock(&lock)
 
         previous?.releaseResources()
 
-        if let newProcessor {
-            if let iso = newProcessor as? AUSoundIsolationProcessor {
-                iso.audioProcessingInitialize(sampleRate: sampleRate, channels: channels)
-            } else {
-                newProcessor.reset()
-            }
-            os_unfair_lock_lock(&lock)
-            processor = newProcessor
-            os_unfair_lock_unlock(&lock)
+        guard supported, let builder, let rebuilt = builder(sampleRate, channels) else { return }
+        os_unfair_lock_lock(&lock)
+        if lastSampleRate == sampleRate, lastChannels == channels, !rebuilt.isBypassed {
+            processor = rebuilt
+        } else {
+            rebuilt.releaseResources()
         }
+        os_unfair_lock_unlock(&lock)
     }
 
     func audioProcessingInitialize(sampleRate sampleRateHz: Int, channels: Int) {
         os_unfair_lock_lock(&lock)
+        let formatChanged = (lastSampleRate != sampleRateHz) || (lastChannels != channels)
         lastSampleRate = sampleRateHz
         lastChannels = channels
-        if let iso = processor as? AUSoundIsolationProcessor {
-            iso.audioProcessingInitialize(sampleRate: sampleRateHz, channels: channels)
+        if !isSupportedFormatLocked {
+            processor?.releaseResources()
+            processor = nil
+        } else if processor == nil || processor?.isBypassed == true || formatChanged {
+            processor?.releaseResources()
+            processor = builder?(sampleRateHz, channels)
         } else {
             processor?.reset()
         }
@@ -97,7 +109,11 @@ final class VisionOSCapturePostProcessor: NSObject, RTCAudioCustomProcessingDele
     func audioProcessingProcess(audioBuffer: RTCAudioBuffer) {
         guard os_unfair_lock_trylock(&lock) else { return }
         let active = processor
-        if let active, !active.isBypassed, lastChannels == 1, audioBuffer.channels == 1, audioBuffer.frames > 0 {
+        if isSupportedFormatLocked,
+           let active,
+           !active.isBypassed,
+           audioBuffer.channels == 1,
+           audioBuffer.frames > 0 {
             _ = active.process(inPlace: audioBuffer.rawBuffer(forChannel: 0), count: Int(audioBuffer.frames))
         }
         os_unfair_lock_unlock(&lock)
@@ -106,6 +122,7 @@ final class VisionOSCapturePostProcessor: NSObject, RTCAudioCustomProcessingDele
     func audioProcessingRelease() {
         os_unfair_lock_lock(&lock)
         processor?.releaseResources()
+        processor = nil
         os_unfair_lock_unlock(&lock)
     }
 }
@@ -146,7 +163,7 @@ public final class WebRTCManager: NSObject, InputTransport {
     public var inboundAudioPacketsLost: Int?
     public var audioIceCurrentRoundTripTimeMs: Int?
     public var audioTelemetry = AudioPipelineTelemetry()
-    public var featureFlags: AudioFeatureFlags
+    public internal(set) var featureFlags: AudioFeatureFlags
     public var useCustomAudioDeviceForSystemDefault = true
     public var preferNonBluetoothMicWhenBluetoothOutputActive = true
     public internal(set) var audioEnabled = false

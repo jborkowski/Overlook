@@ -37,6 +37,7 @@ public struct ContentView: View {
     @State private var toolbarLayout: ContentControlBar.Layout = .minimal
     @State private var showsKeyboard = false
     #if os(visionOS)
+    @State private var keyboardStatus = VisionKeyboardStatus()
     @State private var pendingVirtualModifiers: UIKeyModifierFlags = []
     @State private var nextPinchRightClick = false
     @State private var windowGeometryController = VisionWindowGeometryController()
@@ -155,6 +156,7 @@ public struct ContentView: View {
         sessionPresentations(sessionCommands(sessionEvents(sessionContent)))
             #if os(visionOS)
             .environment(windowGeometryController)
+            .environment(keyboardStatus)
             #endif
     }
 

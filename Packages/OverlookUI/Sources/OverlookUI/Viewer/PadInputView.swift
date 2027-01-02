@@ -7,6 +7,12 @@ import OverlookStreaming
 #if os(visionOS)
 import GameController
 
+@MainActor @Observable
+final class VisionKeyboardStatus {
+    var focused = false
+    var activity = 0
+}
+
 extension UIWindow {
     var isActiveKeyboardWindow: Bool {
         // A visible scene can stay foregroundActive with its own key window behind another app.
@@ -26,12 +32,17 @@ struct PadInputView: UIViewRepresentable {
     let touchMode: PadTouchMode
     @Binding var showsKeyboard: Bool
     #if os(visionOS)
+    @Environment(VisionKeyboardStatus.self) private var keyboardStatus
     @Binding var pendingModifiers: UIKeyModifierFlags
     @Binding var nextPinchRightClick: Bool
     #endif
 
     func makeUIView(context: Context) -> PadInputContainerView {
-        PadInputContainerView()
+        let view = PadInputContainerView()
+        #if os(visionOS)
+        view.keyboardStatus = keyboardStatus
+        #endif
+        return view
     }
 
     func updateUIView(_ view: PadInputContainerView, context: Context) {
@@ -82,13 +93,16 @@ class PadKeyboardResponder: UIView {
         Self.keyboardOwner === self && inputOwner?.canReceiveKeyboard == true
     }
 
-    func claimKeyboard() {
+    func claimKeyboard(renew: Bool) {
         guard inputOwner?.canReceiveKeyboard == true else { return }
         if let previous = Self.keyboardOwner, previous !== self {
             guard previous.resignFirstResponder() else { return }
         }
+        // The scene can retain its first responder after another app takes the system keyboard.
+        if renew, isFirstResponder, !resignFirstResponder() { return }
         Self.keyboardOwner = self
         if !isFirstResponder, !becomeFirstResponder() { Self.keyboardOwner = nil }
+        inputOwner?.updateKeyboardStatus()
     }
     #else
     override var canBecomeFirstResponder: Bool { inputOwner?.canReceiveKeyboard == true }
@@ -99,7 +113,10 @@ class PadKeyboardResponder: UIView {
         let wasFirstResponder = isFirstResponder
         let didResign = super.resignFirstResponder()
         #if os(visionOS)
-        if didResign, Self.keyboardOwner === self { Self.keyboardOwner = nil }
+        if didResign, Self.keyboardOwner === self {
+            Self.keyboardOwner = nil
+            inputOwner?.updateKeyboardStatus()
+        }
         #endif
         if wasFirstResponder, didResign { inputOwner?.releaseHardwareKeys() }
         return didResign
@@ -198,6 +215,17 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     private var onHideKeyboard: (() -> Void)?
     private var pinchAnchor: PinchAnchor?
     #if os(visionOS)
+    var keyboardStatus: VisionKeyboardStatus?
+
+    fileprivate func updateKeyboardStatus() {
+        // Coalesce a resign/claim pair and publish outside the representable update.
+        DispatchQueue.main.async { [weak self, keyboardStatus] in
+            let focused = self?.softwareKeyboard.isFirstResponder == true && self?.canReceiveKeyboard == true
+            keyboardStatus?.focused = focused
+            if !focused, self?.showsKeyboard == true { self?.onHideKeyboard?() }
+        }
+    }
+
     private var pinches = PinchSequence()
     private var pinchMotion = PinchSequence.Motion.pointer
     private var pendingClicks: Task<Void, Never>?
@@ -513,7 +541,10 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         let videoChanged = self.videoView !== videoView
         let managerChanged = self.inputManager !== inputManager
         #if os(visionOS)
-        let shouldFocus = self.showsKeyboard != showsKeyboard && (showsKeyboard || softwareKeyboard.isFirstResponder)
+        softwareKeyboard.deferExternalModifierClear = true
+        defer { softwareKeyboard.deferExternalModifierClear = false }
+        let shouldFocus = !self.showsKeyboard && showsKeyboard
+        if self.showsKeyboard && !showsKeyboard { resignKeyboard() }
         self.onConsumeNextPinchRightClick = onConsumeNextPinchRightClick
         if !nextPinchRightClick {
             pendingRightClickClear = false
@@ -649,10 +680,6 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     }
 
     private func updateInputAvailability(shouldFocus: Bool, deferCallbacks: Bool = false) {
-        #if os(visionOS)
-        softwareKeyboard.deferExternalModifierClear = deferCallbacks
-        defer { softwareKeyboard.deferExternalModifierClear = false }
-        #endif
         let enabled = canReceiveInput
         if !enabled { releaseInput(deferCallbacks: deferCallbacks) }
         isUserInteractionEnabled = enabled
@@ -668,27 +695,18 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         if !canReceiveKeyboard {
             resignKeyboard()
         } else if shouldFocus {
-            focusKeyboard()
+            focusKeyboard(renew: true)
         }
     }
 
-    private func focusKeyboard() {
+    private func focusKeyboard(renew: Bool = false) {
         guard canReceiveKeyboard else { return }
-        let responder: PadKeyboardResponder = usesSoftwareKeyboard ? softwareKeyboard : self
         #if os(visionOS)
-        responder.claimKeyboard()
+        let inChord = !heldKeys.isEmpty || softwareKeyboard.externalPendingModifiers?().isEmpty == false
+        softwareKeyboard.claimKeyboard(renew: renew && !inChord)
         #else
+        let responder: PadKeyboardResponder = showsKeyboard ? softwareKeyboard : self
         if !responder.isFirstResponder { responder.becomeFirstResponder() }
-        #endif
-    }
-
-    private var usesSoftwareKeyboard: Bool {
-        #if os(visionOS)
-        // visionOS presents its keyboard only for a UIKeyInput responder, and hides it
-        // by itself while a hardware keyboard is paired.
-        true
-        #else
-        showsKeyboard
         #endif
     }
 
@@ -795,6 +813,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
     fileprivate func handleHardwareKey(_ key: UIKey, isDown: Bool) -> Bool {
         guard canReceiveKeyboard, let inputManager else { return false }
         #if os(visionOS)
+        if isDown { keyboardStatus?.activity &+= 1 }
         let isModifier = KeyboardHID.keyCode(for: key.keyCode).map(RemoteKeyboardShortcut.isModifierKey) ?? false
         if isDown, !isModifier {
             // A system shortcut can consume the modifier's key-up during an app switch.
@@ -827,12 +846,19 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         switch text {
         case "\n", "\r", "\r\n": sendSpecialKey(.keyboardReturnOrEnter, modifiers: modifiers)
         case "\t": sendSpecialKey(.keyboardTab, modifiers: modifiers)
-        default: inputManager?.handleSoftwareText(text, modifiers: modifiers)
+        default:
+            #if os(visionOS)
+            keyboardStatus?.activity &+= 1
+            #endif
+            inputManager?.handleSoftwareText(text, modifiers: modifiers)
         }
     }
 
     fileprivate func sendSpecialKey(_ key: UIKeyboardHIDUsage, modifiers: UIKeyModifierFlags) {
         guard canReceiveKeyboard, softwareKeyboard.isFirstResponder else { return }
+        #if os(visionOS)
+        keyboardStatus?.activity &+= 1
+        #endif
         inputManager?.sendSpecialKey(key, modifiers: modifiers)
     }
 
@@ -967,7 +993,11 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         guard !isTouchDragging else { return }
         let rawPoint = gesture.location(in: self)
         guard allowsDirectTouch(at: rawPoint) else { return }
+        #if os(visionOS)
+        focusKeyboard(renew: !pinches.pending)
+        #else
         focusKeyboard()
+        #endif
         let target = gesture === leftTap ? pinchAnchor?.target : nil
         #if os(visionOS)
         if gesture === leftTap && !nextPinchRightClick {
@@ -1291,7 +1321,7 @@ final class PadInputContainerView: PadKeyboardResponder, UIGestureRecognizerDele
         let isStarting = pointerTouches.isEmpty && pointerButtons.isEmpty
         if isStarting {
             guard isOverVideo(point) else { return }
-            focusKeyboard()
+            focusKeyboard(renew: touch.tapCount <= 1)
             lastHoverPoint = nil
         }
         if isOverVideo(point) {

@@ -25,7 +25,9 @@ Use **Virtual Media** to import and export through Files. Choose audio output wi
 3. **Trackpad** is the default. Pinch and move your hand to move the remote cursor. **Pinch three times quickly** to switch to **Scroll**, then pinch and move to scroll. Triple-pinch again to return to **Pointer**. A single pinch clicks at the cursor; two quick pinches double-click. Clicks wait briefly for a possible third pinch.
 4. Pinch and hold with one hand. Move when the blue ring appears to drag, or keep holding still for **Copy Screen Text…**, **Paste**, and **Right-Click**. Copy lets you select text from the video. Paste types your Vision Pro clipboard on the remote computer.
 5. To click where you look instead, select **Direct Touch** from the toolbar or **Settings → Mouse → Touch Input**. Use **Next Pinch Right-Click** for a single right-click, or hold a two-hand pinch for a **right-drag** (red ring).
-6. After switching apps or reconnecting a hardware keyboard, pinch or click in the video to resume remote typing. Use **Keyboard** in the floating toolbar for onscreen modifiers, function keys, and Ctrl-Alt-Delete. **View Only** stops remote input while keeping OCR text selection available. Under Low Power Mode or thermal pressure, mouse move updates drop to `30 Hz`. Returning from a brief `.inactive` pause within `5 s` keeps the stream alive before suspending.
+6. After switching apps or reconnecting a hardware keyboard, pinch or click in the video to resume remote typing. **Keyboard** highlights when the viewer has local focus and pulses when Overlook receives input. Open it for onscreen modifiers, function keys, and Ctrl-Alt-Delete. Choose **Hide** to release the keyboard.
+
+**View Only** stops remote input while keeping OCR text selection available. Under Low Power Mode or thermal pressure, mouse move updates drop to `30 Hz`. Returning from a brief `.inactive` pause within `5 s` keeps the stream alive before suspending.
 
 ## Scroll, zoom and drag
 

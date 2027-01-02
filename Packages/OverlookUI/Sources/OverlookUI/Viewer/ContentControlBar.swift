@@ -97,6 +97,7 @@ struct ContentControlBar: View {
     let microphoneOn: Bool
     let canOpenDeviceTools: Bool
     #if os(visionOS)
+    @Environment(VisionKeyboardStatus.self) private var keyboardStatus
     private var nextPinchRightClick = false
     #endif
     let connectionsPopoverContent: () -> AnyView
@@ -363,8 +364,8 @@ struct ContentControlBar: View {
         #if os(visionOS)
         let isArmedRightClick = action == .nextPinchRightClick && nextPinchRightClick
         let activeBackground = Color.accentColor.opacity(isArmedRightClick ? 0.30 : 0.24)
-        let foreground: Color = isArmedRightClick ? .accentColor : .primary
-        let accessibilityValue = isArmedRightClick ? "Armed" : ""
+        let foreground: Color = isArmedRightClick || (action == .keyboard && isSelected) ? .accentColor : .primary
+        let accessibilityValue = action == .keyboard ? (isSelected ? "Focused" : "Not focused") : (isArmedRightClick ? "Armed" : "")
         #else
         let activeBackground = Color.accentColor.opacity(0.24)
         let foreground: Color = .primary
@@ -374,6 +375,9 @@ struct ContentControlBar: View {
             perform(action)
         } label: {
             Image(systemName: action == .audio && microphoneOn ? "mic.fill" : action.symbol)
+                #if os(visionOS)
+                .symbolEffect(.pulse, value: action == .keyboard ? keyboardStatus.activity : 0)
+                #endif
                 .frame(width: 44, height: 44)
                 .foregroundStyle(foreground)
                 .background(isSelected ? activeBackground : .clear, in: Circle())
@@ -476,6 +480,7 @@ struct ContentControlBar: View {
         switch action {
         case .devices: showingConnections
         #if os(visionOS)
+        case .keyboard: keyboardStatus.focused
         case .nextPinchRightClick: nextPinchRightClick
         #endif
         case .copyText: selectingText

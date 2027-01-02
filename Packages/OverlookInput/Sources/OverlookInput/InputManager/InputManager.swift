@@ -497,6 +497,46 @@ public final class InputManager {
         }
     }
 
+    /// Sends a harmless ShiftLeft tap to wake a sleeping target display over HID.
+    /// Does not require `canControlVideo`, so it still works while the screen has no signal.
+    @discardableResult
+    public func sendWakeDisplay() async -> Bool {
+        guard !isViewOnly else { return false }
+        let dwellNs = tapPulseDurationNs
+
+        if transportMode == .glkvmWebSocket, !isGLKVMWebSocketLost, let ws = glkvmWebSocketClient {
+            var sentOverWS = false
+            let transition = enqueueHIDTransition {
+                do {
+                    try await ws.sendHidKey(key: "ShiftLeft", state: true)
+                    if dwellNs > 0 {
+                        try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
+                    }
+                    try? await ws.sendHidKey(key: "ShiftLeft", state: false)
+                    sentOverWS = true
+                } catch {
+                    return
+                }
+            }
+            await transition.value
+            if sentOverWS {
+                return true
+            }
+        }
+
+        guard let client = glkvmClient else { return false }
+        do {
+            try await client.sendHidKey(key: "ShiftLeft", state: true)
+            if dwellNs > 0 {
+                try? await Task.sleep(for: .nanoseconds(dwellNs), tolerance: .zero, clock: .continuous)
+            }
+            try? await client.sendHidKey(key: "ShiftLeft", state: false)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     var canControlVideo: Bool {
         guard let transport else { return false }
         return ExclusiveKeyboard.canControl(

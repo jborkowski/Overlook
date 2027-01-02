@@ -159,4 +159,37 @@ struct SystemConfigTests {
         #expect(SimulatedSettingsStore.canonical(SimulatedSettingsStore.stored) ==
             #"{"language":"de","theme_mode":"1"}"#)
     }
+
+    @Test func streamerStateDecodesNoVideoSignalVariants() throws {
+        func decode(_ json: String) throws -> GLKVMStreamerState {
+            try JSONDecoder().decode(GLKVMResponse<GLKVMStreamerState>.self, from: Data(json.utf8)).result
+        }
+
+        let offline = try decode(#"{"ok":true,"result":{"streamer":{"source":{"online":false}}}}"#)
+        #expect(offline.hasNoVideoSignal)
+
+        let noSignal = try decode(#"{"ok":true,"result":{"streamer":{"source":{"online":true,"real_resolution":"no_signal"}}}}"#)
+        #expect(noSignal.hasNoVideoSignal)
+
+        let noCable = try decode(#"{"ok":true,"result":{"streamer":{"source":{"real_resolution":"NO_CABLE"}}}}"#)
+        #expect(noCable.hasNoVideoSignal)
+
+        let hdmiOffBool = try decode(#"{"ok":true,"result":{"streamer":{"hdmi":{"signal":false}}}}"#)
+        #expect(hdmiOffBool.hasNoVideoSignal)
+
+        let hdmiOffInt = try decode(#"{"ok":true,"result":{"streamer":{"hdmi":{"signal":0}}}}"#)
+        #expect(hdmiOffInt.hasNoVideoSignal)
+
+        let hdmiOffString = try decode(#"{"ok":true,"result":{"streamer":{"hdmi":{"signal":"false"}}}}"#)
+        #expect(hdmiOffString.hasNoVideoSignal)
+
+        let online = try decode(#"{"ok":true,"result":{"streamer":{"source":{"online":true,"real_resolution":"1920x1080"},"hdmi":{"signal":true}}}}"#)
+        #expect(!online.hasNoVideoSignal)
+
+        let omitted = try decode(#"{"ok":true,"result":{}}"#)
+        #expect(!omitted.hasNoVideoSignal)
+
+        let nullStreamer = try decode(#"{"ok":true,"result":{"streamer":null}}"#)
+        #expect(!nullStreamer.hasNoVideoSignal)
+    }
 }

@@ -990,5 +990,64 @@ struct InputDeduplicationAndLatencyTests {
             sendTextTransportSnap.p99Microseconds
         ))
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor
+    func sendWakeDisplaySendsShiftTapOverWSRespectsViewOnlyAndFallsBackToREST() async throws {
+        // 1. Over WebSocket while stream is stalled.
+        let server = try #require(await LoopbackHIDServer())
+        defer { server.stop() }
+        let (input, ws) = try await makeConnectedInput(server: server)
+        let transport = RecordingInputTransport(isConnected: true, isConnecting: false, isStreamStalled: true)
+        input.setup(with: transport)
+        input.setTransportMode(.glkvmWebSocket)
+        input.glkvmWebSocketClient = ws
+        input.tapPulseDurationNs = 0
+
+        let wokeWS = await input.sendWakeDisplay()
+        #expect(wokeWS)
+        try await ws.sendHidKey(key: "F24", state: false)
+        let wsFrames = await server.waitForFrames(before: frameKey("F24", down: false)).map(\.data)
+        #expect(wsFrames == [frameKey("ShiftLeft", down: true), frameKey("ShiftLeft", down: false)])
+
+        // 2. View-only blocks wake completely.
+        server.clearFrames()
+        input.setViewOnly(true)
+        let wokeViewOnly = await input.sendWakeDisplay()
+        #expect(!wokeViewOnly)
+        try await ws.sendHidKey(key: "F24", state: false)
+        let viewOnlyFrames = await server.waitForFrames(before: frameKey("F24", down: false)).map(\.data)
+        #expect(viewOnlyFrames.isEmpty)
+        input.setViewOnly(false)
+
+        await ws.disconnect()
+
+        // 3. Falls back to REST /api/hid/events/send_key when WebSocket is unavailable.
+        final class WakeKeyRecorder: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var queries: [String] = []
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func stopLoading() {}
+            override func startLoading() {
+                if request.url?.path == "/api/hid/events/send_key", let query = request.url?.query {
+                    Self.queries.append(query)
+                }
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                self.client!.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                self.client!.urlProtocol(self, didLoad: Data(#"{"ok":true,"result":{}}"#.utf8))
+                self.client!.urlProtocolDidFinishLoading(self)
+            }
+        }
+        WakeKeyRecorder.queries = []
+        let restConfig = URLSessionConfiguration.ephemeral
+        restConfig.protocolClasses = [WakeKeyRecorder.self]
+        let restClient = try GLKVMClient(host: "wake.invalid", allowInsecureTLS: false, configuration: restConfig)
+        input.glkvmWebSocketClient = nil
+        input.glkvmClient = restClient
+
+        let wokeREST = await input.sendWakeDisplay()
+        #expect(wokeREST)
+        #expect(WakeKeyRecorder.queries == ["key=ShiftLeft&state=true", "key=ShiftLeft&state=false"])
+    }
 }
 #endif

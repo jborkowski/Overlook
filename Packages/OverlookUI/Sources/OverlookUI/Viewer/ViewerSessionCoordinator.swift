@@ -24,6 +24,13 @@ final class ViewerSessionCoordinator {
     var deviceChoice: KVMDevice?
     var isConnected = false
     var isReconnecting = false
+    var isNoVideoSignal = false
+    var isWakingDisplay = false
+    @ObservationIgnored var noSignalMonitorTask: Task<Void, Never>?
+    @ObservationIgnored var noSignalMonitorTaskID: UUID?
+    @ObservationIgnored var wakeDisplayTask: Task<Void, Never>?
+    @ObservationIgnored var wakeDisplayTaskID: UUID?
+    @ObservationIgnored var didAutoWakeForCurrentSession = false
 
     var passwordPrompt: PasswordPrompt?
     var pendingPassword = ""
@@ -61,6 +68,8 @@ final class ViewerSessionCoordinator {
         onHideOverlaysForMobile: () -> Void = {}
     ) {
         guard let attempt = context.kvmDeviceManager.beginConnectionAttempt() else { return }
+        clearNoVideoSignalState()
+        didAutoWakeForCurrentSession = false
         #if os(iOS) || os(visionOS)
         showingConnections = false
         onHideOverlaysForMobile()
@@ -138,7 +147,12 @@ final class ViewerSessionCoordinator {
         if isSuspended || isVideoRenderingPaused || context.webRTCManager.isStreamPausedForBackground {
             return .init(session: session, healthy: false, interrupted: false, paused: true)
         }
-        let healthy = context.webRTCManager.isConnected && !context.webRTCManager.isStreamStalled &&
+        if isNoVideoSignal && context.webRTCManager.isConnected &&
+            !context.webRTCManager.signalingLost && !context.inputManager.isGLKVMWebSocketLost {
+            return .init(session: session, healthy: false, interrupted: false, paused: true)
+        }
+        let healthy = context.webRTCManager.isConnected && context.webRTCManager.hasReceivedVideoFrame &&
+            !context.webRTCManager.isStreamStalled &&
             !context.inputManager.isGLKVMWebSocketLost && !context.webRTCManager.signalingLost
         let lost = context.webRTCManager.isStreamStalled || context.inputManager.isGLKVMWebSocketLost ||
             (context.webRTCManager.hasEverConnectedToStream && !context.webRTCManager.isConnected) ||
@@ -148,6 +162,176 @@ final class ViewerSessionCoordinator {
             healthy: healthy,
             interrupted: lost && !isReconnecting && !context.kvmDeviceManager.isStartingConnection
         )
+    }
+
+    private func hasLiveVideo(in context: Context) -> Bool {
+        context.webRTCManager.hasReceivedVideoFrame && !context.webRTCManager.isStreamStalled
+    }
+
+    func clearNoVideoSignalState() {
+        noSignalMonitorTask?.cancel()
+        noSignalMonitorTask = nil
+        noSignalMonitorTaskID = nil
+        wakeDisplayTask?.cancel()
+        wakeDisplayTask = nil
+        wakeDisplayTaskID = nil
+        isNoVideoSignal = false
+        isWakingDisplay = false
+    }
+
+    func syncVideoSignalMonitoring(context: Context) {
+        if hasLiveVideo(in: context) {
+            clearNoVideoSignalState()
+            didAutoWakeForCurrentSession = false
+            return
+        }
+        guard isConnected,
+              !isSuspended,
+              !isVideoRenderingPaused,
+              !context.webRTCManager.isStreamPausedForBackground,
+              context.webRTCManager.isConnected,
+              !context.webRTCManager.signalingLost,
+              !context.inputManager.isGLKVMWebSocketLost,
+              let client = context.kvmDeviceManager.glkvmClient,
+              let device = context.kvmDeviceManager.connectedDevice else {
+            noSignalMonitorTask?.cancel()
+            noSignalMonitorTask = nil
+            noSignalMonitorTaskID = nil
+            if !isConnected {
+                wakeDisplayTask?.cancel()
+                wakeDisplayTask = nil
+                wakeDisplayTaskID = nil
+                isNoVideoSignal = false
+                isWakingDisplay = false
+            }
+            return
+        }
+        guard noSignalMonitorTask == nil else { return }
+        let taskID = UUID()
+        noSignalMonitorTaskID = taskID
+        noSignalMonitorTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.noSignalMonitorTaskID == taskID {
+                    self.noSignalMonitorTask = nil
+                    self.noSignalMonitorTaskID = nil
+                }
+            }
+            if !context.webRTCManager.isStreamStalled {
+                try? await Task.sleep(for: .milliseconds(1500))
+            }
+            while let self,
+                  !Task.isCancelled,
+                  !self.isSuspended,
+                  !self.isVideoRenderingPaused,
+                  context.kvmDeviceManager.glkvmClient === client,
+                  !self.hasLiveVideo(in: context),
+                  context.webRTCManager.isConnected,
+                  !context.webRTCManager.signalingLost,
+                  !context.inputManager.isGLKVMWebSocketLost {
+                let state = try? await client.getStreamerState()
+                guard !Task.isCancelled,
+                      !self.isSuspended,
+                      !self.isVideoRenderingPaused,
+                      context.kvmDeviceManager.glkvmClient === client,
+                      !self.hasLiveVideo(in: context) else {
+                    return
+                }
+                if state?.hasNoVideoSignal == true {
+                    self.isNoVideoSignal = true
+                    context.sessionRecovery.stop()
+                    if !context.webRTCManager.hasReceivedVideoFrame &&
+                        !self.didAutoWakeForCurrentSession &&
+                        !context.inputManager.isViewOnly {
+                        self.didAutoWakeForCurrentSession = true
+                        self.isWakingDisplay = true
+                        _ = await context.inputManager.sendWakeDisplay()
+                        self.isWakingDisplay = false
+                        guard !Task.isCancelled else { return }
+                        try? await Task.sleep(for: .seconds(1))
+                    } else {
+                        try? await Task.sleep(for: .milliseconds(2500))
+                    }
+                } else if self.isNoVideoSignal && state?.hasNoVideoSignal == false {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled,
+                          !self.isSuspended,
+                          !self.isVideoRenderingPaused,
+                          context.kvmDeviceManager.glkvmClient === client else {
+                        return
+                    }
+                    if !self.hasLiveVideo(in: context) {
+                        self.isNoVideoSignal = false
+                        let turn = try? await client.getTurnCredentials()
+                        guard !Task.isCancelled,
+                              !self.isSuspended,
+                              context.kvmDeviceManager.glkvmClient === client else {
+                            return
+                        }
+                        await context.webRTCManager.reconnect(to: device, turnCredentials: turn)
+                    }
+                    return
+                } else {
+                    return
+                }
+            }
+        }
+    }
+
+    func wakeDisplay(context: Context) {
+        guard !isWakingDisplay,
+              !context.inputManager.isViewOnly,
+              let client = context.kvmDeviceManager.glkvmClient,
+              let device = context.kvmDeviceManager.connectedDevice else { return }
+        let taskID = UUID()
+        wakeDisplayTaskID = taskID
+        isWakingDisplay = true
+        didAutoWakeForCurrentSession = true
+        wakeDisplayTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.wakeDisplayTaskID == taskID {
+                    self.wakeDisplayTask = nil
+                    self.wakeDisplayTaskID = nil
+                    self.isWakingDisplay = false
+                }
+            }
+            _ = await context.inputManager.sendWakeDisplay()
+            for _ in 0..<4 {
+                guard let self,
+                      !Task.isCancelled,
+                      !self.isSuspended,
+                      context.kvmDeviceManager.glkvmClient === client,
+                      !self.hasLiveVideo(in: context) else {
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(750))
+                guard !Task.isCancelled,
+                      !self.isSuspended,
+                      context.kvmDeviceManager.glkvmClient === client,
+                      !self.hasLiveVideo(in: context) else {
+                    return
+                }
+                let state = try? await client.getStreamerState()
+                if state?.hasNoVideoSignal == false {
+                    try? await Task.sleep(for: .milliseconds(750))
+                    guard !Task.isCancelled,
+                          !self.isSuspended,
+                          context.kvmDeviceManager.glkvmClient === client else {
+                        return
+                    }
+                    if !self.hasLiveVideo(in: context) {
+                        self.isNoVideoSignal = false
+                        let turn = try? await client.getTurnCredentials()
+                        guard !Task.isCancelled,
+                              !self.isSuspended,
+                              context.kvmDeviceManager.glkvmClient === client else {
+                            return
+                        }
+                        await context.webRTCManager.reconnect(to: device, turnCredentials: turn)
+                    }
+                    return
+                }
+            }
+        }
     }
 
     func recoverSession(device: KVMDevice?, client: GLKVMClient?, context: Context) async -> SessionRecovery.Result {
@@ -166,6 +350,14 @@ final class ViewerSessionCoordinator {
             return .retry
         }
         guard current() else { return .retry }
+        if !context.webRTCManager.hasReceivedVideoFrame || context.webRTCManager.isStreamStalled {
+            if (try? await client.getStreamerState())?.hasNoVideoSignal == true {
+                guard current() else { return .retry }
+                isNoVideoSignal = true
+                syncVideoSignalMonitoring(context: context)
+                return .negotiating
+            }
+        }
         await context.inputManager.reconnectGLKVMWebSocket()
         guard current() else { return .retry }
         let turn = try? await client.getTurnCredentials()
@@ -182,6 +374,10 @@ final class ViewerSessionCoordinator {
               !context.kvmDeviceManager.isStartingConnection,
               !isReconnecting,
               let device = context.kvmDeviceManager.connectedDevice else { return }
+        clearNoVideoSignalState()
+        if resuming {
+            didAutoWakeForCurrentSession = false
+        }
         let client = context.kvmDeviceManager.glkvmClient
         if resuming, let client {
             context.sessionRecovery.prepareForResume(session: ObjectIdentifier(client))
@@ -270,6 +466,8 @@ final class ViewerSessionCoordinator {
         onResetMobileUI: () -> Void = {}
     ) {
         context.sessionRecovery.stop()
+        clearNoVideoSignalState()
+        didAutoWakeForCurrentSession = false
         isReconnecting = false
         #if os(macOS)
         backgroundPauseTask?.cancel()

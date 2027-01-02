@@ -28,11 +28,14 @@ struct VideoSurfaceView: View {
     /// A Reconnect is in progress that the WebRTC manager does not know about yet.
     let isReconnecting: Bool
     let recoveryMessage: String?
+    let isNoVideoSignal: Bool
+    let isWakingDisplay: Bool
 
     /// When true, no input reaches the remote and dragging the video moves the window.
     let isViewOnly: Bool
 
     let onReconnect: () -> Void
+    let onWakeDisplay: () -> Void
     @Binding var showsKeyboard: Bool
 #if os(visionOS)
     @Binding var pendingVirtualModifiers: UIKeyModifierFlags
@@ -68,8 +71,14 @@ struct VideoSurfaceView: View {
 #endif
     }
 
+    private var showsNoVideoSignalOverlay: Bool {
+        isNoVideoSignal && !webRTCManager.isStreamPausedForBackground &&
+            !inputManager.isGLKVMWebSocketLost && !webRTCManager.signalingLost &&
+            webRTCManager.isConnected
+    }
+
     private var showsRecoveryOverlay: Bool {
-        recoveryMessage != nil || isConnecting || webRTCManager.isStreamStalled ||
+        showsNoVideoSignalOverlay || recoveryMessage != nil || isConnecting || webRTCManager.isStreamStalled ||
             (webRTCManager.hasEverConnectedToStream && !webRTCManager.isConnected) ||
             inputManager.isGLKVMWebSocketLost
     }
@@ -260,6 +269,31 @@ struct VideoSurfaceView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(isConnecting)
                     }
+                } else if showsNoVideoSignalOverlay {
+                    statusCard(centered: true) {
+                        Text("No HDMI Signal")
+                            .font(.headline)
+
+                        Text("The remote device may be asleep.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+
+                        HStack(spacing: 10) {
+                            Button(isWakingDisplay ? "Waking Display…" : "Wake Display") {
+                                onWakeDisplay()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(isViewOnly || isWakingDisplay)
+
+                            Button("Reconnect") {
+                                onReconnect()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isReconnecting)
+                        }
+                    }
                 } else if showsRecoveryOverlay {
                     statusCard(centered: true) {
                         Text(recoveryMessage ?? (isConnecting ? "Connecting…" : "Connection Lost"))
@@ -283,11 +317,21 @@ struct VideoSurfaceView: View {
                                 .foregroundColor(.secondary)
                         }
 
-                        Button("Reconnect") {
-                            onReconnect()
+                        HStack(spacing: 10) {
+                            Button("Reconnect") {
+                                onReconnect()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(isReconnecting || (webRTCManager.isConnecting && recoveryMessage == nil))
+
+                            if !isViewOnly && !inputManager.isGLKVMWebSocketLost && webRTCManager.isStreamStalled {
+                                Button(isWakingDisplay ? "Waking Display…" : "Wake Display") {
+                                    onWakeDisplay()
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(isWakingDisplay)
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(isReconnecting || (webRTCManager.isConnecting && recoveryMessage == nil))
                     }
                 }
             }

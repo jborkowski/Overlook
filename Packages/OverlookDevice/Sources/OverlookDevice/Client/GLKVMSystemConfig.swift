@@ -111,6 +111,52 @@ public struct GLKVMHidKeymapsState: Decodable, Hashable, Sendable {
 }
 
 public struct GLKVMStreamerState: Decodable, Hashable, Sendable {
+    public struct Streamer: Decodable, Hashable, Sendable {
+        public struct Source: Decodable, Hashable, Sendable {
+            public let online: Bool?
+            public let realResolution: String?
+
+            public enum CodingKeys: String, CodingKey {
+                case online
+                case realResolution = "real_resolution"
+            }
+
+            public init(online: Bool? = nil, realResolution: String? = nil) {
+                self.online = online
+                self.realResolution = realResolution
+            }
+        }
+
+        public struct HDMI: Decodable, Hashable, Sendable {
+            public let signal: Bool?
+
+            public enum CodingKeys: String, CodingKey {
+                case signal
+            }
+
+            public init(signal: Bool? = nil) {
+                self.signal = signal
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                if let value = try? container.decodeIfPresent(JSONValue.self, forKey: .signal) {
+                    signal = value.flexibleBoolValue
+                } else {
+                    signal = nil
+                }
+            }
+        }
+
+        public let source: Source?
+        public let hdmi: HDMI?
+
+        public init(source: Source? = nil, hdmi: HDMI? = nil) {
+            self.source = source
+            self.hdmi = hdmi
+        }
+    }
+
     public struct Features: Decodable, Hashable, Sendable {
         public let quality: Bool
         public let resolution: Bool
@@ -163,6 +209,17 @@ public struct GLKVMStreamerState: Decodable, Hashable, Sendable {
     public let features: Features?
     public let limits: Limits?
     public let params: Params?
+    public let streamer: Streamer?
+
+    public var hasNoVideoSignal: Bool {
+        if streamer?.source?.online == false { return true }
+        if streamer?.hdmi?.signal == false { return true }
+        if let realResolution = streamer?.source?.realResolution?.lowercased(),
+           realResolution == "no_signal" || realResolution == "no_cable" {
+            return true
+        }
+        return false
+    }
 }
 
 private func decodeOptionalJSONObject(from decoder: Decoder) -> GLKVMJSONObject? {
@@ -662,6 +719,7 @@ extension GLKVMClient {
         let response = try await request(
             method: "GET",
             path: "api/streamer",
+            cachePolicy: .reloadIgnoringLocalCacheData,
             responseType: GLKVMResponse<GLKVMStreamerState>.self
         )
         return response.result

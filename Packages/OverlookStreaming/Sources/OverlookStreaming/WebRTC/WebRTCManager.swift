@@ -74,6 +74,7 @@ public final class WebRTCManager: NSObject, InputTransport {
     @ObservationIgnored var streamGeneration = UUID()
     public var isConnecting = false
     public var hasEverConnectedToStream = false
+    public var hasReceivedVideoFrame = false
     public var isStreamStalled = false
     public internal(set) var isStreamPausedForBackground = false
     public internal(set) var signalingLost = false
@@ -222,6 +223,7 @@ public final class WebRTCManager: NSObject, InputTransport {
         setLastVideoFrameTime(nil)
         connectedIceTime = nil
         hasEverConnectedToStream = false
+        hasReceivedVideoFrame = false
 
         do {
             // Create peer connection
@@ -374,6 +376,7 @@ public final class WebRTCManager: NSObject, InputTransport {
         setIfChanged(\.isConnected, to: false)
         setIfChanged(\.isConnecting, to: false)
         setIfChanged(\.hasEverConnectedToStream, to: false)
+        setIfChanged(\.hasReceivedVideoFrame, to: false)
         setIfChanged(\.isStreamStalled, to: false)
         if !preserveBackgroundPause {
             setIfChanged(\.lastDisconnectReason, to: nil)
@@ -520,6 +523,7 @@ public final class WebRTCManager: NSObject, InputTransport {
     public var isConnected = false
     public var isConnecting = false
     public var hasEverConnectedToStream = false
+    public var hasReceivedVideoFrame = false
     public var isStreamStalled = false
     public private(set) var isStreamPausedForBackground = false
     public var lastDisconnectReason: String?
@@ -555,6 +559,7 @@ public final class WebRTCManager: NSObject, InputTransport {
     public func connect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async throws {
         isStreamPausedForBackground = false
         isConnected = false
+        hasReceivedVideoFrame = false
     }
 
     public func reconnect(to device: KVMDevice, turnCredentials: GLKVMTurnCredentials? = nil) async {
@@ -569,6 +574,7 @@ public final class WebRTCManager: NSObject, InputTransport {
         isConnected = false
         isConnecting = false
         hasEverConnectedToStream = false
+        hasReceivedVideoFrame = false
         isStreamStalled = false
         isStreamPausedForBackground = false
         lastDisconnectReason = nil

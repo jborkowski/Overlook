@@ -23,6 +23,7 @@ struct StreamHealthState: Sendable {
     var rendererAttachmentID: UUID?
     var renderedVideoSize: CGSize?
     var isVideoSizePublicationPending = false
+    var hasPublishedFirstFrame = false
     var lastVideoFrameTime: CFTimeInterval?
     var fpsWindowStartTime: CFTimeInterval = 0
     var fpsFrameCount: Int = 0
@@ -36,6 +37,7 @@ struct StreamHealthState: Sendable {
     var ocrFrameSequence: UInt64 = 0
 
     mutating func reset() {
+        hasPublishedFirstFrame = false
         lastVideoFrameTime = nil
         fpsWindowStartTime = 0
         fpsFrameCount = 0
@@ -432,10 +434,15 @@ extension WebRTCManager: RTCVideoRenderer {
 
         var renderFrameSink: (@Sendable (RTCVideoFrame) -> Void)?
         var sizePublicationAttachmentID: UUID?
+        var firstFrameAttachmentID: UUID?
         let fpsToPublish: Double? = streamHealthState.withLock { state in
             guard !state.isVideoRenderingPaused, let attachmentID = state.rendererAttachmentID else { return nil }
             renderFrameSink = state.renderFrameSink
             state.lastVideoFrameTime = now
+            if !state.hasPublishedFirstFrame {
+                state.hasPublishedFirstFrame = true
+                firstFrameAttachmentID = attachmentID
+            }
 
             if renderFrameSink != nil,
                let size = Self.renderedVideoSize(for: frame), size != state.renderedVideoSize {
@@ -479,6 +486,18 @@ extension WebRTCManager: RTCVideoRenderer {
         }
 
         renderFrameSink?(frame)
+        if let attachmentID = firstFrameAttachmentID {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let matches = self.streamHealthState.withLock { $0.rendererAttachmentID == attachmentID }
+                guard matches, !self.isVideoRenderingPaused, !self.isStreamPausedForBackground else { return }
+                self.setIfChanged(\.hasReceivedVideoFrame, to: true)
+                if self.isStreamStalled {
+                    self.setIfChanged(\.isStreamStalled, to: false)
+                    self.setIfChanged(\.lastDisconnectReason, to: nil)
+                }
+            }
+        }
         if let attachmentID = sizePublicationAttachmentID {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }

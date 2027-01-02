@@ -75,6 +75,26 @@ public struct ContentView: View {
         let colorScheme: ColorScheme
     }
 
+    private struct VideoSignalKey: Equatable {
+        let isConnected: Bool
+        let webRTCConnected: Bool
+        let hasReceivedVideoFrame: Bool
+        let isStreamStalled: Bool
+        let isSuspended: Bool
+        let isVideoRenderingPaused: Bool
+    }
+
+    private var videoSignalKey: VideoSignalKey {
+        VideoSignalKey(
+            isConnected: session.isConnected,
+            webRTCConnected: webRTCManager.isConnected,
+            hasReceivedVideoFrame: webRTCManager.hasReceivedVideoFrame,
+            isStreamStalled: webRTCManager.isStreamStalled,
+            isSuspended: session.isSuspended,
+            isVideoRenderingPaused: session.isVideoRenderingPaused
+        )
+    }
+
     private var themeSyncKey: ThemeSyncKey {
         ThemeSyncKey(
             clientID: kvmDeviceManager.glkvmClient.map(ObjectIdentifier.init),
@@ -273,8 +293,11 @@ public struct ContentView: View {
                 isShowingOCRResult: $isShowingOCRResult,
                 isReconnecting: session.isReconnecting || sessionRecovery.phase == .attempting,
                 recoveryMessage: sessionRecovery.phase.message,
+                isNoVideoSignal: session.isNoVideoSignal,
+                isWakingDisplay: session.isWakingDisplay,
                 isViewOnly: isViewOnly,
                 onReconnect: { session.reconnectToConnectedDevice(context: sessionContext) },
+                onWakeDisplay: { session.wakeDisplay(context: sessionContext) },
                 showsKeyboard: $showsKeyboard,
                 pendingVirtualModifiers: $pendingVirtualModifiers,
                 nextPinchRightClick: $nextPinchRightClick
@@ -287,8 +310,11 @@ public struct ContentView: View {
                 isShowingOCRResult: $isShowingOCRResult,
                 isReconnecting: session.isReconnecting || sessionRecovery.phase == .attempting,
                 recoveryMessage: sessionRecovery.phase.message,
+                isNoVideoSignal: session.isNoVideoSignal,
+                isWakingDisplay: session.isWakingDisplay,
                 isViewOnly: isViewOnly,
                 onReconnect: { session.reconnectToConnectedDevice(context: sessionContext) },
+                onWakeDisplay: { session.wakeDisplay(context: sessionContext) },
                 showsKeyboard: $showsKeyboard
             )
             .disabled(hasViewerOverlay)
@@ -299,8 +325,11 @@ public struct ContentView: View {
                 isShowingOCRResult: $isShowingOCRResult,
                 isReconnecting: session.isReconnecting || sessionRecovery.phase == .attempting,
                 recoveryMessage: sessionRecovery.phase.message,
+                isNoVideoSignal: session.isNoVideoSignal,
+                isWakingDisplay: session.isWakingDisplay,
                 isViewOnly: isViewOnly,
                 onReconnect: { session.reconnectToConnectedDevice(context: sessionContext) },
+                onWakeDisplay: { session.wakeDisplay(context: sessionContext) },
                 showsKeyboard: $showsKeyboard
             )
             // Covers the hidden title bar in clean view. Without clean view the content
@@ -373,6 +402,9 @@ public struct ContentView: View {
                 handleDisconnectRequest()
                 handleOpenRequest()
             }
+        }
+        .onChange(of: videoSignalKey, initial: true) { _, _ in
+            session.syncVideoSignalMonitoring(context: sessionContext)
         }
         .onChange(of: session.recoverySignal(context: sessionContext), initial: true) { _, signal in
             if signal.interrupted {
@@ -498,6 +530,8 @@ public struct ContentView: View {
 
     private func suspendSessionForBackground() {
         session.isSuspended = true
+        session.clearNoVideoSignalState()
+        session.didAutoWakeForCurrentSession = false
         kvmDeviceManager.cancelScan()
         sessionRecovery.stop()
         inputManager.disconnectGLKVMWebSocket()

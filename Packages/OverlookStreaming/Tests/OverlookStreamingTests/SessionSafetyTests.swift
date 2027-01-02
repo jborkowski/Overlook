@@ -353,6 +353,36 @@ struct SessionSafetyTests {
         #expect(headless.currentFrame != nil)
         headless.disconnect()
     }
+
+    @Test
+    @MainActor
+    func hasReceivedVideoFrameLifecycle() async {
+        RTCInitializeSSL()
+        let factory = RTCPeerConnectionFactory()
+        let track = factory.videoTrack(with: factory.videoSource(), trackId: "first-frame-test")
+        let rtc = WebRTCManager()
+        let view = VideoProbe()
+        rtc.videoView = view
+        rtc.setVideoTrack(track)
+        defer { rtc.disconnect() }
+
+        #expect(!rtc.hasReceivedVideoFrame)
+        rtc.isStreamStalled = true
+        rtc.lastDisconnectReason = "Video stream stalled"
+
+        var buffer: CVPixelBuffer?
+        #expect(CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess)
+        rtc.renderFrame(RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: buffer!), rotation: ._0, timeStampNs: 0))
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(rtc.hasReceivedVideoFrame)
+        #expect(!rtc.isStreamStalled)
+        #expect(rtc.lastDisconnectReason == nil)
+
+        rtc.disconnect()
+        #expect(!rtc.hasReceivedVideoFrame)
+    }
     #endif
 
     /// Use the real connection path but stop before opening a signaling socket.
